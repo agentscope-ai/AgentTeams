@@ -263,10 +263,7 @@ func (h *ProjectHandler) resolveTaskMetaCommitKey(
 // scoped access check.
 func (h *ProjectHandler) taskMetaPrefixes(ctx context.Context) ([]string, map[string]string, error) {
 	var teams v1beta1.TeamList
-	reader := h.configReader
-	if reader == nil {
-		reader = h.client
-	}
+	reader := h.serviceFirstReader()
 	if err := reader.List(ctx, &teams, client.InNamespace(h.namespace)); err != nil {
 		return nil, nil, err
 	}
@@ -1106,10 +1103,7 @@ func (h *ProjectHandler) humanOwnAccounts(
 		own[canonicalAccount(caller.Username)] = struct{}{}
 	}
 	var human v1beta1.Human
-	err := h.client.Get(ctx, client.ObjectKey{
-		Namespace: h.namespace,
-		Name:      caller.Username,
-	}, &human)
+	err := h.getHumanCR(ctx, caller.Username, &human)
 	if apierrors.IsNotFound(err) {
 		return own, true
 	}
@@ -1132,7 +1126,7 @@ func (h *ProjectHandler) teamRosterAccounts(
 	w http.ResponseWriter, ctx context.Context, team string,
 ) (map[string]struct{}, bool) {
 	var teams v1beta1.TeamList
-	if err := h.client.List(ctx, &teams, client.InNamespace(h.namespace)); err != nil {
+	if err := h.listTeamsCR(ctx, &teams); err != nil {
 		writeError(w, http.StatusInternalServerError,
 			"approval provenance: failed to read the team roster: "+err.Error())
 		return nil, false

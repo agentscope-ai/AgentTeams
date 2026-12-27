@@ -196,10 +196,7 @@ func matchesTaskWorker(w *v1beta1.Worker, name string) bool {
 
 func (h *CoordinationHandler) worker(ctx context.Context, name string) (*v1beta1.Worker, error) {
 	var list v1beta1.WorkerList
-	var reader client.Reader = h.deps.Client
-	if h.deps.APIReader != nil {
-		reader = h.deps.APIReader
-	}
+	reader := depsServiceFirstReader(h.deps)
 	if err := reader.List(ctx, &list, client.InNamespace(h.deps.Namespace)); err != nil {
 		return nil, err
 	}
@@ -221,7 +218,7 @@ func (h *CoordinationHandler) worker(ctx context.Context, name string) (*v1beta1
 }
 func (h *CoordinationHandler) manager(ctx context.Context, name string) (*v1beta1.Manager, error) {
 	var list v1beta1.ManagerList
-	if err := h.deps.Client.List(ctx, &list, client.InNamespace(h.deps.Namespace)); err != nil {
+	if err := depsServiceFirstReader(h.deps).List(ctx, &list, client.InNamespace(h.deps.Namespace)); err != nil {
 		return nil, err
 	}
 	var found *v1beta1.Manager
@@ -241,7 +238,7 @@ func (h *CoordinationHandler) manager(ctx context.Context, name string) (*v1beta
 }
 func (h *CoordinationHandler) memberTeam(ctx context.Context, worker, role, scope string) (*v1beta1.Team, error) {
 	var teams v1beta1.TeamList
-	if err := h.deps.Client.List(ctx, &teams, client.InNamespace(h.deps.Namespace)); err != nil {
+	if err := depsServiceFirstReader(h.deps).List(ctx, &teams, client.InNamespace(h.deps.Namespace)); err != nil {
 		return nil, err
 	}
 	var found *v1beta1.Team
@@ -276,7 +273,7 @@ func (h *CoordinationHandler) leaderRequesterAllowed(ctx context.Context, team *
 		return false
 	}
 	var humans v1beta1.HumanList
-	if err := h.deps.Client.List(ctx, &humans, client.InNamespace(h.deps.Namespace)); err != nil {
+	if err := depsServiceFirstReader(h.deps).List(ctx, &humans, client.InNamespace(h.deps.Namespace)); err != nil {
 		return false
 	}
 	for i := range humans.Items {
@@ -753,7 +750,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 				break // Return the frozen report directly using this Leader's dispatch identity.
 			}
 			var managers v1beta1.ManagerList
-			if err = h.deps.Client.List(ctx, &managers, client.InNamespace(h.deps.Namespace)); err != nil {
+			if err = depsServiceFirstReader(h.deps).List(ctx, &managers, client.InNamespace(h.deps.Namespace)); err != nil {
 				return e, err
 			}
 			var recipient *v1beta1.Manager

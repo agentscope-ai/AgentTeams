@@ -12,7 +12,6 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // CheckNativeWrite checks the actual merged/restored document, before snapshots
@@ -68,7 +67,7 @@ func (h *MemberConfigHandler) CheckNativeWrite(ctx context.Context, caller *auth
 		return nil
 	}
 	var worker v1beta1.Worker
-	if err := h.client.Get(ctx, client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+	if err := h.getWorkerCR(ctx, name, &worker); err != nil {
 		return &NativeConfigPolicyError{Code: "native_config_grants_unavailable", Message: "cannot read worker grants", Status: http.StatusInternalServerError}
 	}
 	team, _, _, err := findTeamMember(ctx, h.client, h.namespace, name)
@@ -79,7 +78,7 @@ func (h *MemberConfigHandler) CheckNativeWrite(ctx context.Context, caller *auth
 	if team != nil {
 		teamName, role = team.Name, teamMemberRole(team, name)
 	}
-	set, err := resolveCallerGrant(ctx, h.client, h.namespace, h.modelAccessTables, caller, &worker, teamName, role)
+	set, err := resolveCallerGrant(ctx, h.serviceFirstReader(), h.namespace, h.modelAccessTables, caller, &worker, teamName, role)
 	if err != nil {
 		if errors.Is(err, errModelGrantOverflow) {
 			return &NativeConfigPolicyError{Code: "model_grant_overflow", Message: err.Error(), Status: http.StatusConflict}

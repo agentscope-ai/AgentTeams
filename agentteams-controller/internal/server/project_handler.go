@@ -51,18 +51,19 @@ import (
 // (MIT License, © LangChain, Inc.) — see the workflow API design doc.
 
 type ProjectHandler struct {
-	archives      *TaskRoomArchiveHandler
-	client        client.Client
-	configReader  client.Reader
-	namespace     string
-	oss           oss.StorageClient
-	matrix        matrix.Client // for intervention notifications; nil to skip
-	taskAssigned  func()        // local queue hint after a durable assignment commit
-	recovery      *TaskRecoveryHandler
-	coordination  *CoordinationHandler
-	taskReconcile TaskReconcileFunc
-	signalOutbox  SignalOutboxFunc
-	workflowRead  WorkflowReadFunc
+	resourceReader *ServiceResourceReader
+	archives       *TaskRoomArchiveHandler
+	client         client.Client
+	configReader   client.Reader
+	namespace      string
+	oss            oss.StorageClient
+	matrix         matrix.Client // for intervention notifications; nil to skip
+	taskAssigned   func()        // local queue hint after a durable assignment commit
+	recovery       *TaskRecoveryHandler
+	coordination   *CoordinationHandler
+	taskReconcile  TaskReconcileFunc
+	signalOutbox   SignalOutboxFunc
+	workflowRead   WorkflowReadFunc
 	// requireMatrixReady gates task handoff creation on the Team Leader
 	// Harness having reported Matrix sync readiness for its current start.
 	requireMatrixReady bool
@@ -493,7 +494,7 @@ type projectMeta struct {
 	// ProjectUID is the canonical projects/<uid>/ identity (T-55). New
 	// projects set it equal to ProjectID; legacy metas omit it and
 	// discovery falls back to ProjectID.
-	ProjectUID string `json:"project_uid,omitempty"`
+	ProjectUID   string `json:"project_uid,omitempty"`
 	Title        string `json:"title"`
 	Status       string `json:"status"`
 	PlanType     string `json:"plan_type"`
@@ -934,7 +935,7 @@ func normalizeTaskStatus(status string) string {
 // effective team name for TeamLeader scoping.
 func (h *ProjectHandler) teamProjectPrefixes(ctx context.Context) ([]string, map[string]string, error) {
 	var teams v1beta1.TeamList
-	if err := h.client.List(ctx, &teams, client.InNamespace(h.namespace)); err != nil {
+	if err := h.listTeamsCR(ctx, &teams); err != nil {
 		return nil, nil, err
 	}
 	prefixes, crToEffective := projectPrefixesForTeams(teams.Items)
@@ -2655,7 +2656,7 @@ func spawnMetaList(c workerChat, key string) []string {
 // OSS path key; fall back to the CR name).
 func (h *ProjectHandler) teamWorkerNames(ctx context.Context, team string) []string {
 	var teams v1beta1.TeamList
-	if err := h.client.List(ctx, &teams, client.InNamespace(h.namespace)); err != nil {
+	if err := h.listTeamsCR(ctx, &teams); err != nil {
 		return nil
 	}
 	var memberNames []string
@@ -2674,7 +2675,7 @@ func (h *ProjectHandler) teamWorkerNames(ctx context.Context, team string) []str
 
 	byName := map[string]string{}
 	var workers v1beta1.WorkerList
-	if err := h.client.List(ctx, &workers, client.InNamespace(h.namespace)); err == nil {
+	if err := h.listWorkersCR(ctx, &workers); err == nil {
 		for i := range workers.Items {
 			name := workers.Items[i].Spec.WorkerName
 			if name == "" {
@@ -5769,16 +5770,16 @@ func (h *ProjectHandler) CreateProject(w http.ResponseWriter, r *http.Request) {
 	meta := &projectMeta{
 		ProjectID:  projectID,
 		ProjectUID: projectID,
-		Title:     title,
-		Status:    "active",
-		PlanType:  "dag",
-		TeamID:    teamID,
-		Mode:      "dag",
-		Source:    reqBody.Source,
-		Requester: reqBody.Requester,
-		Tasks:     []projectTaskMeta{},
-		UpdatedBy: authzActor(caller),
-		UpdatedAt: utcTimestamp(),
+		Title:      title,
+		Status:     "active",
+		PlanType:   "dag",
+		TeamID:     teamID,
+		Mode:       "dag",
+		Source:     reqBody.Source,
+		Requester:  reqBody.Requester,
+		Tasks:      []projectTaskMeta{},
+		UpdatedBy:  authzActor(caller),
+		UpdatedAt:  utcTimestamp(),
 	}
 	if reqBody.SourceRoomID != "" {
 		meta.SourceRoomID = reqBody.SourceRoomID

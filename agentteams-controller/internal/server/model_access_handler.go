@@ -144,7 +144,7 @@ func (h *ResourceHandler) writeNoParamModelAccess(ctx context.Context, w http.Re
 		// Fail closed: a Human CR deleted mid-session simply carries no
 		// grants.
 		var human v1beta1.Human
-		if err := h.client.Get(ctx, client.ObjectKey{Name: caller.Username, Namespace: h.namespace}, &human); err == nil &&
+		if err := h.getHumanCR(ctx, caller.Username, &human); err == nil &&
 			human.Spec.ModelAccess != nil && len(human.Spec.ModelAccess.Scopes) > 0 {
 			scopes = human.Spec.ModelAccess.Scopes
 		}
@@ -163,7 +163,7 @@ func (h *ResourceHandler) writeNoParamModelAccess(ctx context.Context, w http.Re
 // surface through this release's real write entries.
 func (h *ResourceHandler) writeWorkerModelAccess(ctx context.Context, w http.ResponseWriter, caller *authpkg.CallerIdentity, workerName, teamParam string) {
 	var worker v1beta1.Worker
-	if err := h.client.Get(ctx, client.ObjectKey{Name: workerName, Namespace: h.namespace}, &worker); err != nil {
+	if err := h.getWorkerCR(ctx, workerName, &worker); err != nil {
 		if apierrors.IsNotFound(err) {
 			httputil.WriteError(w, http.StatusNotFound, "worker not found")
 			return
@@ -173,7 +173,7 @@ func (h *ResourceHandler) writeWorkerModelAccess(ctx context.Context, w http.Res
 	}
 
 	var teams v1beta1.TeamList
-	if err := h.client.List(ctx, &teams, client.InNamespace(h.namespace)); err != nil {
+	if err := h.listTeamsCR(ctx, &teams); err != nil {
 		writeK8sError(w, "list teams", err)
 		return
 	}
@@ -413,7 +413,7 @@ func (h *ResourceHandler) findWorkerOwner(ctx context.Context, team, workerName 
 	var humans v1beta1.HumanList
 	// A list failure degenerates to "no owner" -> locked view: a read
 	// endpoint never 500s on this path.
-	if err := h.client.List(ctx, &humans, client.InNamespace(h.namespace)); err != nil {
+	if err := h.listHumansCR(ctx, &humans); err != nil {
 		return nil, false
 	}
 	sort.Slice(humans.Items, func(i, j int) bool { return humans.Items[i].Name < humans.Items[j].Name })
@@ -435,7 +435,7 @@ func (h *ResourceHandler) findWorkerOwner(ctx context.Context, team, workerName 
 // other read error is returned so the handler maps it to 500.
 func (h *ResourceHandler) getCallerHuman(ctx context.Context, username string) (*v1beta1.Human, error) {
 	var human v1beta1.Human
-	if err := h.client.Get(ctx, client.ObjectKey{Name: username, Namespace: h.namespace}, &human); err != nil {
+	if err := h.getHumanCR(ctx, username, &human); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil
 		}
@@ -477,4 +477,39 @@ func entriesOrEmpty(e []v1beta1.ModelAccessEntry) []v1beta1.ModelAccessEntry {
 		return []v1beta1.ModelAccessEntry{}
 	}
 	return e
+}
+
+// workerManagerModelCatalog returns the distinct model ids currently named by
+// the Worker and Manager specs (including the target worker's own value). It
+// is the minimal selector catalog available without a Higress Console session;
+// callers still see their normal grant/capability boundaries, and no provider
+// is fabricated.
+func (h *ResourceHandler) workerManagerModelCatalog(ctx context.Context, current string) []string {
+	seen := map[string]bool{}
+	add := func(value string) {
+		value = strings.TrimSpace(value)
+		if value == "" || strings.HasPrefix(value, "/") || strings.Contains(value, "://") || strings.ContainsAny(value, " \t\r\n") {
+			return
+		}
+		seen[value] = true
+	}
+	add(current)
+	var workers v1beta1.WorkerList
+	if err := h.listWorkersCR(ctx, &workers); err == nil {
+		for i := range workers.Items {
+			add(workers.Items[i].Spec.Model)
+		}
+	}
+	var managers v1beta1.ManagerList
+	if err := h.listManagersCR(ctx, &managers); err == nil {
+		for i := range managers.Items {
+			add(managers.Items[i].Spec.Model)
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for model := range seen {
+		out = append(out, model)
+	}
+	sort.Strings(out)
+	return out
 }

@@ -145,11 +145,12 @@ type dshPluginStore interface {
 }
 
 type dshPluginHandler struct {
-	client    client.Client
-	namespace string
-	kubeMode  string
-	audit     *audit.Client
-	store     dshPluginStore
+	resourceReader *ServiceResourceReader
+	client         client.Client
+	namespace      string
+	kubeMode       string
+	audit          *audit.Client
+	store          dshPluginStore
 
 	// execBackend resolves the worker's exec-capable backend. Injectable
 	// for tests; the default reads from the backend registry.
@@ -258,7 +259,7 @@ func (h *dshPluginHandler) dshPluginScope(w http.ResponseWriter, r *http.Request
 		return nil, nil, false
 	}
 	var worker v1beta1.Worker
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+	if err := h.getWorkerCR(r.Context(), name, &worker); err != nil {
 		if apierrors.IsNotFound(err) {
 			httputil.WriteError(w, http.StatusNotFound, "worker not found")
 			return nil, nil, false
@@ -1055,7 +1056,7 @@ func (h *dshPluginHandler) togglePluginLayer(ctx context.Context, name string, e
 // update so the reconciler keeps the restarted container alive.
 func (h *dshPluginHandler) markWorkerRunning(ctx context.Context, name string) {
 	var worker v1beta1.Worker
-	if err := h.client.Get(ctx, client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+	if err := h.getWorkerCR(ctx, name, &worker); err != nil {
 		return
 	}
 	running := "Running"
@@ -1063,7 +1064,7 @@ func (h *dshPluginHandler) markWorkerRunning(ctx context.Context, name string) {
 	if err := h.client.Update(ctx, &worker); err != nil {
 		return
 	}
-	_ = h.client.Get(ctx, client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)
+	_ = h.getWorkerCR(ctx, name, &worker)
 	worker.Status.Phase = "Running"
 	worker.Status.Message = ""
 	_ = h.client.Status().Update(ctx, &worker)

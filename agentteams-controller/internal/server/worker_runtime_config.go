@@ -128,6 +128,7 @@ type loopNotifier interface {
 
 // RuntimeConfigHandler proxies worker runtime-config endpoints.
 type RuntimeConfigHandler struct {
+	resourceReader  *ServiceResourceReader
 	client          client.Client
 	namespace       string
 	kubeMode        string
@@ -334,11 +335,11 @@ func (h *RuntimeConfigHandler) Handle(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if h.manager {
 		var manager v1beta1.Manager
-		err = h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &manager)
+		err = h.getManagerCR(r.Context(), name, &manager)
 		worker.ObjectMeta = manager.ObjectMeta
 		worker.Spec.Runtime, worker.Spec.Env = manager.Spec.Runtime, manager.Spec.Env
 	} else {
-		err = h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)
+		err = h.getWorkerCR(r.Context(), name, &worker)
 	}
 	if err != nil {
 		if apierrors.IsNotFound(err) {

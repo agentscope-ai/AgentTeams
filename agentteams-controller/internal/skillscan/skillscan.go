@@ -41,6 +41,7 @@ import (
 	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/resourcereader"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -102,6 +103,9 @@ type Config struct {
 	// check). A nil Client makes embedded scans unavailable.
 	Client    client.Client
 	Namespace string
+	// ResourceReader, when configured (R3-2 P5), resolves Managers
+	// from the service internal read face instead of the CR client.
+	ResourceReader *resourcereader.Reader
 	// ResourcePrefix derives the manager container name ("" = default).
 	ResourcePrefix auth.ResourcePrefix
 	// SocketPath is the Docker unix socket (embedded).

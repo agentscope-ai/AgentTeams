@@ -102,6 +102,7 @@ type ToolEntry struct {
 
 // ToolsHandler proxies the worker tool-settings endpoints.
 type ToolsHandler struct {
+	resourceReader  *ServiceResourceReader
 	client          client.Client
 	namespace       string
 	kubeMode        string
@@ -151,7 +152,7 @@ func (h *ToolsHandler) toolsScope(w http.ResponseWriter, r *http.Request, name s
 		return nil, "", false
 	}
 	var worker v1beta1.Worker
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+	if err := h.getWorkerCR(r.Context(), name, &worker); err != nil {
 		if apierrors.IsNotFound(err) {
 			httputil.WriteError(w, http.StatusNotFound, "worker not found")
 			return nil, "", false

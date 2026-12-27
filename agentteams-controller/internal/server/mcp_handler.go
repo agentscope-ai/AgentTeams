@@ -10,7 +10,6 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // mcpRegistryPrefix is the deployment-wide shared MCP registry maintained by
@@ -107,7 +106,7 @@ func (h *ResourceHandler) ListMCPServers(w http.ResponseWriter, r *http.Request)
 
 	// --- Per-worker half: spec.mcpServers across all workers ---
 	var workers v1beta1.WorkerList
-	if err := h.client.List(ctx, &workers, client.InNamespace(h.namespace)); err != nil {
+	if err := h.listWorkersCR(ctx, &workers); err != nil {
 		writeK8sError(w, "list mcp servers: list workers", err)
 		return
 	}

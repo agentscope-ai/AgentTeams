@@ -33,10 +33,7 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 		writeError(w, 403, "operator belongs to another Controller namespace")
 		return
 	}
-	reader := h.deps.APIReader
-	if reader == nil {
-		reader = h.deps.Client
-	}
+	reader := depsServiceFirstReader(h.deps)
 	var worker v1beta1.Worker
 	if err := reader.Get(r.Context(), client.ObjectKey{Namespace: h.deps.Namespace, Name: r.PathValue("name")}, &worker); err != nil {
 		writeK8sError(w, "get worker", err)

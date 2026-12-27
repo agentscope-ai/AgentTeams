@@ -8,9 +8,9 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strings"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"time"
 
 	audit "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/audit"
@@ -430,6 +430,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 		avatarTokens = deps.Provisioner
 	}
 	avatar := newWorkerAvatarHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixConfig.ServerURL, avatarTokens)
+	avatar.resourceReader = depsResourceReader(deps)
 	mux.Handle("GET /api/v1/workers/{name}/avatar", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(avatar.GetWorker)))
 	mux.Handle("PUT /api/v1/workers/{name}/avatar", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(avatar.PutWorker)))
 	mux.Handle("DELETE /api/v1/workers/{name}/avatar", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(avatar.DeleteWorker)))
@@ -439,6 +440,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// only allows admins to update a Team spec, so the write policy is enforced
 	// by the handler (authenticated callers only).
 	teamAvatar := newTeamAvatarHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixConfig.ServerURL, deps.MatrixClient)
+	teamAvatar.resourceReader = depsResourceReader(deps)
 	mux.Handle("GET /api/v1/teams/{name}/avatar", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(http.HandlerFunc(teamAvatar.GetTeam)))
 	mux.Handle("PUT /api/v1/teams/{name}/avatar", mw.Authenticate(http.HandlerFunc(teamAvatar.PutTeam)))
 	mux.Handle("DELETE /api/v1/teams/{name}/avatar", mw.Authenticate(http.HandlerFunc(teamAvatar.DeleteTeam)))
@@ -447,6 +449,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// platform-level resources: reads and writes use the Manager scope and
 	// the handler restricts writes to Controller admins.
 	managerAvatar := newManagerAvatarHandler(deps.Client, deps.Namespace, deps.OSS)
+	managerAvatar.resourceReader = depsResourceReader(deps)
 	mux.Handle("GET /api/v1/managers/{name}/avatar", mw.RequireAuthz(authpkg.ActionGet, "manager", nameFn)(http.HandlerFunc(managerAvatar.GetManager)))
 	mux.Handle("PUT /api/v1/managers/{name}/avatar", mw.RequireAuthz(authpkg.ActionUpdate, "manager", nameFn)(http.HandlerFunc(managerAvatar.PutManager)))
 	mux.Handle("DELETE /api/v1/managers/{name}/avatar", mw.RequireAuthz(authpkg.ActionUpdate, "manager", nameFn)(http.HandlerFunc(managerAvatar.DeleteManager)))
@@ -516,16 +519,16 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/join/status", http.HandlerFunc(eah.JoinStatus))
 	mux.Handle("POST /api/v1/join/revoke", http.HandlerFunc(eah.RevokeJoin))
 
-	probe := &workerGatewayProbe{client: deps.Client, namespace: deps.Namespace, gatewayURL: deps.GatewayURL, gateway: deps.Gateway, healthStore: deps.OSS}
+	probe := &workerGatewayProbe{client: deps.Client, namespace: deps.Namespace, gatewayURL: deps.GatewayURL, gateway: deps.Gateway, healthStore: deps.OSS, resourceReader: depsResourceReader(deps)}
 	if deps.Provisioner != nil {
 		probe.key = deps.Provisioner.WorkerGatewayKey
 	}
 	mux.Handle("POST /api/v1/workers/{name}/gateway-probe", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(probe))
-	managerProbe := &workerGatewayProbe{client: deps.Client, namespace: deps.Namespace, gatewayURL: deps.GatewayURL, manager: true, gateway: deps.Gateway, healthStore: deps.OSS}
+	managerProbe := &workerGatewayProbe{client: deps.Client, namespace: deps.Namespace, gatewayURL: deps.GatewayURL, manager: true, gateway: deps.Gateway, healthStore: deps.OSS, resourceReader: depsResourceReader(deps)}
 	if deps.Provisioner != nil {
 		managerProbe.key = deps.Provisioner.ManagerGatewayKey
 	}
-	voice := &voiceSettings{resources: rh, url: deps.GatewayURL, key: managerProbe.key, manager: managerVoiceModel(deps.Client, deps.Namespace), fallback: deps.DefaultModel, legacy: deps.VoiceNavigationModel}
+	voice := &voiceSettings{resources: rh, url: deps.GatewayURL, key: managerProbe.key, manager: managerVoiceModel(depsServiceFirstReader(deps), deps.Namespace), fallback: deps.DefaultModel, legacy: deps.VoiceNavigationModel}
 	mux.Handle("GET /api/v1/navigation/model", mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(voice))
 	mux.Handle("PUT /api/v1/navigation/model", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(voice))
 	mux.Handle("POST /api/v1/navigation/resolve", mw.Authenticate(http.HandlerFunc(voice.resolve)))
@@ -536,7 +539,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/workers/{name}/health/probe", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(http.HandlerFunc(workerHealth.Probe)))
 	mux.Handle("GET /api/v1/managers/{name}/health", mw.RequireAuthz(authpkg.ActionGet, "manager", nameFn)(http.HandlerFunc(managerHealth.Get)))
 	mux.Handle("POST /api/v1/managers/{name}/health/probe", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(http.HandlerFunc(managerHealth.Probe)))
-	modelStatus := &managerModelStatus{client: deps.Client, namespace: deps.Namespace, gateway: deps.Gateway}
+	modelStatus := &managerModelStatus{client: deps.Client, namespace: deps.Namespace, gateway: deps.Gateway, resourceReader: depsResourceReader(deps)}
 	mux.Handle("GET /api/v1/managers/{name}/model-status", mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(modelStatus))
 
 	// Teams
@@ -633,6 +636,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// non-access callers get 404 (no existence probing) and partial-access
 	// callers get 403 on admin-only operations.
 	hfh := NewHumanFilesHandler(deps.Client, deps.Namespace, deps.OSS, auditClient)
+	hfh.resourceReader = depsResourceReader(deps)
 	hfh.serviceURL = deps.ServiceURL
 	hfh.humanWriteCutover = deps.ServiceHumanWriteCutover
 	mux.Handle("PUT /api/v1/teams/{name}/shared-files/{path...}", mw.RequireAuthz(authpkg.ActionUpdate, "team", nameFn)(http.HandlerFunc(hfh.mutateTeamFile)))
@@ -738,6 +742,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	// --- Projects (workflow inspection; read from object storage) ---
 	projh := NewProjectHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixClient)
+	projh.resourceReader = depsResourceReader(deps)
 	projh.externalAgents = deps.ExternalAgentBackend
 	projh.archives = archives
 	if deps.TaskStateBackend != nil {
@@ -755,6 +760,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// service is configured — service-owned project nodes. The route is
 	// always registered; the BFF merges the result with /knowledge/scopes.
 	hierarchy := NewKnowledgeHierarchyHandler(deps.Client, deps.Namespace, projh)
+	hierarchy.resourceReader = depsResourceReader(deps)
 	if deps.ProjectNodesReader != nil {
 		hierarchy.SetProjectNodesReader(deps.ProjectNodesReader, deps.TaskForgeClaimsAudience)
 	}
@@ -866,17 +872,20 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// --- Coding runs (read-only coding-CLI transcript visibility, 路 A;
 	// read from object storage, embedded + K8s both) ---
 	crh := NewCodingRunsHandler(deps.Client, deps.Namespace, deps.OSS)
+	crh.resourceReader = depsResourceReader(deps)
 	mux.Handle("GET /api/v1/coding-runs", mw.RequireAuthz(authpkg.ActionGet, "coding-runs", nil)(http.HandlerFunc(crh.ListCodingRuns)))
 	mux.Handle("GET /api/v1/coding-runs/{taskID}/runs/{run}", mw.RequireAuthz(authpkg.ActionGet, "coding-runs", nil)(http.HandlerFunc(crh.GetCodingRun)))
 
 	// --- Worker checkpoints (execution timeline; proxy to the worker's qwenpaw app) ---
 	ckh := NewCheckpointHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.ContainerPrefix)
+	ckh.resourceReader = depsResourceReader(deps)
 	mux.Handle("GET /api/v1/workers/{name}/checkpoints/{sub}", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(ckh.proxyCheckpoint)))
 
 	// --- Worker chats (read-only session visibility; proxy to the worker's
 	// qwenpaw app). The dashboard renders a worker's conversation history
 	// for the caller's scoped workers; embedded mode only. ---
 	chatsh := NewChatsHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.ContainerPrefix)
+	chatsh.resourceReader = depsResourceReader(deps)
 	// L2 participation anchor (room level): the caller's own Matrix token
 	// → homeserver GET /joined_rooms (ListJoinedRooms takes the caller's
 	// token — membership is a property of the token's user, no admin
@@ -891,6 +900,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	// --- Worker knowledge base files (read-only MEMORY.md / memory/** / digest/** inspection; proxy to the worker's qwenpaw app) ---
 	wfh := NewWorkspaceFilesHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.ContainerPrefix)
+	wfh.resourceReader = depsResourceReader(deps)
 	mux.Handle("GET /api/v1/workers/{name}/workspace-files/{sub}", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(wfh.proxyWorkspaceFiles)))
 	mux.Handle("PUT /api/v1/workers/{name}/workspace-files/file-content", mw.RequireAuthz(authpkg.ActionWorkspaceFilesWrite, "worker", nameFn)(http.HandlerFunc(wfh.proxyWorkspaceFileWrite)))
 	// Worker runtime-config proxy (qwenpaw running-config: 5-tab settings +
@@ -898,6 +908,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// non-qwenpaw), L2 team-scoped, 5-tab field whitelist for L2 writes, and
 	// loop-change notification (@leader + @changer) on custom-loop writes.
 	rch := NewRuntimeConfigHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.ContainerPrefix, deps.MatrixClient)
+	rch.resourceReader = depsResourceReader(deps)
 	mrch := NewManagerRuntimeConfigHandler(deps)
 	for _, route := range []struct{ method, path string }{
 		{"GET", "runtime-config"}, {"PUT", "runtime-config"}, {"GET", "loops"}, {"GET", "loops/status"},
@@ -920,11 +931,13 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	// --- Worker skill runtime state + preload policy (QwenPaw >= 2.2.1; proxy to the worker's qwenpaw app) ---
 	wskh := NewWorkerSkillsHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.ContainerPrefix)
+	wskh.resourceReader = depsResourceReader(deps)
 	mux.Handle("GET /api/v1/workers/{name}/skills", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(wskh.getWorkerSkills)))
 	mux.Handle("PUT /api/v1/workers/{name}/skills/{skill_name}/preload", mw.RequireAuthz(authpkg.ActionWorkerSkillPreload, "worker", nameFn)(http.HandlerFunc(wskh.putWorkerSkillPreload)))
 
 	// --- Worker tool approval (team-scoped; proxy to the worker's qwenpaw app) ---
 	ah := NewApprovalHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.ContainerPrefix, auditClient)
+	ah.resourceReader = depsResourceReader(deps)
 	mux.Handle("GET /api/v1/workers/{name}/approval", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(ah.getWorkerApproval)))
 	mux.Handle("PUT /api/v1/workers/{name}/approval", mw.RequireAuthz(authpkg.ActionWorkerApproval, "worker", nameFn)(http.HandlerFunc(ah.updateWorkerApproval)))
 
@@ -932,6 +945,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// proxy to the worker's qwenpaw app; declarative PATCH, L2 team-scoped,
 	// leaders read-only) ---
 	th := NewToolsHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.ContainerPrefix)
+	th.resourceReader = depsResourceReader(deps)
 	mux.Handle("GET /api/v1/workers/{name}/tools", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(th.listWorkerTools)))
 	mux.Handle("PATCH /api/v1/workers/{name}/tools/{tool}", mw.RequireAuthz(authpkg.ActionWorkerTools, "worker", nameFn)(http.HandlerFunc(th.patchWorkerTool)))
 
@@ -940,6 +954,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// The scanner is shared with the Deployer (one content-hash cache
 	// across upload scan ① and assign-time scan ②).
 	skh := NewSkillsHandler(deps.WorkerAgentDir, deps.PluginDir, deps.OSS, deps.Client, deps.Namespace, deps.SkillScanner)
+	skh.resourceReader = depsResourceReader(deps)
 
 	// ListSkills is a bounded JSON catalog: ETag/304-protected (#1475
 	// PR-3). The {name}/download route streams a file and must never be
@@ -956,6 +971,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// (404, never 403) and credential-field writes additionally require
 	// the channel_secrets capability (gated + audit-logged in the handler).
 	chh := NewChannelsHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.ContainerPrefix, deps.OSS, auditClient)
+	chh.resourceReader = depsResourceReader(deps)
 	mux.Handle("GET /api/v1/workers/{name}/channels", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(chh.getChannels)))
 	mux.Handle("GET /api/v1/workers/{name}/channels/{sub}", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(chh.getChannelResource)))
 	// Proxies to the worker channel API only; it does NOT write WorkerSpec.
@@ -1035,6 +1051,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// worker_dsh_plugins.go). Same boundary discipline as coding-cli: fixed
 	// routes only, embedded mode, team scope, team leaders read-only.
 	dshp := NewDshPluginsHandler(deps.Client, deps.Namespace, deps.KubeMode, auditClient, deps.OSS, deps.Backend)
+	dshp.resourceReader = depsResourceReader(deps)
 	mux.Handle("GET /api/v1/workers/{name}/dsh-plugins", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(dshp.List)))
 	mux.Handle("GET /api/v1/workers/{name}/dsh-schema", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(dshp.Schema)))
 	mux.Handle("GET /api/v1/workers/{name}/dsh-plugins/{plugin...}", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(dshp.Detail)))
@@ -1051,6 +1068,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// Same boundary discipline as channels: fixed routes only, embedded
 	// mode, team scope, team leaders read-only.
 	cci := NewCodingCliHandler(deps.Client, deps.Namespace, deps.KubeMode, auditClient, deps.Backend)
+	cci.resourceReader = depsResourceReader(deps)
 	cci.modelAccessTables = deps.ModelAccessTables
 	mux.Handle("GET /api/v1/workers/{name}/coding-cli", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(cci.listCLIs)))
 	mux.Handle("GET /api/v1/workers/{name}/coding-cli/{cli}/settings", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(cci.getCliSettings)))
@@ -1068,6 +1086,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// leader-read-only rule.
 	runtimeReg := newRuntimeRegistry()
 	mch := NewMemberConfigHandler(deps.Client, deps.Namespace, deps.KubeMode, auditClient, deps.Backend, deps.OSS, runtimeReg, deps.DefaultWorkerRuntime)
+	mch.resourceReader = depsResourceReader(deps)
 	mch.modelAccessTables = deps.ModelAccessTables
 	mux.Handle("GET /api/runtimes/{runtime}/surface", mw.Authenticate(http.HandlerFunc(mch.getSurface)))
 	mux.Handle("GET /api/members/{name}/config", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(mch.getConfig)))
@@ -1209,6 +1228,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/appservice/rotate-token", mw.RequireAuthz(authpkg.ActionUpdate, "appservice", nil)(http.HandlerFunc(ash.RotateToken)))
 	if deps.MatrixConfig.AppServiceEnabled && deps.MatrixConfig.AppServiceHSToken != "" {
 		router := service.NewMessageWakeRouter(deps.Client, deps.Namespace, rooms, deps.OSS)
+		router.WithResourceReader(depsResourceReader(deps))
 		asEvents := NewAppserviceHandler(deps.MatrixConfig.AppServiceHSToken, router)
 		mux.Handle("PUT /_matrix/app/v1/transactions/{txnId}", http.HandlerFunc(asEvents.HandleTransactions))
 		mux.Handle("GET /_matrix/app/v1/users/{userId}", http.HandlerFunc(asEvents.HandleUserQuery))

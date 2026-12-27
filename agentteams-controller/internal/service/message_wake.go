@@ -8,6 +8,7 @@ import (
 
 	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/resourcereader"
 	"golang.org/x/sync/singleflight"
 	"k8s.io/utils/lru"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -66,6 +67,7 @@ type MessageWakeRouter struct {
 	namespace string
 	matrix    RoomLookup
 	store     ObjectReader
+	reader    *resourcereader.Reader
 	rooms     *lru.Cache
 	woken     *lru.Cache
 	flight    singleflight.Group
@@ -76,8 +78,72 @@ func NewMessageWakeRouter(c client.Client, namespace string, rooms RoomLookup, s
 		rooms: lru.New(4096), woken: lru.New(1024)}
 }
 
+// WithResourceReader wires the R3-2 P5 service internal read face.
+// When configured, lookup() lists CR-shaped documents from the
+// service and filters them in memory with WakeKeys (the same index
+// predicate the informer field index used); otherwise it keeps the
+// CR field-indexed List.
+func (r *MessageWakeRouter) WithResourceReader(reader *resourcereader.Reader) *MessageWakeRouter {
+	r.reader = reader
+	return r
+}
+
 func (r *MessageWakeRouter) lookup(ctx context.Context, key string, list client.ObjectList) error {
+	if r.reader != nil && r.reader.Configured() {
+		return r.lookupService(ctx, key, list)
+	}
 	return r.client.List(ctx, list, client.InNamespace(r.namespace), client.MatchingFields{WakeIndex: key})
+}
+
+func (r *MessageWakeRouter) lookupService(ctx context.Context, key string, list client.ObjectList) error {
+	switch l := list.(type) {
+	case *v1.WorkerList:
+		var all v1.WorkerList
+		if err := r.reader.ListWorkers(ctx, &all); err != nil {
+			return err
+		}
+		l.Items = nil
+		for _, item := range all.Items {
+			if containsWakeKey(WakeKeys(&item), key) {
+				l.Items = append(l.Items, item)
+			}
+		}
+		return nil
+	case *v1.HumanList:
+		var all v1.HumanList
+		if err := r.reader.ListHumans(ctx, &all); err != nil {
+			return err
+		}
+		l.Items = nil
+		for _, item := range all.Items {
+			if containsWakeKey(WakeKeys(&item), key) {
+				l.Items = append(l.Items, item)
+			}
+		}
+		return nil
+	case *v1.TeamList:
+		var all v1.TeamList
+		if err := r.reader.ListTeams(ctx, &all); err != nil {
+			return err
+		}
+		l.Items = nil
+		for _, item := range all.Items {
+			if containsWakeKey(WakeKeys(&item), key) {
+				l.Items = append(l.Items, item)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("message wake: unsupported list type %T", list)
+}
+
+func containsWakeKey(keys []string, key string) bool {
+	for _, k := range keys {
+		if k == key {
+			return true
+		}
+	}
+	return false
 }
 
 // Route resolves the current recipient before attempting an optimistic write.
@@ -180,6 +246,13 @@ func (r *MessageWakeRouter) leader(ctx context.Context, team *v1.Team) (*v1.Work
 		return nil, nil
 	}
 	var w v1.Worker
+	if r.reader != nil && r.reader.Configured() {
+		found, err := r.reader.GetWorker(ctx, name, &w)
+		if err != nil || !found {
+			return nil, nil
+		}
+		return &w, nil
+	}
 	if err := r.client.Get(ctx, client.ObjectKey{Namespace: r.namespace, Name: name}, &w); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}

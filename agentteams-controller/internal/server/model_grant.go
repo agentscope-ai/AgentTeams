@@ -269,7 +269,7 @@ func spawnSurfEntries(s *v1beta1.ModelAccessSurface) []v1beta1.ModelAccessEntry 
 // map to 500. Both write paths (worker updates and coding-CLI settings)
 // resolve through the same function.
 func (h *ResourceHandler) resolveCallerGrant(ctx context.Context, caller *authpkg.CallerIdentity, worker *v1beta1.Worker, team, role string) (*modelGrantSet, error) {
-	return resolveCallerGrant(ctx, h.client, h.namespace, h.modelAccessTables, caller, worker, team, role)
+	return resolveCallerGrant(ctx, h.serviceFirstReader(), h.namespace, h.modelAccessTables, caller, worker, team, role)
 }
 
 // resolveCallerGrant resolves the caller's effective grant set. tables is the
@@ -277,7 +277,7 @@ func (h *ResourceHandler) resolveCallerGrant(ctx context.Context, caller *authpk
 // on it replaces the CRD projection read; nil keeps the legacy CR read (the
 // rollback path). A dangling table reference — absent from either source —
 // still fails closed to no explicit rows.
-func resolveCallerGrant(ctx context.Context, c client.Client, namespace string, tables authpkg.ModelAccessTableLookup, caller *authpkg.CallerIdentity, worker *v1beta1.Worker, team, role string) (*modelGrantSet, error) {
+func resolveCallerGrant(ctx context.Context, c client.Reader, namespace string, tables authpkg.ModelAccessTableLookup, caller *authpkg.CallerIdentity, worker *v1beta1.Worker, team, role string) (*modelGrantSet, error) {
 	var human v1beta1.Human
 	err := c.Get(ctx, client.ObjectKey{Name: caller.Username, Namespace: namespace}, &human)
 	if err != nil {
@@ -323,7 +323,7 @@ func (h *ResourceHandler) checkHumanModelUpdate(ctx context.Context, caller *aut
 		return 0, ""
 	}
 	var worker v1beta1.Worker
-	if err := h.client.Get(ctx, client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+	if err := h.getWorkerCR(ctx, name, &worker); err != nil {
 		if apierrors.IsNotFound(err) {
 			return http.StatusNotFound, "worker: not found"
 		}

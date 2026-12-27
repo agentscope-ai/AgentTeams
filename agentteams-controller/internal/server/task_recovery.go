@@ -102,10 +102,7 @@ func (h *TaskRecoveryHandler) recoveryCutover() bool {
 }
 
 func (h *TaskRecoveryHandler) worker(ctx context.Context, caller *authpkg.CallerIdentity) (*v1beta1.Worker, error) {
-	reader := client.Reader(h.deps.Client)
-	if h.deps.APIReader != nil {
-		reader = h.deps.APIReader
-	}
+	reader := depsServiceFirstReader(h.deps)
 	var worker v1beta1.Worker
 	err := reader.Get(ctx, client.ObjectKey{Namespace: h.deps.Namespace, Name: caller.Username}, &worker)
 	if err == nil {

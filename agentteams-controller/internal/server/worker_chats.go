@@ -67,6 +67,7 @@ var chatListQueryWhitelist = map[string]bool{
 
 // ChatsHandler proxies the worker's read-only chat (session) endpoints.
 type ChatsHandler struct {
+	resourceReader  *ServiceResourceReader
 	client          client.Client
 	namespace       string
 	kubeMode        string
@@ -242,7 +243,7 @@ func (h *ChatsHandler) proxy(w http.ResponseWriter, r *http.Request, name string
 	}
 
 	var worker v1beta1.Worker
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+	if err := h.getWorkerCR(r.Context(), name, &worker); err != nil {
 		if apierrors.IsNotFound(err) {
 			httputil.WriteError(w, http.StatusNotFound, "worker not found")
 			return

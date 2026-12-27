@@ -34,6 +34,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/promptsigner"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/reconcile"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/remoteclient"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/resourcereader"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/server"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/skillscan"
@@ -816,13 +817,17 @@ func (a *App) initServiceLayer(_ context.Context) error {
 		})
 	}
 
-	a.skillScanner = skillscan.New(skillscan.Config{
+	skillscanCfg := skillscan.Config{
 		KubeMode:       a.cfg.KubeMode,
 		Client:         a.mgr.GetClient(),
 		Namespace:      a.namespace,
 		ResourcePrefix: authpkg.ResourcePrefix(a.cfg.ResourcePrefix),
 		SocketPath:     a.cfg.SocketPath,
-	})
+	}
+	if a.cfg.ServiceURL != "" && a.cfg.InternalToken != "" {
+		skillscanCfg.ResourceReader = resourcereader.New(a.cfg.ServiceURL, a.cfg.InternalToken)
+	}
+	a.skillScanner = skillscan.New(skillscanCfg)
 
 	a.deployer = service.NewDeployer(service.DeployerConfig{
 		AgentConfig:     a.agentGen,

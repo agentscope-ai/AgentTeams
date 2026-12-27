@@ -60,10 +60,11 @@ var workerNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
 // CheckpointHandler proxies worker checkpoint read endpoints.
 type CheckpointHandler struct {
-	client    client.Client
-	namespace string
-	kubeMode  string
-	http      *http.Client
+	resourceReader *ServiceResourceReader
+	client         client.Client
+	namespace      string
+	kubeMode       string
+	http           *http.Client
 	// containerPrefix is the effective worker container name prefix — the
 	// same value the docker backend uses for container naming (derived from
 	// AGENTTEAMS_PROXY_CONTAINER_PREFIX / AGENTTEAMS_RESOURCE_PREFIX /
@@ -125,7 +126,7 @@ func (h *CheckpointHandler) proxyCheckpoint(w http.ResponseWriter, r *http.Reque
 	}
 
 	var worker v1beta1.Worker
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+	if err := h.getWorkerCR(r.Context(), name, &worker); err != nil {
 		if apierrors.IsNotFound(err) {
 			httputil.WriteError(w, http.StatusNotFound, "worker not found")
 			return

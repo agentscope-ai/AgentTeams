@@ -81,10 +81,7 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 		}
 	}
 	var humans v1beta1.HumanList
-	var reader client.Reader = h.deps.Client
-	if h.deps.APIReader != nil {
-		reader = h.deps.APIReader
-	}
+	reader := depsServiceFirstReader(h.deps)
 	if reader.List(ctx, &humans, client.InNamespace(h.deps.Namespace)) != nil {
 		return "", fmt.Errorf("task room Humans unavailable")
 	}

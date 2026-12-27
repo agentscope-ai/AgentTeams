@@ -23,6 +23,7 @@ import (
 // Probes use persisted worker identity and saved configuration, never caller
 // supplied URLs, tokens, prompts or tools. They do not change permissions.
 type workerGatewayProbe struct {
+	resourceReader        *ServiceResourceReader
 	client                client.Client
 	namespace, gatewayURL string
 	key                   func(context.Context, string) (string, error)
@@ -54,7 +55,7 @@ func (h *workerGatewayProbe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var worker v1beta1.Worker
 	name := r.PathValue("name")
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+	if err := h.getWorkerCR(r.Context(), name, &worker); err != nil {
 		writeK8sError(w, "get worker", err)
 		return
 	}

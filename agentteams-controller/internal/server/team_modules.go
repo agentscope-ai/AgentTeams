@@ -9,7 +9,6 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // teamModuleMember is one member's installed state for a module.
@@ -68,7 +67,7 @@ func (h *ResourceHandler) getTeamModulesWithProxy(p *workerPluginsProxy, kubeMod
 		}
 
 		var team v1beta1.Team
-		if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &team); err != nil {
+		if err := h.getTeamCR(r.Context(), name, &team); err != nil {
 			if apierrors.IsNotFound(err) {
 				httputil.WriteError(w, http.StatusNotFound, "team not found")
 				return
@@ -97,7 +96,7 @@ func (h *ResourceHandler) collectTeamMemberEntries(r *http.Request, team *v1beta
 	var memberErrors []teamModuleError
 	for _, member := range team.Spec.WorkerMembers {
 		var worker v1beta1.Worker
-		if err := h.client.Get(r.Context(), client.ObjectKey{Name: member.Name, Namespace: h.namespace}, &worker); err != nil {
+		if err := h.getWorkerCR(r.Context(), member.Name, &worker); err != nil {
 			memberErrors = append(memberErrors, teamModuleError{Worker: member.Name, Error: "worker not found"})
 			continue
 		}

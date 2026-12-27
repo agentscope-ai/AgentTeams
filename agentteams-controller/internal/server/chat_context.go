@@ -65,10 +65,7 @@ func (h *chatContextHandler) resolve(ctx context.Context, caller *auth.CallerIde
 func (h *chatContextHandler) resolveAgent(ctx context.Context, id string, includeManager bool, caller *auth.CallerIdentity) (contextAgent, error) {
 	var a contextAgent
 	var sleeping bool
-	reader := h.deps.APIReader
-	if reader == nil {
-		reader = h.deps.Client
-	}
+	reader := depsServiceFirstReader(h.deps)
 	ns := client.InNamespace(h.deps.Namespace)
 	// The Matrix localpart can differ from the Worker CR name. Never use
 	// client-supplied names to construct an internal host or credential key.

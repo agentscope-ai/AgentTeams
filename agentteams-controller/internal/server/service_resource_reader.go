@@ -2,107 +2,220 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"strings"
-	"sync/atomic"
-	"time"
+
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/resourcereader"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// ServiceResourceReader reads res.* documents from the service internal
-// face (R3-2 P5): GET /internal/v1/resources/{kind}[/{name}]. Handlers
-// that used to call h.client.Get/List on CRs use this reader when
-// ServiceURL + InternalToken are configured, so the read survives
-// AGENTTEAMS_KINE=off. A nil reader keeps the CR fallback.
-type ServiceResourceReader struct {
-	baseURL string
-	token   string
-	client  *http.Client
-	seq     atomic.Uint64
-	now     func() time.Time
-}
+// ServiceResourceReader is the R3-2 P5 typed read face over the service
+// internal /internal/v1/resources/{kind} API. It is an alias of
+// resourcereader.Reader so handlers in other packages share the same
+// implementation.
+type ServiceResourceReader = resourcereader.Reader
 
 // NewServiceResourceReader builds a reader. Callers must supply a
 // non-empty service URL and the shared internal token.
 func NewServiceResourceReader(serviceURL, token string) *ServiceResourceReader {
-	return &ServiceResourceReader{
-		baseURL: strings.TrimRight(strings.TrimSpace(serviceURL), "/"),
-		token:   strings.TrimSpace(token),
-		client:  &http.Client{Timeout: 10 * time.Second},
-		now:     time.Now,
-	}
+	return resourcereader.New(serviceURL, token)
 }
 
-func (r *ServiceResourceReader) requestID() string {
-	var b [8]byte
-	_, _ = rand.Read(b[:])
-	return fmt.Sprintf("read-%d-%s", r.seq.Add(1), hex.EncodeToString(b[:]))
+// depsResourceReader returns a configured reader for ServerDeps, or nil
+// when ServiceURL + InternalToken are not both set.
+func depsResourceReader(deps ServerDeps) *ServiceResourceReader {
+	if deps.ServiceURL == "" || deps.InternalToken == "" {
+		return nil
+	}
+	return NewServiceResourceReader(deps.ServiceURL, deps.InternalToken)
 }
 
-// GetDoc fetches one resource document by kind and name. The second
-// return is false when the resource is absent (HTTP 404).
-func (r *ServiceResourceReader) GetDoc(ctx context.Context, kind, name string) (json.RawMessage, bool, error) {
-	if r == nil || r.baseURL == "" || r.token == "" {
-		return nil, false, fmt.Errorf("service resource reader is not configured")
+// The get*/list* helpers below read Worker/Team/Human/Manager from the
+// service internal face when rh.serviceResourceReader is configured,
+// and fall back to the CR client otherwise (KINE=on). When the reader
+// is configured, a service error (other than not-found, which maps to
+// a NotFound error) is returned rather than falling back to a CR
+// client that may not exist under AGENTTEAMS_KINE=off.
+
+func getWorkerVia(svc *ServiceResourceReader, fallback client.Client, ns string, ctx context.Context, name string, into *v1beta1.Worker) error {
+	if svc != nil && svc.Configured() {
+		found, err := svc.GetWorker(ctx, name, into)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return notFoundErr("workers", name)
+		}
+		return nil
 	}
-	status, raw, err := r.do(ctx, kind, name)
-	if err != nil {
-		return nil, false, err
-	}
-	if status == http.StatusNotFound {
-		return nil, false, nil
-	}
-	if status != http.StatusOK {
-		return nil, false, fmt.Errorf("service resource read %s/%s: HTTP %d: %s", kind, name, status, strings.TrimSpace(string(raw)))
-	}
-	return json.RawMessage(raw), true, nil
+	return fallback.Get(ctx, client.ObjectKey{Name: name, Namespace: ns}, into)
 }
 
-// ListDocs fetches all documents of a kind.
-func (r *ServiceResourceReader) ListDocs(ctx context.Context, kind string) ([]json.RawMessage, error) {
-	if r == nil || r.baseURL == "" || r.token == "" {
-		return nil, fmt.Errorf("service resource reader is not configured")
+func getTeamVia(svc *ServiceResourceReader, fallback client.Client, ns string, ctx context.Context, name string, into *v1beta1.Team) error {
+	if svc != nil && svc.Configured() {
+		found, err := svc.GetTeam(ctx, name, into)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return notFoundErr("teams", name)
+		}
+		return nil
 	}
-	status, raw, err := r.do(ctx, kind, "")
-	if err != nil {
-		return nil, err
-	}
-	if status != http.StatusOK {
-		return nil, fmt.Errorf("service resource list %s: HTTP %d: %s", kind, status, strings.TrimSpace(string(raw)))
-	}
-	var list struct {
-		Items []json.RawMessage `json:"items"`
-	}
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return nil, fmt.Errorf("decode service resource list %s: %w", kind, err)
-	}
-	return list.Items, nil
+	return fallback.Get(ctx, client.ObjectKey{Name: name, Namespace: ns}, into)
 }
 
-func (r *ServiceResourceReader) do(ctx context.Context, kind, name string) (int, []byte, error) {
-	path := "/internal/v1/resources/" + kind
-	if name != "" {
-		path += "/" + name
+func getHumanVia(svc *ServiceResourceReader, fallback client.Client, ns string, ctx context.Context, name string, into *v1beta1.Human) error {
+	if svc != nil && svc.Configured() {
+		found, err := svc.GetHuman(ctx, name, into)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return notFoundErr("humans", name)
+		}
+		return nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.baseURL+path, nil)
-	if err != nil {
-		return 0, nil, fmt.Errorf("build resource read request: %w", err)
+	return fallback.Get(ctx, client.ObjectKey{Name: name, Namespace: ns}, into)
+}
+
+func getManagerVia(svc *ServiceResourceReader, fallback client.Client, ns string, ctx context.Context, name string, into *v1beta1.Manager) error {
+	if svc != nil && svc.Configured() {
+		found, err := svc.GetManager(ctx, name, into)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return notFoundErr("managers", name)
+		}
+		return nil
 	}
-	req.Header.Set("Authorization", "Bearer "+r.token)
-	req.Header.Set("X-AT-Timestamp", r.now().UTC().Format(time.RFC3339))
-	req.Header.Set("X-AT-Request-Id", r.requestID())
-	resp, err := r.client.Do(req)
-	if err != nil {
-		return 0, nil, fmt.Errorf("service resource read request: %w", err)
+	return fallback.Get(ctx, client.ObjectKey{Name: name, Namespace: ns}, into)
+}
+
+func listWorkersVia(svc *ServiceResourceReader, fallback client.Client, ns string, ctx context.Context, into *v1beta1.WorkerList) error {
+	if svc != nil && svc.Configured() {
+		return svc.ListWorkers(ctx, into)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return 0, nil, fmt.Errorf("read service resource response: %w", err)
+	return fallback.List(ctx, into, client.InNamespace(ns))
+}
+
+func listTeamsVia(svc *ServiceResourceReader, fallback client.Client, ns string, ctx context.Context, into *v1beta1.TeamList) error {
+	if svc != nil && svc.Configured() {
+		return svc.ListTeams(ctx, into)
 	}
-	return resp.StatusCode, raw, nil
+	return fallback.List(ctx, into, client.InNamespace(ns))
+}
+
+func listHumansVia(svc *ServiceResourceReader, fallback client.Client, ns string, ctx context.Context, into *v1beta1.HumanList) error {
+	if svc != nil && svc.Configured() {
+		return svc.ListHumans(ctx, into)
+	}
+	return fallback.List(ctx, into, client.InNamespace(ns))
+}
+
+func listManagersVia(svc *ServiceResourceReader, fallback client.Client, ns string, ctx context.Context, into *v1beta1.ManagerList) error {
+	if svc != nil && svc.Configured() {
+		return svc.ListManagers(ctx, into)
+	}
+	return fallback.List(ctx, into, client.InNamespace(ns))
+}
+
+func (h *ResourceHandler) getWorkerCR(ctx context.Context, name string, into *v1beta1.Worker) error {
+	return getWorkerVia(h.serviceResourceReader, h.client, h.namespace, ctx, name, into)
+}
+func (h *ResourceHandler) getTeamCR(ctx context.Context, name string, into *v1beta1.Team) error {
+	return getTeamVia(h.serviceResourceReader, h.client, h.namespace, ctx, name, into)
+}
+func (h *ResourceHandler) getHumanCR(ctx context.Context, name string, into *v1beta1.Human) error {
+	return getHumanVia(h.serviceResourceReader, h.client, h.namespace, ctx, name, into)
+}
+func (h *ResourceHandler) getManagerCR(ctx context.Context, name string, into *v1beta1.Manager) error {
+	return getManagerVia(h.serviceResourceReader, h.client, h.namespace, ctx, name, into)
+}
+func (h *ResourceHandler) listWorkersCR(ctx context.Context, into *v1beta1.WorkerList) error {
+	return listWorkersVia(h.serviceResourceReader, h.client, h.namespace, ctx, into)
+}
+func (h *ResourceHandler) listTeamsCR(ctx context.Context, into *v1beta1.TeamList) error {
+	return listTeamsVia(h.serviceResourceReader, h.client, h.namespace, ctx, into)
+}
+func (h *ResourceHandler) listHumansCR(ctx context.Context, into *v1beta1.HumanList) error {
+	return listHumansVia(h.serviceResourceReader, h.client, h.namespace, ctx, into)
+}
+func (h *ResourceHandler) listManagersCR(ctx context.Context, into *v1beta1.ManagerList) error {
+	return listManagersVia(h.serviceResourceReader, h.client, h.namespace, ctx, into)
+}
+
+func notFoundErr(kind, name string) error {
+	return apierrors.NewNotFound(schema.GroupResource{Group: "agentteams.io", Resource: kind}, name)
+}
+
+// serviceFirstReader is a client.Reader that serves Worker/Team/Human/
+// Manager Get/List from the service internal face when configured and
+// falls back to the supplied CR reader otherwise. Other object types
+// (and List calls with selectors the service face does not model)
+// always use the fallback. It lets read-only handlers keep their
+// `reader.Get/List` shape while surviving AGENTTEAMS_KINE=off.
+type serviceFirstReader struct {
+	svc      *ServiceResourceReader
+	fallback client.Reader
+}
+
+func (h *ResourceHandler) serviceFirstReader() client.Reader {
+	if h.serviceResourceReader != nil && h.serviceResourceReader.Configured() {
+		return &serviceFirstReader{svc: h.serviceResourceReader, fallback: h.referenceReader()}
+	}
+	return h.referenceReader()
+}
+
+func depsServiceFirstReader(deps ServerDeps) client.Reader {
+	svc := depsResourceReader(deps)
+	fallback := deps.APIReader
+	if fallback == nil {
+		fallback = deps.Client
+	}
+	if svc != nil {
+		return &serviceFirstReader{svc: svc, fallback: fallback}
+	}
+	return fallback
+}
+
+func (r *serviceFirstReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if r.svc != nil && r.svc.Configured() {
+		switch o := obj.(type) {
+		case *v1beta1.Worker:
+			return getWorkerVia(r.svc, nil, key.Namespace, ctx, key.Name, o)
+		case *v1beta1.Team:
+			return getTeamVia(r.svc, nil, key.Namespace, ctx, key.Name, o)
+		case *v1beta1.Human:
+			return getHumanVia(r.svc, nil, key.Namespace, ctx, key.Name, o)
+		case *v1beta1.Manager:
+			return getManagerVia(r.svc, nil, key.Namespace, ctx, key.Name, o)
+		}
+	}
+	if r.fallback == nil {
+		return fmt.Errorf("serviceFirstReader: no fallback reader")
+	}
+	return r.fallback.Get(ctx, key, obj, opts...)
+}
+
+func (r *serviceFirstReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if r.svc != nil && r.svc.Configured() {
+		switch o := list.(type) {
+		case *v1beta1.WorkerList:
+			return r.svc.ListWorkers(ctx, o)
+		case *v1beta1.TeamList:
+			return r.svc.ListTeams(ctx, o)
+		case *v1beta1.HumanList:
+			return r.svc.ListHumans(ctx, o)
+		case *v1beta1.ManagerList:
+			return r.svc.ListManagers(ctx, o)
+		}
+	}
+	if r.fallback == nil {
+		return fmt.Errorf("serviceFirstReader: no fallback reader")
+	}
+	return r.fallback.List(ctx, list, opts...)
 }

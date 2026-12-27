@@ -102,7 +102,7 @@ func (c promptOriginClaims) matches(content, tag string) bool {
 }
 
 func (h *ResourceHandler) promptOriginHuman(ctx context.Context, caller *authpkg.CallerIdentity, claims *promptOriginClaims) (*v1beta1.Human, string, error) {
-	reader := h.referenceReader()
+	reader := h.serviceFirstReader()
 	team, _, _, err := findTeamMember(ctx, reader, h.namespace, claims.Target)
 	if err != nil {
 		return nil, "", err

@@ -300,6 +300,89 @@ func workerFromDocument(name string, doc *workerDocument, now time.Time) (*Worke
 	return worker, nil
 }
 
+// Document renders the worker row as a CR-shaped document for the
+// internal read face (R3-2 P5). It is the reverse of workerFromDocument
+// over the stored subset: fields res.workers does not persist
+// (channels, accessEntries, agentIdentity, volumes, mounts, …) stay
+// absent, matching the stored-schema limitation recorded in the
+// R3-2 plan §4.2. Callers decode the document into the controller
+// Worker type.
+func (w *Worker) Document() ([]byte, error) {
+	var doc workerDocument
+	doc.Metadata.Name = w.Name
+	if w.WorkerUID != "" {
+		doc.Metadata.Annotations = map[string]string{WorkerIDAnnotation: w.WorkerUID}
+	}
+	spec := &doc.Spec
+	spec.WorkerName = w.WorkerName
+	spec.Model = w.Model
+	spec.ModelProvider = w.ModelProvider
+	spec.SubagentModel = w.SubagentModel
+	spec.LlmStreamFirstContentTimeout = w.LLMStreamFirstContentTimeout
+	spec.LlmStreamIdleTimeout = w.LLMStreamIdleTimeout
+	spec.LlmMaxRetries = w.LLMMaxRetries
+	spec.LlmBackoffBase = w.LLMBackoffBase
+	spec.LlmBackoffCap = w.LLMBackoffCap
+	spec.LlmMaxConcurrent = w.LLMMaxConcurrent
+	spec.LlmMaxQpm = w.LLMMaxQPM
+	spec.LlmRateLimitPause = w.LLMRateLimitPause
+	spec.LlmRateLimitJitter = w.LLMRateLimitJitter
+	spec.LlmAcquireTimeout = w.LLMAcquireTimeout
+	spec.Runtime = w.Runtime
+	spec.Image = w.Image
+	spec.Identity = w.Identity
+	spec.Soul = w.Soul
+	spec.Agents = w.Agents
+	spec.Skills = w.Skills
+	spec.RemoteSkills = w.RemoteSkills
+	spec.McpServers = w.MCPServers
+	spec.Package = w.PackageRef
+	spec.Expose = w.Expose
+	spec.ChannelPolicy = w.ChannelPolicy
+	spec.Resources = w.Resources
+	spec.Env = w.Env
+	spec.ApprovalMode = w.ApprovalMode
+	spec.LlmHeartbeatEnabled = w.LlmHeartbeatEnabled
+	spec.IdleTimeout = w.IdleTimeout
+	spec.ContainerManaged = &w.ContainerManaged
+	if w.DesiredState != "" {
+		state := w.DesiredState
+		spec.State = &state
+	}
+	st := &doc.Status
+	st.Phase = w.ObservedPhase
+	st.ContainerState = w.ObservedContainerState
+	st.MatrixUserID = w.MatrixUserID
+	st.RoomID = w.RoomID
+	st.Message = w.Message
+	st.AgentStatus = w.AgentStatus
+	st.RunningTaskCount = w.RunningTaskCount
+	if w.LastActiveAt != nil {
+		st.LastActiveAt = w.LastActiveAt.UTC().Format(time.RFC3339Nano)
+	}
+	if w.LastRunAt != nil {
+		st.LastRunAt = w.LastRunAt.UTC().Format(time.RFC3339Nano)
+	}
+	if w.LastFinishAt != nil {
+		st.LastFinishAt = w.LastFinishAt.UTC().Format(time.RFC3339Nano)
+	}
+	// Wrap with apiVersion/kind so the document decodes as a Worker CR.
+	type envelope struct {
+		APIVersion string `json:"apiVersion"`
+		Kind       string `json:"kind"`
+		Metadata   any    `json:"metadata"`
+		Spec       any    `json:"spec"`
+		Status     any    `json:"status,omitempty"`
+	}
+	return json.Marshal(envelope{
+		APIVersion: "agentteams.io/v1beta1",
+		Kind:       "Worker",
+		Metadata:   doc.Metadata,
+		Spec:       doc.Spec,
+		Status:     doc.Status,
+	})
+}
+
 func parseImportTime(raw string) *time.Time {
 	if raw == "" {
 		return nil

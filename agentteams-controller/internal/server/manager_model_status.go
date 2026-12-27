@@ -13,14 +13,15 @@ import (
 // Configuration discovery is read-only and never invokes an upstream model.
 // Actual model/credential validation uses the saved-identity gateway probe.
 type managerModelStatus struct {
-	client    client.Client
-	namespace string
-	gateway   gateway.Client
+	resourceReader *ServiceResourceReader
+	client         client.Client
+	namespace      string
+	gateway        gateway.Client
 }
 
 func (h *managerModelStatus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var manager v1beta1.Manager
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: r.PathValue("name"), Namespace: h.namespace}, &manager); err != nil {
+	if err := h.getManagerCR(r.Context(), r.PathValue("name"), &manager); err != nil {
 		writeK8sError(w, "get manager", err)
 		return
 	}

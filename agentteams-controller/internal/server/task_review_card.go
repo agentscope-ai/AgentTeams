@@ -46,7 +46,7 @@ func (c taskReviewCard) content(task map[string]any, status string) map[string]a
 
 func (h *ProjectHandler) reviewRequester(ctx context.Context, team *v1beta1.Team, mxid string) string {
 	var humans v1beta1.HumanList
-	if !strings.HasPrefix(mxid, "@") || h.configReader.List(ctx, &humans, client.InNamespace(h.namespace)) != nil {
+	if !strings.HasPrefix(mxid, "@") || h.serviceFirstReader().List(ctx, &humans, client.InNamespace(h.namespace)) != nil {
 		return ""
 	}
 	var name string

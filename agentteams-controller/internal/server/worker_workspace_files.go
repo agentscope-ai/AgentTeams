@@ -249,10 +249,11 @@ func validateWorkspaceFilesQuery(sub string, q url.Values) (string, error) {
 
 // WorkspaceFilesHandler proxies worker knowledge base read endpoints.
 type WorkspaceFilesHandler struct {
-	client    client.Client
-	namespace string
-	kubeMode  string
-	http      *http.Client
+	resourceReader *ServiceResourceReader
+	client         client.Client
+	namespace      string
+	kubeMode       string
+	http           *http.Client
 	// containerPrefix is the effective worker container name prefix — the
 	// same value the docker backend uses for container naming (derived from
 	// AGENTTEAMS_PROXY_CONTAINER_PREFIX / AGENTTEAMS_RESOURCE_PREFIX /
@@ -316,7 +317,7 @@ func (h *WorkspaceFilesHandler) proxyWorkspaceFiles(w http.ResponseWriter, r *ht
 	}
 
 	var worker v1beta1.Worker
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+	if err := h.getWorkerCR(r.Context(), name, &worker); err != nil {
 		if apierrors.IsNotFound(err) {
 			httputil.WriteError(w, http.StatusNotFound, "worker not found")
 			return
@@ -468,7 +469,7 @@ func (h *WorkspaceFilesHandler) proxyWorkspaceFileWrite(w http.ResponseWriter, r
 	}
 
 	var worker v1beta1.Worker
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+	if err := h.getWorkerCR(r.Context(), name, &worker); err != nil {
 		if apierrors.IsNotFound(err) {
 			httputil.WriteError(w, http.StatusNotFound, "worker not found")
 			return
@@ -516,7 +517,7 @@ func (h *WorkspaceFilesHandler) proxyWorkspaceFileWrite(w http.ResponseWriter, r
 		return
 	case authpkg.RoleHuman:
 		var human v1beta1.Human
-		if err := h.client.Get(r.Context(), client.ObjectKey{Name: caller.Username, Namespace: h.namespace}, &human); err != nil {
+		if err := h.getHumanCR(r.Context(), caller.Username, &human); err != nil {
 			httputil.WriteError(w, http.StatusForbidden, "workspace file access cannot be verified for this user")
 			return
 		}

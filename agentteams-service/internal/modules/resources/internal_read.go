@@ -13,11 +13,12 @@ import (
 //	GET /internal/v1/resources/{kind}        -> {"items":[...docs...]}
 //	GET /internal/v1/resources/{kind}/{name} -> one document (404 when absent)
 //
-// Kinds: workers, teams, humans, managers. Worker documents are the
-// public WorkerResponse view (caller=nil: no L3 sanitization, internal
-// face only); team/human/manager documents are the stored CR JSON.
-// This is a read-only projection of service authority; writes stay on
-// the public / internal write faces.
+// Kinds: workers, teams, humans, managers. All four kinds return
+// CR-shaped documents (workers are synthesized from res.workers by
+// Worker.Document, limited to the stored subset); team/human/manager
+// documents are the stored CR JSON. This is a read-only projection
+// of service authority; writes stay on the public / internal
+// write faces.
 
 // InternalReadHandler serves GET /internal/v1/resources/{kind}[/{name}].
 type InternalReadHandler struct {
@@ -51,7 +52,7 @@ func (h *InternalReadHandler) serveWorkers(w http.ResponseWriter, r *http.Reques
 			http.Error(w, "worker not found", http.StatusNotFound)
 			return
 		}
-		raw, err := wk.ResponseBytes(nil)
+		raw, err := wk.Document()
 		if err != nil {
 			http.Error(w, "encode worker failed", http.StatusInternalServerError)
 			return
@@ -67,7 +68,7 @@ func (h *InternalReadHandler) serveWorkers(w http.ResponseWriter, r *http.Reques
 	}
 	items := make([]json.RawMessage, 0, len(workers))
 	for _, wk := range workers {
-		raw, err := wk.ResponseBytes(nil)
+		raw, err := wk.Document()
 		if err != nil {
 			http.Error(w, "encode worker failed", http.StatusInternalServerError)
 			return

@@ -3,6 +3,9 @@ package matrix
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -55,20 +58,79 @@ func RenderAppServiceRegistration(cfg Config) AppServiceRegistration {
 	}
 }
 
+// AppService registration state.
+//
+// Tuwunel stores the registration (including the push URL) in its own database;
+// the controller cannot read it back through the Matrix client API. The push URL
+// is derived from AGENTTEAMS_CONTROLLER_URL, which changes when the embedded
+// container is recreated with a different address. A smoke test only proves the
+// as_token works: an old registration with a stale URL still passes it, and
+// message wakeup silently breaks (homeserver pushes to a dead host).
+//
+// To keep the registration in sync, the last successfully registered push URL
+// is recorded in a small marker file. The marker lives on the container's
+// ephemeral filesystem by default, so a recreated container (the usual way the
+// URL changes) starts without it and re-registers with the current URL. A plain
+// process restart inside the same container keeps the marker and stays on the
+// fast path. The path can be overridden for tests or unusual layouts.
+const (
+	defaultAppServiceStatePath = "/var/run/agentteams/appservice-registration-url"
+	appServiceStatePathEnv     = "AGENTTEAMS_MATRIX_APPSERVICE_STATE_FILE"
+)
+
+func appServiceStatePath() string {
+	if p := strings.TrimSpace(os.Getenv(appServiceStatePathEnv)); p != "" {
+		return p
+	}
+	return defaultAppServiceStatePath
+}
+
+func appServicePushURLOf(reg AppServiceRegistration) string {
+	if reg.URL == nil {
+		return ""
+	}
+	return strings.TrimSpace(*reg.URL)
+}
+
+// appServiceRegistrationCurrent reports whether the marker records the same
+// push URL as reg. A missing or unreadable marker is reported as not current so
+// the caller re-registers (safe: re-registering only replaces the registration
+// with the current token and URL).
+func (c *TuwunelClient) appServiceRegistrationCurrent(reg AppServiceRegistration) bool {
+	data, err := os.ReadFile(appServiceStatePath())
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(data)) == appServicePushURLOf(reg)
+}
+
+// recordAppServiceRegistration persists the push URL that was just registered.
+// Best effort: if the marker cannot be written the next start re-registers,
+// which is harmless.
+func (c *TuwunelClient) recordAppServiceRegistration(reg AppServiceRegistration) {
+	path := appServiceStatePath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	_ = os.WriteFile(path, []byte(appServicePushURLOf(reg)+"\n"), 0o600)
+}
+
 // RegisterAppService sends the AppService registration YAML to the Tuwunel
-// admin bot via the #admins room. It first attempts a smoke test; if the
-// existing registration already works with the current token, registration
-// is skipped (idempotent across restarts). When the smoke test fails (e.g.,
-// token was rotated), it unregisters the old registration first to ensure
-// clean state regardless of Tuwunel's overwrite semantics for same-ID
+// admin bot via the #admins room. It first attempts a smoke test and checks the
+// push-URL marker; when the token works AND the marker matches the current push
+// URL, registration is skipped (idempotent across restarts within a container).
+// When the smoke test fails (e.g., token was rotated) or the marker is missing
+// or records a different URL (e.g., the container was recreated and its
+// reachable address changed), it unregisters the old registration first to
+// ensure clean state regardless of Tuwunel's overwrite semantics for same-ID
 // registrations.
 func (c *TuwunelClient) RegisterAppService(ctx context.Context, reg AppServiceRegistration) error {
-	// Fast path: current token already works.
-	if err := c.AppServiceSmokeTest(ctx); err == nil {
+	// Fast path: current token works and the registered push URL is current.
+	if err := c.AppServiceSmokeTest(ctx); err == nil && c.appServiceRegistrationCurrent(reg) {
 		return nil
 	}
 
-	// Slow path: token changed or first registration.
+	// Slow path: token changed, first registration, or stale push URL.
 	// Unregister first to ensure clean state regardless of whether Tuwunel
 	// overwrites or rejects same-ID registrations with different tokens.
 	// Best-effort: ignore errors (registration may not exist yet).
@@ -91,6 +153,7 @@ func (c *TuwunelClient) RegisterAppService(ctx context.Context, reg AppServiceRe
 	case <-time.After(2 * time.Second):
 	}
 
+	c.recordAppServiceRegistration(reg)
 	return nil
 }
 

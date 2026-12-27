@@ -6,6 +6,7 @@ const { isAbsolute, resolve } = require('node:path')
 module.exports = function outputChanges(root) {
   if (!root || !isAbsolute(root) || resolve(root) === '/' || process.platform !== 'linux') return
   const active = new Set()
+  const oversized = Symbol('oversized output tree')
   let before, disabled = false
   function scan() {
     if (disabled) return
@@ -13,14 +14,15 @@ module.exports = function outputChanges(root) {
     const files = new Map()
     let count = 0
     function visit(dir, prefix, depth) {
-      if (depth > 16) throw Error('depth')
+      if (depth > 16) throw oversized
       const fd = fs.openSync(dir, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW)
       try {
         const parent = '/proc/self/fd/' + fd
         const stream = fs.opendirSync(parent)
         try {
           for (let entry; (entry = stream.readSync());) {
-            if (++count > 512 || performance.now() >= deadline) throw Error('budget')
+            if (++count > 512) throw oversized
+            if (performance.now() >= deadline) throw Error('timeout')
             const name = entry.name
             if (/^\.|[\x00-\x1f\uFFFD]|(?:~|\.tmp|\.pyc|\.swp)$/.test(name)) continue
             const path = prefix + name
@@ -36,7 +38,10 @@ module.exports = function outputChanges(root) {
         } finally { stream.closeSync() }
       } finally { fs.closeSync(fd) }
     }
-    try { visit(root, '', 0); return files } catch { disabled = true }
+    try { visit(root, '', 0); return files } catch (error) {
+      // A timeout or a missing output directory can recover on the next command.
+      if (error === oversized) disabled = true
+    }
   }
   return {
     start(key, command) {
@@ -51,7 +56,11 @@ module.exports = function outputChanges(root) {
       const after = success && previous && scan()
       if (!after) return []
       return [...after].filter(([p, v]) => v.some((x, i) => previous.get(p)?.[i] !== x))
-        .sort((a, b) => Number(a[1][2] - b[1][2])).slice(-32).map(([p]) => p)
+        // Match Python's (mtime_ns, path) order before truncation. UTF-8 byte
+        // order follows Unicode code points, unlike JavaScript's UTF-16 order.
+        .sort(([pathA, a], [pathB, b]) => Number(a[2] - b[2]) ||
+          Buffer.compare(Buffer.from(pathA), Buffer.from(pathB)))
+        .slice(-32).map(([p]) => p)
     },
   }
 }

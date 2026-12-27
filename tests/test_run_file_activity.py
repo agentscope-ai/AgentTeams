@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -8,6 +9,50 @@ import run_file_activity as activity
 
 
 class FileActivityTests(unittest.TestCase):
+    def test_depth_limit_still_disables_observer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = activity.Path(directory).resolve()
+            watch = activity.FileActivity().watch_output(root)
+            if not watch:
+                self.skipTest('directory descriptors unavailable')
+            root.joinpath(*(['x'] * 17)).mkdir(parents=True)
+            with patch.object(activity.time, 'monotonic', return_value=0):
+                watch.start('deep', command=True)
+            self.assertEqual(watch.finish('deep', succeeded=True), [])
+            (root / 'x').rename(root / '.ignored')
+            watch.start('next', command=True)
+            (root / 'new').write_text('current')
+            self.assertEqual(watch.finish('next', succeeded=True), [])
+
+    def test_timed_out_snapshot_does_not_poison_later_commands(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = activity.Path(directory).resolve()
+            watch = activity.FileActivity().watch_output(root)
+            if not watch:
+                self.skipTest('directory descriptors unavailable')
+            watch.start('slow', command=True)
+            (root / 'old').write_text('previous')
+            with patch.object(activity.time, 'monotonic', side_effect=[0, 1]):
+                self.assertEqual(watch.finish('slow', succeeded=True), [])
+            watch.start('next', command=True)
+            (root / 'new').write_text('current')
+            self.assertEqual(watch.finish('next', succeeded=True), ['new'])
+
+    def test_same_time_batch_orders_paths_before_truncating(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = activity.Path(directory).resolve()
+            watch = activity.FileActivity().watch_output(root)
+            if not watch:
+                self.skipTest('requires fd observation')
+            watch.start('batch', command=True)
+            names = [f'f{i:02d}' for i in range(38)] + ['中文', 'Ａ', '𐐀']
+            for name in reversed(names):
+                (root / name).touch()
+                os.utime(root / name, (1700000000, 1700000000))
+            (root / '00-newest').touch()
+            os.utime(root / '00-newest', (1700000001, 1700000001))
+            self.assertEqual(watch.finish('batch', succeeded=True), names[-31:] + ['00-newest'])
+
     def test_tool_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             root = activity.Path(directory).resolve()
@@ -79,4 +124,6 @@ class FileActivityTests(unittest.TestCase):
         self.assertEqual(len(files.snapshots(map(str, range(50)))), 32)
         targets = files.snapshots(['目录/' + '长' * 200 + str(i) for i in range(40)])
         self.assertLess(len(json.dumps(targets)), 8300)
+        self.assertEqual([t['path'] for t in targets],
+                         ['目录/' + '长' * 200 + str(i) for i in range(32 - len(targets), 32)])
         self.assertNotIn('branch', targets[0])

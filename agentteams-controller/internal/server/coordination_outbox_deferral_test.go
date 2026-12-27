@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -31,5 +32,40 @@ func TestOutboxDeferralPrunesExpired(t *testing.T) {
 	}
 	if _, ok := d.until["expired"]; ok {
 		t.Fatal("expired entry survived prune")
+	}
+}
+
+// The hint map must stay bounded even if more receipts are backed off at
+// once than the cap, and evicting a hint must not lose a live deadline
+// for a key that is re-deferred.
+func TestOutboxDeferralCapEvictsWithoutLosingLiveKey(t *testing.T) {
+	now := time.Now().UTC()
+	d := outboxDeferral{}
+	for i := 0; i < maxOutboxDeferrals+100; i++ {
+		d.deferUntil(fmt.Sprintf("k-%d", i), now.Add(time.Hour))
+	}
+	if len(d.until) > maxOutboxDeferrals {
+		t.Fatalf("deferral map grew past cap: %d > %d", len(d.until), maxOutboxDeferrals)
+	}
+	d.deferUntil("live", now.Add(time.Hour))
+	if !d.waiting("live", now) {
+		t.Fatal("re-deferred key must wait")
+	}
+	if len(d.until) > maxOutboxDeferrals {
+		t.Fatalf("deferral map grew past cap on update: %d", len(d.until))
+	}
+}
+
+func TestOutboxDeferralUpdateInPlaceDoesNotGrow(t *testing.T) {
+	now := time.Now().UTC()
+	d := outboxDeferral{}
+	for i := 0; i < maxOutboxDeferrals; i++ {
+		d.deferUntil(fmt.Sprintf("k-%d", i), now.Add(time.Hour))
+	}
+	for i := 0; i < maxOutboxDeferrals; i++ {
+		d.deferUntil(fmt.Sprintf("k-%d", i), now.Add(2*time.Hour))
+	}
+	if len(d.until) != maxOutboxDeferrals {
+		t.Fatalf("updates to existing keys changed size: %d", len(d.until))
 	}
 }

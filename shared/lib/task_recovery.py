@@ -178,7 +178,8 @@ class Recovery:
                     worker_activity.record("task:" + task["task_id"], True)
                 return claimed
             current = self.current(task['task_id'], entry['team_id'])
-            if current is None:
+            if current is None or any(current.get('execution', {}).get(key) != identity.get(key)
+                                      for key in ('generation', 'instance_id', 'process_id')):
                 raise RecoveryConflict('Task changed after verification')
             claimed = {**claimed, 'task': current, 'execution': current['execution']}
             worker_activity.record("task:" + task['task_id'], current['execution'].get('state') == 'active')
@@ -199,9 +200,9 @@ class Recovery:
                 expected_digest = self.digest(execution.get('checkpoint'))
             if expected_identity is not None and any(execution.get(key) != expected_identity.get(key)
                                                     for key in ('generation', 'instance_id', 'process_id')):
-                raise RecoveryConflict('Native tool execution ownership changed')
+                raise RecoveryConflict('Native execution ownership changed')
             if expected_digest is not None and self.digest(execution.get('checkpoint')) != expected_digest:
-                raise RecoveryConflict('Native tool checkpoint changed before commit')
+                raise RecoveryConflict('Native checkpoint changed before commit')
             try:
                 result = self.request("POST", self.task_path(task_id, team),
                     {"action": "release" if release else "checkpoint", "instance_id": snapshot["instance_id"],
@@ -314,8 +315,9 @@ class Recovery:
         return self.checkpoint(identity['task_id'], identity['team_id'], cp,
                                expected_identity=identity, expected_digest=self.digest(original))
 
-    def save_reply(self, task_id, team, text):
-        task = self.current(task_id, team)
+    def save_reply(self, task_id, team, text, *, task=None):
+        if task is None:
+            task = self.current(task_id, team)
         if task is None:
             raise RecoveryConflict("Task is no longer assigned to this Worker")
         cp = dict(task["execution"].get("checkpoint") or {})
@@ -335,9 +337,11 @@ class Recovery:
         cp.pop("reply_event", None)
         cp.update(version=version, result={"key": key, "sha256": digest, "size": len(data)},
                   delivery="pending", reply_txn="task-reply:" + hashlib.sha256(f"{team}/{task_id}/{version}/{digest}".encode()).hexdigest())
-        return self.checkpoint(task_id, team, cp)
+        execution = task["execution"]
+        return self.checkpoint(task_id, team, cp, expected_identity=execution,
+                               expected_digest=self.digest(execution.get("checkpoint")))
 
-    def prepare_reply(self, task_id, team, text):
+    def prepare_reply(self, task_id, team, text, *, expected_generation=None):
         """Fence a native final callback and prefer an already saved report.
 
         A Task tool can release execution after submission. The same verified
@@ -346,14 +350,20 @@ class Recovery:
         snapshot = self.discover(include_waiting=True)
         entry = next((e for e in snapshot["tasks"] if e["task"]["task_id"] == task_id and e["team_id"] == team), None)
         execution = entry["task"].get("execution", {}) if entry else {}
-        if execution.get("process_id") != self.process or execution.get("instance_id") != snapshot["instance_id"]:
+        if (execution.get("process_id") != self.process or execution.get("instance_id") != snapshot["instance_id"]
+                or expected_generation is not None and execution.get("generation") != expected_generation):
             raise RecoveryConflict("Native reply execution was replaced or is no longer recoverable")
+        # Claiming released work without a result starts a new generation,
+        # even in this process. A late final callback cannot start that run.
+        if (execution.get("state") == "released" and entry["task"]["status"] in {"assigned", "in_progress"}
+                and not (execution.get("checkpoint") or {}).get("result")):
+            raise RecoveryConflict("Native reply execution was released")
         # submit_task permits a summary without a report file. While this
         # process still owns active execution, persist its final answer before
         # asking claim to recover an already persisted submitted report.
         final_report = entry["task"]["status"] in {"submitted", "completed"} and entry["task"].get("result_path")
         if execution.get("state") == "active" and not (execution.get("checkpoint") or {}).get("result") and not final_report:
-            return self.save_reply(task_id, team, text), text
+            return self.save_reply(task_id, team, text, task=entry["task"]), text
         try:
             claimed = self.claim(snapshot, entry)
         except MetadataConflict:
@@ -369,15 +379,18 @@ class Recovery:
             return claimed, claimed["saved_result"]
         if cp.get("delivery") == "delivered" and claimed["task"]["status"] in {"submitted", "completed"}:
             return claimed, ""
-        return self.save_reply(task_id, team, text), text
+        return self.save_reply(task_id, team, text, task=claimed["task"]), text
 
-    def delivered(self, task_id, team, event_id):
-        task = self.current(task_id, team)
+    def delivered(self, task_id, team, event_id, *, task=None):
+        if task is None:
+            task = self.current(task_id, team)
         if task is None:
             raise RecoveryConflict("Task delivery ownership changed")
-        cp = dict(task["execution"]["checkpoint"])
+        execution = task["execution"]
+        cp = dict(execution["checkpoint"])
         cp.update(version=cp["version"] + 1, delivery="delivered", reply_event=event_id)
-        return self.checkpoint(task_id, team, cp)
+        return self.checkpoint(task_id, team, cp, expected_identity=execution,
+                               expected_digest=self.digest(execution["checkpoint"]))
 
     def interrupted(self, task_id, team):
         """Keep the last durable checkpoint; registered operations retain their own state."""

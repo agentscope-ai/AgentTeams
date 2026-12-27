@@ -291,16 +291,19 @@ def execute(request):
         return {'task': task, 'checkpoint_digest': Recovery.digest(task['execution'].get('checkpoint'))}
     if action == 'plan_reply':
         cp = task['execution'].get('checkpoint') or {}
-        return native_reply_plan(cp, request, lambda pending: recovery.checkpoint(identity['task_id'], identity['team_id'], pending))
+        return native_reply_plan(cp, request, lambda pending: recovery.checkpoint(
+            identity['task_id'], identity['team_id'], pending,
+            expected_identity=task['execution'], expected_digest=Recovery.digest(cp)))
     if action == 'prepare_reply':
         text = request['text']
         cp = task['execution'].get('checkpoint') or {}
         if not text and (task['status'] not in {'submitted', 'completed'} or not (task.get('result_path') or cp.get('result'))):
             raise RecoveryConflict('Native turn ended without a durable result')
-        saved, text = recovery.prepare_reply(identity['task_id'], identity['team_id'], text)
+        saved, text = recovery.prepare_reply(identity['task_id'], identity['team_id'], text,
+                                             expected_generation=identity['generation'])
         return {'saved': saved, 'text': text}
     if action == 'delivered':
-        return recovery.delivered(identity['task_id'], identity['team_id'], request['event_id'])
+        return recovery.delivered(identity['task_id'], identity['team_id'], request['event_id'], task=task)
     if action == 'interrupted':
         return recovery.interrupted(identity['task_id'], identity['team_id'])
     raise ValueError('Unsupported recovery action')

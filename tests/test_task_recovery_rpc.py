@@ -132,10 +132,12 @@ class RecoveryRPCTest(unittest.TestCase):
         execution['checkpoint'] = cp
         request = dict(action='plan_reply', runtime='openhuman', identity={**self.identity,'process_id':'boot'},
                        device_delivery=True, text='ok', sender='@worker:d', device='A')
-        self.recovery.checkpoint.side_effect = lambda task,team,cp: {'execution':{
+        self.recovery.checkpoint.side_effect = lambda task,team,cp,**kwargs: {'execution':{
             **execution,'runtime':'openhuman','state':'active','checkpoint':{**cp,'saved_at':'server-clock'}}}
         self.assertEqual(rpc.execute(request), {'mode': 'send', 'reply_txn': 'txn', 'legacy': False})
         committed = self.recovery.checkpoint.call_args.args[2]
+        self.assertEqual(self.recovery.checkpoint.call_args.kwargs, {
+            'expected_identity': execution, 'expected_digest': rpc.Recovery.digest(cp)})
         self.assertEqual(committed['reply_attempt'], {'state': 'sending', 'user_id': '@worker:d', 'device_id': 'A'})
         execution['checkpoint'] = committed
         self.assertEqual(rpc.execute(dict(request, device='B'))['mode'], 'find')
@@ -156,7 +158,7 @@ class RecoveryRPCTest(unittest.TestCase):
 
     def test_delivery_uses_shared_implementation_and_original_identity(self):
         rpc.execute({'action': 'delivered', 'identity': self.identity, 'event_id': '$event'})
-        self.recovery.delivered.assert_called_once_with('T', 'team', '$event')
+        self.recovery.delivered.assert_called_once_with('T', 'team', '$event', task=self.task)
 
     def test_authority_unavailability_is_not_reclassified_as_replacement(self):
         self.recovery.current.side_effect = rpc.RecoveryUnavailable('offline')

@@ -118,6 +118,19 @@ Each Harness continues to enforce its file permissions. For example, writing
 outside the DeepSeek session workspace may require its normal escalation
 approval. Keep Task deliverables in the Task output directory.
 
+### Antigravity project tools on Docker
+
+Antigravity Workers keep a separate `/opt/agent-data` volume per member UID.
+Replacing the container retains its tools and projects. Deleting and recreating
+a member with the same name does not attach the previous volume. Manage retention
+of detached volumes on the Docker host. The Google login uses a different volume.
+
+A compatible Antigravity Worker automatically receives the offline coding
+tool for assigned execution tasks. The Controller supplies the sandbox
+profile. No coding switch, UID list or external policy file is required.
+Use the existing [tool approval setting](usage/integrations/antigravity.md#offline-project-execution)
+to review each command or allow automatic execution.
+
 ## Step 4: Complete your first task
 
 Open Alice's conversation in Dashboard and send:

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -448,6 +449,8 @@ func TestDockerCreatePullsImage(t *testing.T) {
 // field of every POST /containers/create request. Other endpoints return the
 // minimum responses required to make DockerBackend.Create succeed.
 type capturedCreateBodies struct {
+	payloads    []dockerCreatePayload
+	imageLabels map[string]string
 	srv         *httptest.Server
 	images      []string
 	binds       [][]string
@@ -467,7 +470,7 @@ func captureCreateImagesServer(t *testing.T, volumeStatus int) *capturedCreateBo
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /images/", func(w http.ResponseWriter, _ *http.Request) {
-		json.NewEncoder(w).Encode(map[string]string{"Id": "sha256-x"})
+		json.NewEncoder(w).Encode(map[string]any{"Id": "sha256-x", "Config": map[string]any{"Labels": captured.imageLabels}})
 	})
 	mux.HandleFunc("POST /volumes/create", func(w http.ResponseWriter, r *http.Request) {
 		var body struct{ Name string }
@@ -483,6 +486,7 @@ func captureCreateImagesServer(t *testing.T, volumeStatus int) *capturedCreateBo
 	mux.HandleFunc("POST /containers/create", func(w http.ResponseWriter, r *http.Request) {
 		var body dockerCreatePayload
 		json.NewDecoder(r.Body).Decode(&body)
+		captured.payloads = append(captured.payloads, body)
 		captured.images = append(captured.images, body.Image)
 		var binds []string
 		if body.HostConfig != nil {
@@ -1196,5 +1200,119 @@ func TestDockerCreateKeepsConfiguredTagOnPullFailure(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), image) || !strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "private registry details") {
 			t.Fatalf("expected sanitized pull failure for %s, got %v", image, err)
 		}
+	}
+}
+
+func TestAntigravityWorkerKeepsToolsSeparateFromLogin(t *testing.T) {
+	captured := captureCreateImagesServer(t, http.StatusCreated)
+	defer captured.srv.Close()
+	d := newTestDockerBackend(t, captured.srv.URL)
+	d.config.AntigravityImage = "trusted:local"
+	member := &v1beta1.Worker{}
+	member.UID = "worker-a"
+	req := CreateRequest{Name: "dev", Runtime: RuntimeAntigravity, Owner: member,
+		Labels: map[string]string{v1beta1.LabelWorker: "dev"}}
+	for i := 0; i < 2; i++ {
+		if _, err := d.Create(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, binds := range captured.binds {
+		if len(binds) != 2 || binds[0] != nativeVolume(RuntimeAntigravity, "worker-a")+":/var/lib/antigravity" ||
+			!strings.HasSuffix(binds[1], "-volume:/opt/agent-data") || binds[1] != captured.binds[0][1] {
+			t.Fatalf("unexpected mounts on replacement %d: %v", i, binds)
+		}
+	}
+	member.UID = "worker-b"
+	if _, err := d.Create(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if captured.binds[2][1] == captured.binds[0][1] {
+		t.Fatal("new UID inherited project volume")
+	}
+	req.Labels = nil
+	if _, err := d.Create(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if len(captured.binds[3]) != 1 {
+		t.Fatal("worker tools mounted without worker label")
+	}
+}
+
+func TestAntigravityProjectExecutionDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name, role                     string
+		label, capable, apparmor, want bool
+	}{
+		{"worker", "worker", true, true, true, true},
+		{"standalone", "standalone", true, true, false, true},
+		{"legacy worker", "", true, true, false, true},
+		{"old image", "worker", true, false, true, false},
+		{"leader", "team_leader", true, true, true, false},
+		{"manager", "manager", false, true, true, false},
+		{"missing worker label", "worker", false, true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captured := captureCreateImagesServer(t, http.StatusCreated)
+			defer captured.srv.Close()
+			if tc.capable {
+				captured.imageLabels = map[string]string{"io.agentteams.harness.bwrap": "1"}
+			}
+			d := newTestDockerBackend(t, captured.srv.URL)
+			d.config.AntigravityImage = "trusted:local"
+			d.config.BubblewrapAppArmorReady = tc.apparmor
+			member := &v1beta1.Worker{}
+			member.UID = "new-worker"
+			req := CreateRequest{Name: "dev", Runtime: RuntimeAntigravity, Owner: member, Env: map[string]string{"AGENTTEAMS_AGENT_ROLE": tc.role}}
+			if tc.label {
+				req.Labels = map[string]string{v1beta1.LabelWorker: "dev"}
+			}
+			if !tc.want {
+				req.Env["AGENTTEAMS_AGY_PROJECT_EXEC"] = "1"
+			}
+			if _, err := d.Create(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			body := captured.payloads[len(captured.payloads)-1]
+			opts := body.HostConfig.SecurityOpt
+			if slices.Contains(body.Env, "AGENTTEAMS_AGY_PROJECT_EXEC=1") != tc.want ||
+				slices.Contains(opts, "apparmor=agentteams-bwrap") != (tc.want && tc.apparmor) ||
+				(tc.want && body.Image != "sha256-x") {
+				t.Fatal("unexpected project policy")
+			}
+			found := false
+			for _, opt := range opts {
+				profile, ok := strings.CutPrefix(opt, "seccomp=")
+				if !ok {
+					continue
+				}
+				found = true
+				type syscallRule struct {
+					Names  []string
+					Action string
+				}
+				var policy struct {
+					DefaultAction string
+					Syscalls      []syscallRule
+				}
+				if err := json.Unmarshal([]byte(profile), &policy); err != nil || policy.DefaultAction != "SCMP_ACT_ERRNO" {
+					t.Fatal("expected default-deny profile")
+				}
+				for _, name := range []string{"mount", "umount2", "unshare", "pivot_root", "setns", "clone"} {
+					if !slices.ContainsFunc(policy.Syscalls, func(rule syscallRule) bool {
+						return rule.Action == "SCMP_ACT_ALLOW" && slices.Contains(rule.Names, name)
+					}) {
+						t.Fatal("missing Bubblewrap syscall", name)
+					}
+				}
+			}
+			if found != tc.want {
+				t.Fatal("unexpected seccomp selection")
+			}
+			req.Volumes = []VolumeMount{{HostPath: "foreign", ContainerPath: "/opt/agent-data/tools"}}
+			if _, err := d.Create(context.Background(), req); err == nil {
+				t.Fatal("foreign tools mount accepted")
+			}
+		})
 	}
 }

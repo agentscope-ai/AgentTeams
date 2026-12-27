@@ -51,12 +51,19 @@ with open(os.environ['CALL_LOG'], 'a') as out:
     out.write(json.dumps([os.path.basename(sys.argv[0]), *sys.argv[1:]]) + '\\n')
 if os.path.basename(sys.argv[0]) == 'git': print('candidate-sha')
 if '/usr/bin/bwrap' in ' '.join(sys.argv) and sys.argv[1:2] == ['run']: print(os.environ.get('BWRAP', '0'))
+if 'QODER_MODEL_ROUTE=gateway' in sys.argv: sys.exit(64)
+if sys.argv[1:3] == ['run', '-d']: print('offline-test-container')
+if '/opt/at/account.py' in sys.argv: print(json.dumps({'authenticated': False}))
 if os.environ.get('FAIL_SMOKE') == '1' and sys.argv[1:2] == ['run']: sys.exit(9)
 if os.environ.get('FAIL_HARNESS_SMOKE') == '1' and sys.argv[1:4] == ['-C', 'deepseek-harness', 'smoke']: sys.exit(10)
 '''
             for name in ['docker', 'make', 'git']:
                 (root / name).write_text(tool)
                 (root / name).chmod(0o755)
+            if runtime == 'qoder':
+                (root / 'qoder-harness/tests').mkdir(parents=True)
+                (root / 'qoder-harness/tests/test_account.py').touch()
+                (root / 'scripts').symlink_to(SCRIPT.parents[1], target_is_directory=True)
             if runtime == 'antigravity':
                 (root / 'antigravity-harness').mkdir()
                 (root / 'antigravity-harness/test_startup.sh').write_text('docker run "$1" startup\n')
@@ -67,7 +74,7 @@ if os.environ.get('FAIL_HARNESS_SMOKE') == '1' and sys.argv[1:4] == ['-C', 'deep
             result = subprocess.run(['bash', str(SCRIPT), runtime, 'candidate-arm64',
                                      'linux/arm64', 'registry.test/controller@sha256:123'],
                                     env=env, capture_output=True, text=True,
-                                    cwd=root if runtime == 'antigravity' else None)
+                                    cwd=root if runtime in ('antigravity', 'qoder') else None)
             calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
             return result.returncode, calls
 
@@ -76,6 +83,10 @@ if os.environ.get('FAIL_HARNESS_SMOKE') == '1' and sys.argv[1:4] == ['-C', 'deep
         self.assertEqual(code, 0)
         self.assertTrue(any(call[-1] == 'qoder-harness' and 'at=.' in call for call in calls))
         self.assertTrue(any('none' in call and '/opt/at/qodercli' in call for call in calls))
+        self.assertTrue(any('QODER_MODEL_ROUTE=gateway' in call and 'none' in call for call in calls))
+        actions = [call[-2] for call in calls if '/opt/at/account.py' in call]
+        self.assertEqual(actions, ['status', 'cancel', 'logout', 'status'])
+        self.assertTrue(any('10301:10301' in call and '/run/qoder-account.sock' in call[-1] for call in calls))
 
     def test_antigravity_uses_isolated_cli_smoke(self):
         code, calls = self.exercise('antigravity')

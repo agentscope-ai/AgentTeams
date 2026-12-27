@@ -639,6 +639,46 @@ func TestAuthorizer_KnowledgeScoped(t *testing.T) {
 	}
 }
 
+// TestAuthorizer_ModelCatalogRead pins the ATHP-MODEL read guard: the
+// platform model catalog is a global capability directory, so every
+// authenticated role may GET/LIST it; writes stay L1 (admin/manager).
+func TestAuthorizer_ModelCatalogRead(t *testing.T) {
+	az := NewAuthorizer()
+	readers := []*CallerIdentity{
+		{Role: RoleAdmin, Username: "admin"},
+		{Role: RoleManager, Username: "manager"},
+		{Role: RoleHuman, Username: "alice", Teams: []string{"market-team"}},
+		{Role: RoleTeamLeader, Username: "lead", Team: "market-team"},
+		{Role: RoleWorker, Username: "w", WorkerName: "w"},
+	}
+	for _, caller := range readers {
+		for _, action := range []Action{ActionGet, ActionList} {
+			if err := az.Authorize(caller, AuthzRequest{Action: action, ResourceKind: "model-catalog"}); err != nil {
+				t.Errorf("%s %s model-catalog should be allowed, got: %v", caller.Role, action, err)
+			}
+		}
+	}
+	for _, caller := range []*CallerIdentity{
+		{Role: RoleHuman, Username: "alice", Teams: []string{"market-team"}},
+		{Role: RoleTeamLeader, Username: "lead", Team: "market-team"},
+		{Role: RoleWorker, Username: "w", WorkerName: "w"},
+	} {
+		if err := az.Authorize(caller, AuthzRequest{Action: ActionUpdate, ResourceKind: "model-catalog"}); err == nil {
+			t.Errorf("%s must not write the model catalog", caller.Role)
+		}
+	}
+	// The future L1 write surface is already open to admin/manager in the
+	// role matrix (top-level bypass).
+	for _, caller := range []*CallerIdentity{
+		{Role: RoleAdmin, Username: "admin"},
+		{Role: RoleManager, Username: "manager"},
+	} {
+		if err := az.Authorize(caller, AuthzRequest{Action: ActionUpdate, ResourceKind: "model-catalog"}); err != nil {
+			t.Errorf("L1 %s should be allowed to update model catalog, got: %v", caller.Role, err)
+		}
+	}
+}
+
 // TestAuthorizer_ProjectMetaCommit guards the #1402 conditional commit
 // boundary (PUT /api/v1/projects/{id}/meta, kind "project-meta"):
 // admin/manager always; human and team leader under the same criteria as

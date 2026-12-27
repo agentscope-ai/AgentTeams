@@ -57,11 +57,14 @@ type contextUsage struct {
 
 type contextAgent struct{ kind, name, host, port string }
 
+var errContextWorkerSleeping = errors.New("context worker sleeping")
+
 func (h *chatContextHandler) resolve(ctx context.Context, caller *auth.CallerIdentity, id string) (contextAgent, error) {
 	return h.resolveAgent(ctx, id, caller.Role == auth.RoleAdmin, caller)
 }
 func (h *chatContextHandler) resolveAgent(ctx context.Context, id string, includeManager bool, caller *auth.CallerIdentity) (contextAgent, error) {
 	var a contextAgent
+	var sleeping bool
 	reader := h.deps.APIReader
 	if reader == nil {
 		reader = h.deps.Client
@@ -104,6 +107,12 @@ func (h *chatContextHandler) resolveAgent(ctx context.Context, id string, includ
 			}
 		}
 		a = contextAgent{"worker", w.Name, h.deps.ContainerPrefix + w.Spec.EffectiveWorkerName(w.Name), service.EffectiveWorkerConsolePort(w.Spec.Env)}
+		sleeping = w.Status.Phase == "Sleeping"
+	}
+	// Only short-circuit chat requests after checking visibility and uniqueness.
+	// Internal topic deletion resolves the runtime without a chat caller.
+	if caller != nil && sleeping {
+		return contextAgent{}, errContextWorkerSleeping
 	}
 	if a.host == "" {
 		return a, nil
@@ -175,6 +184,10 @@ func (h *chatContextHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a, err := h.resolve(ctx, caller, in.Agent)
+	if r.Method == http.MethodGet && errors.Is(err, errContextWorkerSleeping) {
+		httputil.WriteJSON(w, http.StatusOK, contextUsage{Status: "unavailable", ReadOnly: readOnly})
+		return
+	}
 	if err != nil {
 		httputil.WriteError(w, 503, "agent unavailable")
 		return

@@ -105,6 +105,51 @@ func TestChatContext(t *testing.T) {
 	}
 }
 
+func TestChatContextSleepingWorker(t *testing.T) {
+	worker := checkpointWorker("alice")
+	worker.Status.MatrixUserID = "@bot:test"
+	worker.Status.Phase = "Sleeping"
+	c := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(worker).Build()
+	for _, mode := range []string{"embedded", "incluster"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newChatContextHandler(ServerDeps{Client: c, Namespace: "default", KubeMode: mode, ContainerPrefix: "worker-"})
+			h.members = func(context.Context, string, string) ([]matrix.RoomMember, error) {
+				return []matrix.RoomMember{{UserID: "@a:test", Membership: "join"}, {UserID: "@bot:test", Membership: "join"}}, nil
+			}
+			h.token = func(context.Context, string, string) (string, error) {
+				t.Fatal("sleeping agent should not need credentials")
+				return "", nil
+			}
+			admin := auth.CallerIdentity{Role: auth.RoleAdmin, MatrixUserID: "@a:test"}
+			for _, tc := range []struct {
+				user auth.CallerIdentity
+				want int
+			}{
+				{admin, 200},
+				{auth.CallerIdentity{Role: auth.RoleHuman, MatrixUserID: "@a:test", HumanPermissionLevel: 3, AccessibleWorkers: []string{"alice"}}, 200},
+				{auth.CallerIdentity{Role: auth.RoleHuman, MatrixUserID: "@a:test", HumanPermissionLevel: 3, AccessibleWorkers: []string{"other"}}, 404},
+			} {
+				user := tc.user
+				r := httptest.NewRequest("GET", "/api/v1/chat/context?room_id=!r:test&agent_id=@bot:test", nil)
+				r.Header.Set("Authorization", "Bearer human")
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), auth.CallerKeyForTest(), &user)))
+				if w.Code != tc.want || strings.Contains(w.Body.String(), `"status":"unavailable"`) != (tc.want == 200) ||
+					strings.Contains(w.Body.String(), `"read_only":true`) != (tc.want == 200 && user.Role == auth.RoleHuman) {
+					t.Errorf("got %d %s", w.Code, w.Body.String())
+				}
+			}
+			r := httptest.NewRequest("POST", "/api/v1/chat/context/compact", strings.NewReader(`{"room_id":"!r:test","agent_id":"@bot:test"}`))
+			r.Header.Set("Authorization", "Bearer human")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), auth.CallerKeyForTest(), &admin)))
+			if w.Code != http.StatusServiceUnavailable {
+				t.Errorf("compact returned %d, want 503", w.Code)
+			}
+		})
+	}
+}
+
 func TestChatContextPod(t *testing.T) {
 	scheme := newProjectTestScheme(t)
 	if err := corev1.AddToScheme(scheme); err != nil {

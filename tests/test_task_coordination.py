@@ -265,3 +265,15 @@ def test_only_the_receipt_404_is_tombstoned(packet, tmp_path, monkeypatch):
         with pytest.raises(protocol.IgnoredNotification, match="receipt absent"):
             receive((content, receipt, task, plan, fetch_task_404))
     assert not (tmp_path / "tombstones.json").exists()
+
+
+def test_negative_cache_expires_and_tolerates_unwritable_storage(packet, tmp_path, monkeypatch):
+    path = tmp_path / "cache"
+    monkeypatch.setattr(protocol, "_TOMBSTONE_FILE", str(path))
+    identity = "a" * 32
+    path.write_text(json.dumps({identity: protocol.time.time() - 60, "bad": {}}))
+    assert not protocol._receipt_tombstoned(identity)
+    assert receive(packet)
+    monkeypatch.setattr(protocol, "_TOMBSTONE_FILE", str(path / "blocked"))
+    protocol._receipt_tombstone(identity)
+    assert not protocol._receipt_tombstoned(identity)

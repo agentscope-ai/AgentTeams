@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -23,11 +24,9 @@ class NotificationUnavailable(RuntimeError):
     """The receipt could not be verified yet. Keep the source event pending."""
 
 
-# Negative cache for receipts the Controller reports definitively absent (HTTP 404).
-# A coordination receipt is admitted once and archived append-only; a 404 on
-# /api/v1/coordination/events/{id} therefore cannot become a 200 later. The
-# cache is local to this Worker and persists across process restarts so a
-# superseded or deleted receipt is not re-queried on every dispatch cycle.
+# A missed receipt may become visible later. Bound negative caching across
+# restarts and never let a failed cache write interrupt dispatch.
+_TOMBSTONE_TTL = 30
 _TOMBSTONE_FILE = os.environ.get(
     "AGENTTEAMS_RECEIPT_TOMBSTONE_FILE", "/root/.agentteams-receipt-tombstones.json")
 _TOMBSTONE_CAP = 1000
@@ -37,7 +36,11 @@ def _tombstones_loaded():
     try:
         with open(_TOMBSTONE_FILE, "r", encoding="utf-8") as handle:
             data = json.load(handle)
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        now = time.time()
+        return {key: stamp for key, stamp in data.items()
+                if type(stamp) in (float, int) and now - _TOMBSTONE_TTL < stamp <= now}
     except (OSError, ValueError):
         return {}
 
@@ -53,10 +56,18 @@ def _receipt_tombstone(identity):
         for key in sorted(store, key=lambda item: store[item])[:len(store) - _TOMBSTONE_CAP]:
             del store[key]
     path = Path(_TOMBSTONE_FILE)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(store, indent=1), encoding="utf-8")
-    temporary.replace(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            try:
+                json.dump(store, handle)
+                handle.close()
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def controller_json(path):
@@ -138,11 +149,11 @@ def notification(content, room, sender, own, *, fetch=controller_json, event_id=
         if not isinstance(identity, str) or len(identity) != 32 or any(c not in "0123456789abcdef" for c in identity):
             raise IgnoredNotification("invalid receipt identity")
         if _receipt_tombstoned(identity):
-            raise IgnoredNotification("receipt definitively absent (negative cache)")
+            raise IgnoredNotification("receipt recently absent (negative cache)")
         try:
             receipt = verified_get("coordination/events/" + identity)
         except IgnoredNotification as exc:
-            # A 404 on the receipt itself is a definitive absence; remember it
+            # Remember only a receipt 404 briefly
             # so later dispatch cycles skip the lookup instead of re-polling.
             if getattr(exc, "receipt_absent", False):
                 _receipt_tombstone(identity)

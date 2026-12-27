@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -140,9 +141,9 @@ func gatewayCmd() *cobra.Command {
 func secureInputCmd() *cobra.Command {
 	var recipient, model, field, title, description, label, placeholder, submitLabel string
 	cmd := &cobra.Command{
-		Use:   "secure-input <antigravity-worker|antigravity-manager|model-key|mcp-header|agent-env|bailian|openai|github|mcp> <target-name>",
+		Use:   "secure-input <chatgpt-worker|chatgpt-manager|antigravity-worker|antigravity-manager|model-key|mcp-header|agent-env|bailian|openai|github|mcp> <target-name>",
 		Short: "Request a private Dashboard credential card for a Matrix administrator",
-		Long:  "Infer the target from the administrator request. Use model-key for an existing token-based model connection, mcp-header --field HEADER for a managed HTTP MCP, or agent-env --field VARIABLE for a Worker. For an existing Antigravity member use antigravity-manager or antigravity-worker with its resource name. Never pass the secret here.",
+		Long:  "Infer the target from the administrator request. Use model-key for an existing token-based model connection, mcp-header --field HEADER for a managed HTTP MCP, or agent-env --field VARIABLE for a Worker. Use chatgpt-manager or chatgpt-worker for a Codex ChatGPT subscription. For an existing Antigravity member use antigravity-manager or antigravity-worker with its resource name. Never pass the secret here.",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			spec := map[string]any{
@@ -154,18 +155,7 @@ func secureInputCmd() *cobra.Command {
 			if field != "" {
 				spec["field"] = field
 			}
-			var result struct {
-				ID string `json:"id"`
-			}
-			if err := NewAPIClient().DoJSON("POST", "/api/v1/secure-inputs", spec, &result); err != nil {
-				return err
-			}
-			if len(result.ID) != 32 {
-				return fmt.Errorf("invalid secure input response")
-			}
-			fmt.Fprintln(cmd.ErrOrStderr(), "Request created but not delivered. To display the card, reply with ONLY the next line in this private Manager chat, without Markdown or explanation:")
-			fmt.Fprintf(cmd.OutOrStdout(), "[secure_input:%s]\n", result.ID)
-			return nil
+			return requestCard(cmd, spec)
 		},
 	}
 	cmd.Flags().StringVar(&field, "field", "", "MCP request header or Worker environment variable name (never its value)")
@@ -178,4 +168,37 @@ func secureInputCmd() *cobra.Command {
 	cmd.Flags().StringVar(&submitLabel, "submit-label", "", "Submit button text")
 	_ = cmd.MarkFlagRequired("recipient")
 	return cmd
+}
+
+func requestCard(cmd *cobra.Command, spec map[string]any) error {
+	path := "/api/v1/secure-inputs"
+	workerLogin := spec["provider"] == "chatgpt-worker" || spec["provider"] == "antigravity-worker"
+	if workerLogin {
+		path += "?waitForLogin=true"
+	}
+	var result struct {
+		ID string `json:"id"`
+	}
+	// A cold image pull can span several controller wait windows. Retry only
+	// a confirmed unavailable service, never an ambiguous network error.
+	client := NewAPIClient()
+	for attempt := 1; ; attempt++ {
+		err := client.DoJSON("POST", path, spec, &result)
+		if err == nil {
+			break
+		}
+		api, ok := err.(*APIError)
+		if !workerLogin || !ok || api.StatusCode != 503 || attempt >= 3 {
+			return err
+		}
+		if err := cmd.Context().Err(); err != nil {
+			return err
+		}
+	}
+	if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(result.ID) {
+		return fmt.Errorf("invalid secure input response")
+	}
+	fmt.Fprintln(cmd.ErrOrStderr(), "Request created but not delivered. To display the card, reply with ONLY the next line in this private Manager chat, without Markdown or explanation:")
+	fmt.Fprintf(cmd.OutOrStdout(), "[secure_input:%s]\n", result.ID)
+	return nil
 }

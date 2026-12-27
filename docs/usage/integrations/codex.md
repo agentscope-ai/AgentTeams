@@ -1,5 +1,49 @@
 # Codex Harness members
 
+## ChatGPT account subscription (development, Docker only)
+
+Use a subscription-capable build of the existing Codex Harness as
+`AGENTTEAMS_CODEX_WORKER_IMAGE`. Choose `codex-chatgpt` for the account path
+or `codex` for the existing Responses gateway. Do not supply a gateway model,
+provider, API key or personal login file for the account path.
+
+1. Choose ChatGPT subscription when creating a Worker. No model connection
+   is required. Once the login service starts, select the pending authorization
+   on the Worker card. In a private Manager conversation, ask to create a
+   ChatGPT Worker and open the card returned in that same conversation.
+   Model connections also lists existing members for status checks and logout.
+2. Enable device login in ChatGPT security settings or workspace permissions.
+   Open the [OpenAI device page](https://auth.openai.com/codex/device) from the
+   private card and enter the displayed code there. Check status in Dashboard.
+   Never paste the code in chat. A private Manager request can issue the same card.
+3. Leave both settings empty for Codex defaults. You can choose a model and
+   reasoning effort during creation or editing. Before login these are suggestions
+   from CLI 0.180.0. Check the signed-in member's catalog for actual availability.
+   Selecting another subscription clears the previous connection's settings.
+4. Sign out before removing the member or switching accounts. Replacing a
+   container preserves its UID-scoped Docker volume. A new resource with the
+   same name cannot reuse it. Finish active turns before switching or signing out.
+
+The device flow requires [Codex authentication](https://developers.openai.com/codex/auth/).
+The CLI owns login and refresh in a private Docker volume. No generic API endpoint
+is provided. Signed-out members cannot fall back to gateway inference.
+
+In a private administrator conversation, ask the Manager to list models and
+thinking levels for a named member, choose GPT-6.3 Astra if available, or reset
+one or both choices to the account defaults. The equivalent commands for an
+authorized Manager are
+
+```sh
+agt gateway native-models chatgpt-worker dev
+agt update worker --name dev --native-model=gpt-6.3-astra --native-effort=high
+agt update worker --name dev --native-model= --native-effort=
+```
+
+Use the Worker commands for a Leader. For a Manager use `chatgpt-manager`
+and `agt update manager`. Omit a flag to keep its value during an edit.
+
+## Gateway setup
+
 Codex is an opt-in runtime, packaged independently in [agentteams-harness-codex](https://github.com/agentteams-group/agentteams-harness-codex). Updated images support Manager, Team Leader and Worker roles. A Manager uses the shared Manager prompts, resource-management and diagnosis skills without requiring Team membership, and applies the Controller-owned Matrix sender policy.
 
 The published v1.2.7 Codex image supports Worker/Leader only. To use a Codex Manager, select an updated image explicitly until a release containing Manager support is published:

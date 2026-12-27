@@ -515,10 +515,20 @@ func TestWorkerStatusProjectionsReportCurrentChange(t *testing.T) {
 }
 
 func TestWorkerListIncludesSubscriptionPreferencesOnlyWithSpec(t *testing.T) {
+	t.Run("Google", func(t *testing.T) {
+		checkListSubscriptionPreferences(t, "antigravity", "gemini-helium", "low")
+	})
+	t.Run("ChatGPT", func(t *testing.T) {
+		checkListSubscriptionPreferences(t, "codex-chatgpt", "gpt-6.3-astra", "persistent")
+	})
+}
+
+func checkListSubscriptionPreferences(t *testing.T, runtime, model, effort string) {
+	t.Helper()
 	full, _, team := listFieldsFixtures()
-	full.Spec.Runtime = "antigravity"
+	full.Spec.Runtime = runtime
 	full.Spec.Model, full.Spec.SubagentModel = "", ""
-	full.Spec.NativeModel, full.Spec.NativeEffort = "gemini-helium", "low"
+	full.Spec.NativeModel, full.Spec.NativeEffort = model, effort
 	for _, fields := range []string{"spec", "status", "spec,status", "all"} {
 		t.Run(fields, func(t *testing.T) {
 			handler := NewResourceHandler(&listFixtureClient{

@@ -112,3 +112,43 @@ func TestSecureInputResolvedFieldCLI(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateSubscriptionWorkerCard(t *testing.T) {
+	for runtime, provider := range map[string]string{"codex-chatgpt": "chatgpt-worker", "antigravity": "antigravity-worker"} {
+		t.Run(runtime, func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				if r.Method != "POST" || body["name"] != "alice" {
+					t.Error(body)
+				}
+				if calls == 1 {
+					if r.URL.Path != "/api/v1/workers" || body["runtime"] != runtime || body["modelProvider"] != nil || body["recipient"] != nil {
+						t.Error(body)
+					}
+					_, _ = w.Write([]byte("{}"))
+					return
+				}
+				if calls == 2 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				if calls != 3 || r.URL.RequestURI() != "/api/v1/secure-inputs?waitForLogin=true" || body["recipient"] != "@admin:test" || body["provider"] != provider {
+					t.Error(r.URL, body)
+				}
+				_, _ = w.Write([]byte(`{"id":"11111111111111111111111111111111","deviceCode":"never echo"}`))
+			}))
+			defer server.Close()
+			t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
+			cmd := createWorkerCmd()
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetArgs([]string{"--name", "alice", "--runtime", runtime, "--authorize-for", "@admin:test"})
+			if err := cmd.Execute(); err != nil || out.String() != "[secure_input:11111111111111111111111111111111]\n" {
+				t.Fatal(err, out.String())
+			}
+		})
+	}
+}

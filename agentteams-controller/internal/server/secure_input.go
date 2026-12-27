@@ -225,6 +225,29 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 			Label: label, Placeholder: "输入" + label,
 		}
 	}
+	// Probe login before inference becomes Ready. Do not hold the ticket
+	// lock during Docker calls or start OAuth on the administrator's behalf.
+	if adapter := subscriptionFor(spec.Provider); adapter != nil && spec.Provider == adapter.worker && r.URL.Query().Get("waitForLogin") == "true" {
+		probeID, err := randomHex(16)
+		if err != nil {
+			httputil.WriteError(w, 500, "cannot create request")
+			return
+		}
+		probe := &secureInput{secureInputSpec: spec, ID: probeID, binding: binding}
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		for {
+			if _, err := s.nativeAction(ctx, probe, "status", ""); err == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				httputil.WriteError(w, 503, "worker login service unavailable")
+				return
+			case <-time.After(time.Second):
+			}
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.entries) >= 128 {
@@ -380,6 +403,7 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if nativeInput(req.Provider) && req.Status == "pending" && (action == "start" || action == "status" || action == "logout") {
 		view := *req
 		s.mu.Unlock()
+		w.Header().Set("Cache-Control", "no-store")
 		result, err := s.nativeAction(r.Context(), &view, action, "")
 		if err != nil {
 			httputil.WriteError(w, 409, "native login unavailable")

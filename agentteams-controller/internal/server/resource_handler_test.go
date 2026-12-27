@@ -2048,6 +2048,13 @@ func TestNativeMemberPreferences(t *testing.T) {
 				{"PUT", `{"nativeEffort":"medium"}`, "gemini-helium", "medium", 200, member.update},
 				{"PUT", `{"nativeModel":""}`, "", "medium", 200, member.update},
 				{"PUT", `{"nativeEffort":""}`, "", "", 200, member.update},
+				{"PUT", `{"nativeModel":"gemini-helium","nativeEffort":"low"}`, "gemini-helium", "low", 200, member.update},
+				{"PUT", `{"runtime":"codex-chatgpt"}`, "", "", 200, member.update},
+				{"PUT", `{"nativeModel":"gpt-6.3-astra","nativeEffort":"persistent"}`, "gpt-6.3-astra", "persistent", 200, member.update},
+				{"PUT", `{"nativeEffort":"medium"}`, "gpt-6.3-astra", "medium", 200, member.update},
+				{"PUT", `{"nativeModel":""}`, "", "medium", 200, member.update},
+				{"PUT", `{"nativeEffort":""}`, "", "", 200, member.update},
+				{"PUT", `{"runtime":"codex","model":"gateway"}`, "", "", 200, member.update},
 			} {
 				req := httptest.NewRequest(step.method, "/", strings.NewReader(step.body))
 				req.SetPathValue("name", member.name)

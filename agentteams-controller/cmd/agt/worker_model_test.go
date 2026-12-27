@@ -219,7 +219,33 @@ func TestManagerCreatesNativeWorkerWithoutGatewayOrReadyPoll(t *testing.T) {
 	}
 }
 
+func TestChatGPTPrivateCatalogCLI(t *testing.T) {
+	t.Setenv("AGENTTEAMS_AGENT_ROLE", "manager")
+	for _, role := range []string{"worker", "manager"} {
+		t.Run(role, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.URL.Path != "/api/v1/native-models/chatgpt-"+role+"/same" {
+					t.Errorf("unexpected account request %s %s", r.Method, r.URL.Path)
+				}
+				fmt.Fprint(w, `[{"id":"gpt-6.3-astra","name":"Astra","efforts":["high","persistent"]}]`)
+			}))
+			defer server.Close()
+			t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
+			cmd := gatewayCmd()
+			cmd.SetArgs([]string{"native-models", "chatgpt-" + role, "same"})
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestNativeMemberCLISelection(t *testing.T) {
+	t.Run("ChatGPT", func(t *testing.T) { checkMemberCLISelection(t, "codex-chatgpt", "gpt-6.3-astra") })
+	t.Run("Google", func(t *testing.T) { checkMemberCLISelection(t, "antigravity", "gemini-helium") })
+}
+
+func checkMemberCLISelection(t *testing.T, runtime, model string) {
 	t.Setenv("AGENTTEAMS_AGENT_ROLE", "manager")
 	for _, role := range []string{"manager", "worker"} {
 		for _, op := range []string{"create", "update"} {
@@ -238,14 +264,14 @@ func TestNativeMemberCLISelection(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 						t.Error(err)
 					}
-					fmt.Fprint(w, `{"runtime":"antigravity","name":"dev"}`)
+					fmt.Fprintf(w, `{"runtime":%q,"name":"dev"}`, runtime)
 				}))
 				defer server.Close()
 				t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
 				cmd := createCmd()
 				args := []string{role, "--name", "dev"}
 				if op == "create" {
-					args = append(args, "--runtime", "antigravity", "--native-model=gemini-helium", "--native-effort=low")
+					args = append(args, "--runtime", runtime, "--native-model="+model, "--native-effort=low")
 				} else {
 					cmd = updateCmd()
 					args = append(args, "--native-effort=")
@@ -254,7 +280,7 @@ func TestNativeMemberCLISelection(t *testing.T) {
 				if err := cmd.Execute(); err != nil {
 					t.Fatal(err)
 				}
-				if op == "create" && (body["nativeModel"] != "gemini-helium" || body["nativeEffort"] != "low" || body["model"] != "") {
+				if op == "create" && (body["nativeModel"] != model || body["nativeEffort"] != "low" || body["model"] != "") {
 					t.Fatal(body)
 				}
 				if op == "update" && (len(body) != 1 || body["nativeEffort"] != "") {

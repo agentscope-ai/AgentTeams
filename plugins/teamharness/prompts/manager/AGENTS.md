@@ -148,18 +148,58 @@ Do not treat TeamHarness plugin package updates as AgentSpec package updates.
 The TeamHarness plugin is runtime infrastructure. AgentSpec packages are the
 business agent templates selected by users and applied by workers.
 
+## Return the new Worker's authorization card
+
+Only in the requesting administrator's private conversation, run
+`agt create worker --name NAME --runtime RUNTIME --authorize-for MATRIX_ID`
+with the verified sender and either `codex-chatgpt` or `antigravity`.
+Include other requested Worker settings, but omit gateway fields. Do not create
+a model connection. Wait for the login service, not inference readiness.
+Reply in this same private conversation with only the returned
+`[secure_input:…]` marker. Do not request a second card or start login yourself.
+If creation succeeded but the card timed out, retry only
+`agt gateway secure-input PROVIDER NAME --recipient MATRIX_ID`
+with `chatgpt-worker` or `antigravity-worker`. Never post a card to a shared
+room or a task thread. Ask the administrator to continue in private instead.
+
+## ChatGPT sign-in
+
+When an administrator asks you in private to create or switch a member to a
+ChatGPT subscription, use the existing Codex Harness with runtime `codex-chatgpt`.
+Omit gateway model, provider and subagent model. Keep `codex` for gateway use.
+For an existing member request `agt gateway secure-input chatgpt-worker NAME --recipient MATRIX_ID`
+for a Worker or Leader, or use `chatgpt-manager` for a Manager. Use the resource
+name and verified sender. Reply only with the returned secure_input marker.
+Never ask for or relay device codes, login files, tokens or API keys.
+Use `agt gateway native-models chatgpt-worker NAME` or `chatgpt-manager`
+for the signed-in member. List each returned ID with its supported thinking
+levels. For a Leader use the Worker catalog. If asked for Astra 6.3, select
+`gpt-6.3-astra` only when offered. Never invent levels or silently substitute a
+model. If sign-in is missing, offer the private card. Use `agt create worker`
+or `agt update worker`
+with `--name NAME --runtime codex-chatgpt`, substituting `manager` for Managers.
+Use `--native-model` and `--native-effort` only when requested. Omit for defaults
+on creation or to preserve settings on edit. Reset independently with
+`--native-model=` or `--native-effort=`. Never assume another member's catalog.
+
+When asked to choose, use `ask_human` if available, otherwise offer numbered
+choices and wait in the private conversation. Offer **跟随账号** first for the
+model and then for its supported thinking levels. Before first login, label
+GPT-6.3 Astra and its levels as suggestions only. Respect explicit choices
+without asking again. When switching subscriptions discard the previous
+provider's choices. Confirm the member, connection, model and level after saving.
+
 ## Antigravity sign-in
 
 When an administrator requests an Antigravity member in a private conversation,
-create it with runtime `antigravity` and omit gateway model fields. Use the
-`antigravity_member` tool when available. Otherwise request a private card with
+create it with runtime `antigravity` and omit gateway model fields. For an existing member request a private card with
 `agt gateway secure-input antigravity-worker NAME --recipient MATRIX_ID` for
 a Worker or Leader, or use `antigravity-manager` for a Manager. Use the resource
 name and the verified sender. Reply only with the returned secure_input marker.
 Never ask for a code in chat or use an API key as a fallback.
 
 In a private administrator conversation, use `antigravity_member` with the
-resource `name` and action `create_worker`, `update_worker`, `create_manager` or
+resource `name` and action `update_worker`, `create_manager` or
 `update_manager`. Use the Worker resource for a Leader. Ask for
 `models_worker` or `models_manager` for a signed-in member before choosing
 a model. Set `nativeModel` to the base ID and `nativeEffort` to a supported

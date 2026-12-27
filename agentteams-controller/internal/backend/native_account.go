@@ -13,6 +13,20 @@ import (
 	"time"
 )
 
+func IsSubscription(runtime string) bool {
+	return runtime == RuntimeAntigravity || runtime == RuntimeChatGPT
+}
+
+func (d *DockerBackend) subscriptionImage(runtime string) string {
+	switch runtime {
+	case RuntimeChatGPT:
+		return d.config.CodexWorkerImage
+	case RuntimeAntigravity:
+		return d.config.AntigravityImage
+	}
+	return ""
+}
+
 // A native account belongs to the resource instance, never its reusable name.
 // Container replacement preserves the volume. A newly created member gets a
 // different volume, even if a previous account has not been cleaned up yet.
@@ -20,10 +34,11 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 	if req.Owner == nil || req.Owner.GetUID() == "" {
 		return fmt.Errorf("native account requires a persistent member UID")
 	}
-	if d.config.AntigravityImage == "" || (req.Image != "" && req.Image != d.config.AntigravityImage) {
-		return fmt.Errorf("native account requires the operator-configured AGENTTEAMS_ANTIGRAVITY_IMAGE")
+	image := d.subscriptionImage(req.Runtime)
+	if image == "" || (req.Image != "" && req.Image != image) {
+		return fmt.Errorf("native account requires the operator-configured harness image")
 	}
-	req.Image = d.config.AntigravityImage
+	req.Image = image
 	// Never pass generic launch overrides into a process that holds login state.
 	if req.Env["AGENTTEAMS_AGENT_ROLE"] == "manager" {
 		req.Env["AGENTTEAMS_MANAGER_MATRIX_TOKEN"] = req.Env["AGENTTEAMS_WORKER_MATRIX_TOKEN"]
@@ -51,10 +66,20 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 			delete(req.Env, key)
 		}
 	}
+	if req.Runtime == RuntimeChatGPT {
+		if req.Env == nil {
+			req.Env = make(map[string]string)
+		}
+		req.Env["AGENTTEAMS_CODEX_SUBSCRIPTION"] = "1"
+	}
+	root := "/var/lib/" + req.Runtime
 	for _, mount := range req.Volumes {
 		target := path.Clean(mount.ContainerPath)
-		if target == "/" || target == "/var" || target == "/var/lib" || target == "/var/lib/antigravity" ||
-			strings.HasPrefix(target, "/var/lib/antigravity/") {
+		if req.Runtime == RuntimeChatGPT && target != "/root/manager-workspace" && target != "/host-share" {
+			return fmt.Errorf("unexpected mount on ChatGPT member")
+		}
+		if target == "/" || target == "/var" || target == "/var/lib" || target == root ||
+			strings.HasPrefix(target, root+"/") {
 			return fmt.Errorf("native account volume cannot be overridden")
 		}
 	}
@@ -63,7 +88,7 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 	if err := d.ensureWorkerVolume(ctx, name); err != nil {
 		return fmt.Errorf("native account storage unavailable: %w", err)
 	}
-	req.Volumes = append(req.Volumes, VolumeMount{HostPath: name, ContainerPath: "/var/lib/antigravity"})
+	req.Volumes = append(req.Volumes, VolumeMount{HostPath: name, ContainerPath: root})
 	return nil
 }
 
@@ -78,6 +103,7 @@ type NativeModelOption struct {
 	Efforts []string `json:"efforts"`
 }
 type LoginResult struct {
+	DeviceCode    string              `json:"deviceCode,omitempty"`
 	Models        []NativeModelOption `json:"models,omitempty"`
 	Reason        string              `json:"reason,omitempty"`
 	URL           string              `json:"url,omitempty"`
@@ -89,9 +115,23 @@ var ticketID = regexp.MustCompile("^[0-9a-f]{32}$")
 // NativeLogin pins inspection, private stdin delivery and exec to the same
 // Docker ID. A replacement cannot receive a code meant for another member.
 func (d *DockerBackend) NativeLogin(ctx context.Context, name, uid, action, ticket, code string) (LoginResult, error) {
+	return d.subscriptionLogin(ctx, RuntimeAntigravity, name, uid, action, ticket, code)
+}
+
+func (d *DockerBackend) ChatGPTLogin(ctx context.Context, name, uid, action, ticket, code string) (LoginResult, error) {
+	if action == "submit" || code != "" {
+		return LoginResult{}, fmt.Errorf("enter device codes only at OpenAI")
+	}
+	return d.subscriptionLogin(ctx, RuntimeChatGPT, name, uid, action, ticket, "")
+}
+
+var deviceCodePattern = regexp.MustCompile("^[A-Z0-9]{4}-[A-Z0-9]{4,5}$")
+
+func (d *DockerBackend) subscriptionLogin(ctx context.Context, runtime, name, uid, action, ticket, code string) (LoginResult, error) {
+	image := d.subscriptionImage(runtime)
 	var result LoginResult
 	unavailable := fmt.Errorf("native authorization unavailable")
-	if !ticketID.MatchString(ticket) || uid == "" || d.config.AntigravityImage == "" {
+	if !ticketID.MatchString(ticket) || uid == "" || image == "" {
 		return result, unavailable
 	}
 	switch action {
@@ -113,12 +153,12 @@ func (d *DockerBackend) NativeLogin(ctx context.Context, name, uid, action, tick
 		Config struct{ Image string }
 		Mounts []struct{ Name, Destination string }
 	}
-	if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&info) != nil || info.ID == "" || info.Config.Image != d.config.AntigravityImage {
+	if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&info) != nil || info.ID == "" || info.Config.Image != image {
 		return result, unavailable
 	}
 	trusted := false
 	for _, m := range info.Mounts {
-		if m.Destination == "/var/lib/antigravity" && m.Name == nativeVolume(RuntimeAntigravity, uid) {
+		if m.Destination == "/var/lib/"+runtime && m.Name == nativeVolume(runtime, uid) {
 			trusted = true
 		}
 	}
@@ -137,6 +177,22 @@ func (d *DockerBackend) NativeLogin(ctx context.Context, name, uid, action, tick
 	if err != nil || status != 0 || json.Unmarshal([]byte(out), &result) != nil {
 		return LoginResult{}, unavailable
 	}
+	if runtime == RuntimeChatGPT {
+		if action == "models" {
+			return LoginResult{Models: result.Models}, nil
+		}
+		if action == "start" {
+			if result.URL != "https://auth.openai.com/codex/device" || !deviceCodePattern.MatchString(result.DeviceCode) {
+				return LoginResult{}, unavailable
+			}
+			return LoginResult{URL: result.URL, DeviceCode: result.DeviceCode}, nil
+		}
+		if action == "status" && result.Reason == "pending" {
+			return LoginResult{Reason: "pending"}, nil
+		}
+		return LoginResult{Authenticated: result.Authenticated}, nil
+	}
+	result.DeviceCode = ""
 	if action == "submit" && result.Reason == "verification_required" && !result.Authenticated {
 		if !validGoogleLoginURL(result.URL, "/v3/signin/") {
 			result.URL = ""

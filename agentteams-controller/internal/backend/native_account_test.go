@@ -7,6 +7,41 @@ import (
 	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 )
 
+func TestChatGPTAccountBoundary(t *testing.T) {
+	for _, code := range []string{"ABCD-1234", "ABCD-12345"} {
+		if !deviceCodePattern.MatchString(code) {
+			t.Fatal("valid device code shape rejected")
+		}
+	}
+	if deviceCodePattern.MatchString("ABCD-12345?redirect") {
+		t.Fatal("unsafe challenge accepted")
+	}
+	d := &DockerBackend{config: DockerConfig{CodexWorkerImage: "trusted"}}
+	member := &v1.Worker{}
+	member.UID = "one"
+	for _, role := range []string{"worker", "team_leader", "manager"} {
+		req := CreateRequest{Runtime: RuntimeChatGPT, Owner: member, Env: map[string]string{
+			"AGENTTEAMS_AGENT_ROLE": role, "OPENAI_API_KEY": "fake", "CODEX_HOME": "unsafe",
+			"CODEX_AUTH_FILE": "unsafe", "OPENAI_BASE_URL": "unsafe", "AGENTTEAMS_WORKER_GATEWAY_KEY": "private",
+		}, Volumes: []VolumeMount{{ContainerPath: "/opt/at"}}}
+		if d.prepareNativeAccount(context.Background(), &req) == nil || req.Image != "trusted" ||
+			req.Env["AGENTTEAMS_CODEX_SUBSCRIPTION"] != "1" || req.Env["AGENTTEAMS_AGENT_ROLE"] != role {
+			t.Fatal("missing isolation", role)
+		}
+		for _, key := range []string{"CODEX_AUTH_FILE", "OPENAI_API_KEY", "CODEX_HOME", "OPENAI_BASE_URL", "AGENTTEAMS_WORKER_GATEWAY_KEY"} {
+			if _, ok := req.Env[key]; ok {
+				t.Fatal("unsafe environment", key)
+			}
+		}
+	}
+	if _, err := d.ChatGPTLogin(context.Background(), "dev", "one", "submit", "", "code"); err == nil {
+		t.Fatal("client-submitted code accepted")
+	}
+	if IsSubscription(RuntimeCodex) || nativeVolume(RuntimeChatGPT, "one") == nativeVolume(RuntimeAntigravity, "one") {
+		t.Fatal("runtime collision")
+	}
+}
+
 func TestNativeAccountIsolation(t *testing.T) {
 	a := nativeVolume(RuntimeAntigravity, "one")
 	if a != nativeVolume(RuntimeAntigravity, "one") || a == nativeVolume(RuntimeAntigravity, "two") || a == nativeVolume("other", "one") {

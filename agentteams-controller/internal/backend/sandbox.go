@@ -134,8 +134,8 @@ func (s *SandboxBackend) ensureRemoteNamespace(ctx context.Context, namespace st
 
 func (s *SandboxBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResult, error) {
 	req.Runtime = ResolveRuntime(req.Runtime, req.RuntimeFallback)
-	if req.Runtime == RuntimeAntigravity {
-		return nil, fmt.Errorf("antigravity requires Docker account isolation")
+	if IsSubscription(req.Runtime) {
+		return nil, fmt.Errorf("native subscription requires Docker account isolation")
 	}
 
 	claimName := s.sandboxClaimName(req)

@@ -28,3 +28,5 @@ On the matching Docker Controller set `AGENTTEAMS_ANTIGRAVITY_IMAGE=agentteams/a
 3. If a link expires, request a new one. After connection send a short message to check that the model is available.
 
 Qoder uses its account default model. The old `qoder` gateway option is unavailable. Automatic tool approval does not enable shell execution for Qoder subscriptions. Assign build and test commands to a capable teammate. Business decisions can still require a human reply.
+
+Use the commands above for new test Workers. Switching a Worker with a migrated workspace prompt requires a compatible versioned image. See [prompt migration requirements](../../design/agent-prompt-workspace.md).

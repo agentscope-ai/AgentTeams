@@ -28,3 +28,5 @@ docker build --build-context at=. --build-arg CONTROLLER_IMAGE=agentteams/contro
 3. 链接过期后重新申请。显示已连接后，发一条短消息确认模型可用。
 
 Qoder 使用账号默认模型，已移除原有的 `qoder` 网关选项。订阅模式下开启自动审批也不会开放 Shell。研发团队可让 Qoder 编写或审查文件，交给支持命令执行的成员构建和测试。需要用户决定的业务问题仍会等待答复。
+
+以上命令适用于新建测试成员。已迁移工作区提示词的成员需要带有效版本和提示词能力标记的镜像才能切换，详见[提示词迁移规则](../../design/agent-prompt-workspace.md)。

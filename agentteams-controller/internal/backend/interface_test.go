@@ -90,3 +90,9 @@ func TestUsesMemberRuntimeConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestQoderWorkspacePromptIsBoundToSubscription(t *testing.T) {
+	if !SupportsWorkspacePrompt(RuntimeQoderSubscription) || SupportsWorkspacePrompt(RuntimeQoder) {
+		t.Fatal("only the Qoder subscription deployment can select a workspace prompt")
+	}
+}

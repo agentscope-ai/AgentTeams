@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"path"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
@@ -152,6 +153,18 @@ func (h *ProjectHandler) GetTaskResource(w http.ResponseWriter, r *http.Request)
 				continue
 			}
 			switch d.Status {
+			case "ignored":
+				// A retry can become obsolete after the Leader completes the task.
+				// Require both the original Matrix send and a bound native start.
+				if kind != "ready" || resource.Status != "completed" || resource.ForceFinishReason != "" ||
+					d.Event.Protocol != "task/v1" || resource.RoomID == "" || d.Event.RoomID != resource.RoomID ||
+					resource.AssignedTo == "" || d.Event.Recipient != resource.AssignedTo ||
+					d.Transport != "matrix" || d.HTTPStatus != http.StatusOK ||
+					!strings.HasPrefix(d.MatrixEventID, "$") || len(d.MatrixEventID) < 2 || d.NativeID != "matrix:"+d.MatrixEventID ||
+					d.NativeStart == nil || d.NativeStart.InstanceID == "" || d.NativeStart.ProcessID == "" || d.NativeStart.Runtime == "" {
+					continue
+				}
+				notice.Status = "delivered"
 			case "failed":
 				notice.Status = "failed"
 			case "completed":

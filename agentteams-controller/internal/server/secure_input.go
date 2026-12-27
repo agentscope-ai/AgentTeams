@@ -409,9 +409,9 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		browser := backend.BrowserSubscription(subscriptionFor(req.Provider).runtime)
-		if browser && action == "submit" {
+		if (browser || req.Provider == "qoder-subscription-worker") && action == "submit" {
 			s.mu.Unlock()
-			httputil.WriteError(w, 400, "browser callback required")
+			httputil.WriteError(w, 400, "complete sign-in at the provider")
 			return
 		}
 		if action == "start" || action == "status" || action == "logout" || (action == "cancel" && req.started) || (browser && action == "complete" && req.started) {

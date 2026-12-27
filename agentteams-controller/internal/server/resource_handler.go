@@ -1861,8 +1861,8 @@ func (h *ResourceHandler) CreateManager(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	runtime := backend.ResolveRuntime(req.Runtime, h.defaultManagerRuntime)
-	if backend.BrowserSubscription(runtime) {
-		httputil.WriteError(w, 400, "browser subscription is worker only")
+	if backend.WorkerSubscription(runtime) {
+		httputil.WriteError(w, 400, "subscription is worker only")
 		return
 	}
 	if !validateNativeSelection(w, runtime, req.NativeModel, req.NativeEffort) {
@@ -2000,8 +2000,8 @@ func (h *ResourceHandler) UpdateManager(w http.ResponseWriter, r *http.Request) 
 
 		oldModel, oldProvider := mgr.Spec.Model, mgr.Spec.ModelProvider
 		targetRuntime := backend.ResolveRuntime(req.Runtime, backend.ResolveRuntime(mgr.Spec.Runtime, h.defaultManagerRuntime))
-		if backend.BrowserSubscription(targetRuntime) {
-			httputil.WriteError(w, 400, "browser subscription is worker only")
+		if backend.WorkerSubscription(targetRuntime) {
+			httputil.WriteError(w, 400, "subscription is worker only")
 			return
 		}
 		if targetRuntime != backend.ResolveRuntime(mgr.Spec.Runtime, h.defaultManagerRuntime) {

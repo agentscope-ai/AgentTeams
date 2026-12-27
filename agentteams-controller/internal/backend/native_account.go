@@ -18,14 +18,21 @@ func BrowserSubscription(runtime string) bool {
 	return runtime == RuntimeQwenChatGPT || runtime == RuntimeDSHChatGPT
 }
 
+// WorkerSubscription identifies account adapters without a Manager entry point.
+func WorkerSubscription(runtime string) bool {
+	return runtime == RuntimeQoderSubscription || BrowserSubscription(runtime)
+}
+
 func IsSubscription(runtime string) bool {
-	return BrowserSubscription(runtime) || runtime == RuntimeAntigravity || runtime == RuntimeChatGPT
+	return WorkerSubscription(runtime) || runtime == RuntimeAntigravity || runtime == RuntimeChatGPT
 }
 
 func (d *DockerBackend) subscriptionImage(runtime string) string {
 	switch runtime {
 	case RuntimeQwenChatGPT:
 		return d.config.QwenChatGPTImage
+	case RuntimeQoderSubscription:
+		return d.config.QoderSubscriptionImage
 	case RuntimeDSHChatGPT:
 		return d.config.DSHChatGPTImage
 	case RuntimeChatGPT:
@@ -45,7 +52,7 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 	}
 	image := d.subscriptionImage(req.Runtime)
 	// Workspace migration pins the trusted tag to a digest before launch.
-	if BrowserSubscription(req.Runtime) && strings.HasPrefix(req.Image, "sha256:") && d.matchesConfiguredHarnessImage(ctx, req.Runtime, req.Image, req.Image) {
+	if WorkerSubscription(req.Runtime) && strings.HasPrefix(req.Image, "sha256:") && d.matchesConfiguredHarnessImage(ctx, req.Runtime, req.Image, req.Image) {
 		image = req.Image
 	}
 	if image == "" || (req.Image != "" && req.Image != image) {
@@ -85,14 +92,18 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 			return err
 		}
 	}
-	if BrowserSubscription(req.Runtime) {
+	if WorkerSubscription(req.Runtime) {
 		if req.Env == nil {
 			req.Env = make(map[string]string)
 		}
 		if req.Env["AGENTTEAMS_AGENT_ROLE"] == "manager" {
-			return fmt.Errorf("browser subscription requires Worker")
+			return fmt.Errorf("subscription requires Worker")
 		}
-		req.Env["AGENTTEAMS_BROWSER_SUBSCRIPTION"] = req.Runtime
+		if req.Runtime == RuntimeQoderSubscription {
+			req.Env["AGENTTEAMS_QODER_SUBSCRIPTION"] = "1"
+		} else {
+			req.Env["AGENTTEAMS_BROWSER_SUBSCRIPTION"] = req.Runtime
+		}
 	}
 	if req.Runtime == RuntimeChatGPT {
 		if req.Env == nil {
@@ -103,8 +114,8 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 	root := "/var/lib/" + req.Runtime
 	for _, mount := range req.Volumes {
 		target := path.Clean(mount.ContainerPath)
-		if (req.Runtime == RuntimeChatGPT || BrowserSubscription(req.Runtime)) && target != "/root/manager-workspace" && target != "/host-share" {
-			return fmt.Errorf("unexpected mount on ChatGPT member")
+		if (req.Runtime == RuntimeChatGPT || WorkerSubscription(req.Runtime)) && target != "/root/manager-workspace" && target != "/host-share" {
+			return fmt.Errorf("unexpected mount on subscription member")
 		}
 		if target == "/" || target == "/var" || target == "/var/lib" || target == root ||
 			strings.HasPrefix(target, root+"/") {
@@ -160,6 +171,31 @@ func (d *DockerBackend) BrowserLogin(ctx context.Context, runtime, name, uid, ac
 	return d.subscriptionLogin(ctx, runtime, name, uid, action, ticket, code)
 }
 
+func (d *DockerBackend) QoderLogin(ctx context.Context, name, uid, action, ticket, code string) (LoginResult, error) {
+	if code != "" || action == "submit" {
+		return LoginResult{}, fmt.Errorf("complete login only at Qoder")
+	}
+	return d.subscriptionLogin(ctx, RuntimeQoderSubscription, name, uid, action, ticket, "")
+}
+
+// Only forward the CLI's device flow. Never accept a redirect URI from a caller.
+func validQoderURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || len(raw) > 4096 || u.Scheme != "https" || u.Host != "qoder.com" || u.User != nil || u.EscapedPath() != "/device/selectAccounts" || u.Fragment != "" {
+		return false
+	}
+	params, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(params) != 5 || params.Get("challenge_method") != "S256" {
+		return false
+	}
+	for _, key := range []string{"challenge", "challenge_method", "nonce", "machine_id", "client_id"} {
+		if len(params[key]) != 1 || params.Get(key) == "" {
+			return false
+		}
+	}
+	return true
+}
+
 var deviceCodePattern = regexp.MustCompile("^[A-Z0-9]{4}-[A-Z0-9]{4,5}$")
 
 func (d *DockerBackend) subscriptionLogin(ctx context.Context, runtime, name, uid, action, ticket, code string) (LoginResult, error) {
@@ -191,7 +227,7 @@ func (d *DockerBackend) subscriptionLogin(ctx context.Context, runtime, name, ui
 	if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&info) != nil || info.ID == "" {
 		return result, unavailable
 	}
-	if info.Config.Image != image && !(BrowserSubscription(runtime) && strings.HasPrefix(info.Config.Image, "sha256:") && d.matchesConfiguredHarnessImage(ctx, runtime, info.Config.Image, info.Config.Image)) {
+	if info.Config.Image != image && !(WorkerSubscription(runtime) && strings.HasPrefix(info.Config.Image, "sha256:") && d.matchesConfiguredHarnessImage(ctx, runtime, info.Config.Image, info.Config.Image)) {
 		return result, unavailable
 	}
 	trusted := false
@@ -223,6 +259,22 @@ func (d *DockerBackend) subscriptionLogin(ctx context.Context, runtime, name, ui
 		case "start":
 			u, e := url.Parse(result.URL)
 			if e != nil || u.Scheme != "https" || u.Host != "auth.openai.com" || u.User != nil || u.Path != "/api/accounts/authorize" {
+				return LoginResult{}, unavailable
+			}
+			return LoginResult{URL: result.URL}, nil
+		case "models":
+			return LoginResult{Models: result.Models}, nil
+		case "status":
+			if result.Reason == "pending" {
+				return LoginResult{Reason: "pending"}, nil
+			}
+		}
+		return LoginResult{Authenticated: result.Authenticated}, nil
+	}
+	if runtime == RuntimeQoderSubscription {
+		switch action {
+		case "start":
+			if !validQoderURL(result.URL) {
 				return LoginResult{}, unavailable
 			}
 			return LoginResult{URL: result.URL}, nil

@@ -134,6 +134,9 @@ func (s *SandboxBackend) ensureRemoteNamespace(ctx context.Context, namespace st
 
 func (s *SandboxBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResult, error) {
 	req.Runtime = ResolveRuntime(req.Runtime, req.RuntimeFallback)
+	if req.Runtime == RuntimeQoder {
+		return nil, fmt.Errorf("Qoder requires qoder-subscription and individual account login")
+	}
 	if IsSubscription(req.Runtime) {
 		return nil, fmt.Errorf("native subscription requires Docker account isolation")
 	}
@@ -178,8 +181,6 @@ func (s *SandboxBackend) Create(ctx context.Context, req CreateRequest) (*Worker
 			if workerImage == "" {
 				return nil, fmt.Errorf("codex runtime requires spec.image or AGENTTEAMS_CODEX_WORKER_IMAGE")
 			}
-		case req.Runtime == RuntimeQoder:
-			return nil, fmt.Errorf("qoder runtime requires an explicitly built spec.image")
 		case req.Runtime == RuntimeOpenClaw:
 			workerImage = s.config.WorkerImage
 		}

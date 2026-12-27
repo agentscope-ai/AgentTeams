@@ -14,6 +14,10 @@ case "$runtime" in
   hermes) target=hermes-worker; output=LOCAL_HERMES_WORKER ;;
   deepseek) target=deepseek-harness-worker; output=LOCAL_DEEPSEEK_HARNESS_WORKER ;;
   openhuman) target=openhuman-worker; output=LOCAL_OPENHUMAN_WORKER ;;
+  qoder)
+    docker build --platform "$platform" --build-context at=. "${common[@]}" \
+      --build-arg "CONTROLLER_IMAGE=$controller" -t "$image" qoder-harness
+    ;;
   antigravity)
     docker build --platform "$platform" --build-context at=. "${common[@]}" -t "$image" antigravity-harness
     ;;
@@ -31,7 +35,7 @@ case "$runtime" in
     ;;
   *) echo "Unknown runtime: $runtime" >&2; exit 1 ;;
 esac
-if [[ "$runtime" != antigravity && "$runtime" != codex && "$runtime" != opencode && "$runtime" != claudecode ]]; then
+if [[ "$runtime" != qoder && "$runtime" != antigravity && "$runtime" != codex && "$runtime" != opencode && "$runtime" != claudecode ]]; then
   make -o build-agentteams-controller "build-${target}" \
     "$output=$image" "LOCAL_CONTROLLER_BUILD_IMAGE=$controller" "OPENCLAW_BASE_VERSION=v1.2.8" \
     "DOCKER_PLATFORM=$platform" HIGRESS_REGISTRY=higress-registry.us-west-1.cr.aliyuncs.com \
@@ -51,6 +55,14 @@ case "$runtime" in
   hermes) docker run --rm --platform "$platform" --entrypoint /opt/venv/hermes/bin/python "$image" -c 'import hermes_worker' ;;
   deepseek) make -C deepseek-harness smoke IMAGE="${image%:*}" VERSION="$version" ;;
   openhuman) docker run --rm --platform "$platform" --entrypoint openhuman-core "$image" --help ;;
+  qoder)
+    docker run --rm --platform "$platform" --network none --entrypoint /opt/at/qodercli "$image" --version
+    bash scripts/release/test-qoder-platform.sh "$image" "$platform"
+    docker run --rm --platform "$platform" --network none --entrypoint python3 "$image" \
+      -c 'import agentteams_qoder.runtime, qoder_agent_sdk, task_coordination'
+    docker run --rm --platform "$platform" --network none --entrypoint bash "$image" \
+      -ec 'test -r /opt/at/account.py && test -x /opt/venv/bin/python && bash -n /opt/at/run.sh && bash -n /opt/agentteams/entrypoint.sh'
+    ;;
   antigravity)
     bash antigravity-harness/test_startup.sh "$image" "$platform"
     docker run --rm --network none --platform "$platform" --tmpfs /var/lib/antigravity \

@@ -41,6 +41,7 @@ type DockerConfig struct {
 	QwenPawWorkerImage                string // default qwenpaw worker image (AGENTTEAMS_QWENPAW_WORKER_IMAGE)
 	DeepSeekHarnessWorkerImage        string // default DeepSeek Harness worker image (AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_IMAGE)
 	QwenChatGPTImage, DSHChatGPTImage string
+	QoderSubscriptionImage            string
 	CodexWorkerImage                  string
 	AntigravityImage                  string
 	OpenCodeWorkerImage               string
@@ -124,6 +125,9 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 	// right env var for RuntimeFallback (AGENTTEAMS_DEFAULT_WORKER_RUNTIME for
 	// workers, AGENTTEAMS_MANAGER_RUNTIME for managers).
 	req.Runtime = ResolveRuntime(req.Runtime, req.RuntimeFallback)
+	if req.Runtime == RuntimeQoder {
+		return nil, fmt.Errorf("Qoder requires qoder-subscription and individual account login")
+	}
 	for _, mount := range req.Volumes {
 		if strings.HasPrefix(mount.HostPath, "agentteams-native-") {
 			return nil, fmt.Errorf("reserved native volume")
@@ -164,8 +168,6 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 			if image == "" {
 				return nil, fmt.Errorf("codex runtime requires spec.image or AGENTTEAMS_CODEX_WORKER_IMAGE")
 			}
-		case req.Runtime == RuntimeQoder:
-			return nil, fmt.Errorf("qoder runtime requires an explicitly built spec.image")
 		case req.Runtime == RuntimeOpenClaw:
 			image = d.config.WorkerImage
 		}
@@ -396,6 +398,9 @@ func (d *DockerBackend) containerAuthOwner(ctx context.Context, container string
 	}
 	// The subscription supervisor runs as root, but the bridge and agt run
 	// as the member. Project both initial and rotated SA tokens for that UID.
+	if inspect.Config.Labels[v1beta1.LabelRuntime] == RuntimeQoderSubscription {
+		return 10301, 10301, nil
+	}
 	if inspect.Config.Labels[v1beta1.LabelRuntime] == RuntimeChatGPT || BrowserSubscription(inspect.Config.Labels[v1beta1.LabelRuntime]) {
 		return 10302, 10302, nil
 	}

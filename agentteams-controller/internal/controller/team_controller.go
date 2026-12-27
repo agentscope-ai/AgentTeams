@@ -1520,7 +1520,10 @@ func workerStatusChangePredicate() predicate.Predicate {
 			if !ok1 || !ok2 {
 				return false
 			}
-			return oldW.Generation != newW.Generation ||
+			// Prompt migration can finish after the image update without changing
+			// generation. Publish the team config before the Worker starts waiting.
+			return oldW.Annotations[v1beta1.AnnotationPromptSource] != newW.Annotations[v1beta1.AnnotationPromptSource] ||
+				oldW.Generation != newW.Generation ||
 				oldW.Status.ObservedGeneration != newW.Status.ObservedGeneration ||
 				oldW.Status.Phase != newW.Status.Phase ||
 				oldW.Status.MatrixUserID != newW.Status.MatrixUserID ||

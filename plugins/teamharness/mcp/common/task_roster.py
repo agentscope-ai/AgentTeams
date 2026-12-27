@@ -72,5 +72,5 @@ def roster(role, get_json, team=None):
     members = _rows(record, "members")
     return {"role": role, "team": team, "members": [
         {"name": member["name"], "role": member.get("role"), "matrix_id": _matrix_id(member),
-         **{key: member[key] for key in ("phase", "state") if key in member}}
+         **{key: member[key] for key in ("phase", "state", "runtime") if key in member}}
         for member in members]}

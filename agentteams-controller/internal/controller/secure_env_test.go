@@ -13,7 +13,7 @@ import (
 )
 
 func TestPrivateWorkerEnvironment(t *testing.T) {
-	for _, runtime := range []string{"codex", "claudecode", "qwenpaw", "hermes", "openclaw", "openhuman", "deepseek-harness", "opencode", "qoder"} {
+	for _, runtime := range []string{"codex", "claudecode", "qwenpaw", "hermes", "openclaw", "openhuman", "deepseek-harness", "opencode", "qoder-subscription"} {
 		t.Run(runtime, func(t *testing.T) { testPrivateWorkerEnvironment(t, runtime) })
 	}
 }

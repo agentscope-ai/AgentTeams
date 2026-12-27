@@ -2287,3 +2287,19 @@ func TestReconcileTeamSkipsManagerForceLeaveWhenManagerAbsent(t *testing.T) {
 		t.Fatalf("ForceLeaveRoom calls=%+v, want none (Manager absent, #1079 guard)", got)
 	}
 }
+
+func TestWorkerStatusChangePredicateTracksWorkspacePromptMigration(t *testing.T) {
+	p := workerStatusChangePredicate()
+	old := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Generation: 12}}
+	old.Status.Phase = "Pending"
+	updated := old.DeepCopy()
+	updated.Annotations = map[string]string{v1beta1.AnnotationPromptSource: v1beta1.PromptSourceWorkspace}
+	if !p.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: updated}) {
+		t.Fatal("annotation-only migration must publish team runtime configuration")
+	}
+	unrelated := updated.DeepCopy()
+	unrelated.Annotations["unrelated"] = "changed"
+	if p.Update(event.UpdateEvent{ObjectOld: updated, ObjectNew: unrelated}) {
+		t.Fatal("unrelated annotations must not enqueue the team")
+	}
+}

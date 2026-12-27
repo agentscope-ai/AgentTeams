@@ -292,3 +292,35 @@ func TestHandoffSelectionIsDurableAndScopedToRequest(t *testing.T) {
 		t.Fatal("retained native settings")
 	}
 }
+
+func TestSubscriptionHandoffUsesProjectedStartAndExactDeployment(t *testing.T) {
+	for _, pair := range [][2]string{{"qoder-subscription", "qoder"}, {"codex", "codex"}} {
+		store := WorkerRuntimeStore{Storage: ossfake.NewMemory()}
+		source := WorkerStart{InstanceID: "docker/original", ProcessID: "one", Runtime: "codex"}
+		if pair[0] == "codex" {
+			source.Runtime = "qoder"
+		}
+		_, etag, err := store.Preflight(t.Context(), "agent", "switch", pair[0], "image:dev", source, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, step := range [][2]string{{"stopping", "stopped"}, {"stopped", "creating"}} {
+			_, etag, err = store.AdvanceLifecycle(t.Context(), "agent", "switch", step[0], step[1], etag, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		start := WorkerStart{InstanceID: "docker/new", ProcessID: "two", Runtime: "hermes"}
+		if _, _, err = store.AdvanceLifecycle(t.Context(), "agent", "switch", "creating", "recovering", etag, &start); err == nil {
+			t.Fatal("accepted unrelated runtime")
+		}
+		start.Runtime = pair[1]
+		if _, _, err = store.AdvanceLifecycle(t.Context(), "agent", "switch", "creating", "recovering", etag, &start); err != nil {
+			t.Fatal(err)
+		}
+		s, _, err := store.Load(t.Context(), "agent")
+		if err != nil || s.Handoff.TargetRuntime != pair[0] || *s.ActiveStart != start {
+			t.Fatalf("deployment or process changed: %v, %v", s, err)
+		}
+	}
+}

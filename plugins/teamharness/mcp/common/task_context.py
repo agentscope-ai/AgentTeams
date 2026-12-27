@@ -1,5 +1,6 @@
 """Public Task preparation validation shared by native runtime adapters."""
 import copy
+import os
 from pathlib import Path
 import re
 
@@ -28,6 +29,40 @@ def task_write_path_allowed(file_path, output_directory, scratch_directory):
         return False
 
 
+def _planning_tools(*, blocked=False):
+    """Describe known tool limits from the registered roster, never message text."""
+    if not __package__ or not os.getenv("AGENTTEAMS_CONTROLLER_URL"):
+        return ""
+    from . import config, task_native, task_roster
+
+    try:
+        team = config._runtime_team_name()
+        if not team:
+            return ""
+        record = task_roster.roster("leader", lambda path: task_native.controller_json(path, timeout=2), team)
+    except (OSError, ValueError):
+        # A missing hint must not invalidate an already admitted handoff.
+        return ""
+    workers = [m for m in record["members"] if m["role"] == "worker"
+               and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", m["name"])]
+    limited = [m["name"] for m in workers if m.get("runtime") == "qoder-subscription"]
+    if not limited:
+        return ""
+    codex = [m["name"] for m in workers if m.get("runtime") == "codex" and m.get("phase") == "Running"]
+    alternatives = (" Running Codex Workers for execution under their own tool policies: "
+                    + ", ".join(codex) + ".") if codex else ""
+    if blocked and alternatives:
+        alternatives += (" If the blocker is missing shell or Python execution, do not resend the same "
+                         "request to that file-only Worker. Use reject with replacementSpec and a correction DAG in replacementNodes "
+                         "to assign the remaining work to a capable Worker. Preserve upstream inputs, verified "
+                         "results, required checks and approvals. Do not repeat uncertain side effects.")
+    return ("You can assign file reading and editing to " + ", ".join(limited)
+            + ". These Qoder subscription Workers cannot run shell commands or Python tests. "
+            "When execution is required, assign the runnable project and verification to a Worker "
+            "with the required tools. Separate file creation from execution when needed. "
+            "Do not infer that all teammates share the same limitation or report unrun tests as passed." + alternatives)
+
+
 def prepare_event(event, call):
     """Prepare a trusted notification using the common Task operation once."""
     if not isinstance(event, dict):
@@ -45,7 +80,10 @@ def prepare_event(event, call):
                 or any(not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", identity)
                        for identity in identities) or len(set(identities)) != len(identities)):
             raise ValueError("handoff requires the admitted pending task IDs")
-        return {"planning": list(identities)}
+        plan = {"planning": list(identities)}
+        if hint := _planning_tools():
+            plan.update(fact=hint, context={})
+        return plan
     if kind not in {"task_assigned", "task_submitted", "main_task_ready", "task_persist"}:
         raise ValueError("unsupported task preparation event")
     identity = event.get("main_task_id") if kind in {"main_task_ready", "task_persist"} else event.get("task_id")
@@ -153,7 +191,13 @@ def prepare(kind, event, result):
                     "Only reject with concrete corrections if the evidence is defective. A chat reply alone does not grant approval.",
                     "context": task, "review": (task_id, submission)}
         if task.get("resultStatus") == "BLOCKED":
-            return {"fact": f"Review blocker {task_id} using the Task tool. Check the report and available evidence. "
+            tools = _planning_tools(blocked=True)
+            if tools:
+                tools += (" To inspect a submitted file use files_read with this execution taskId and "
+                          "the exact name from the candidate. The system pins its artifactId and version.")
+                tools += (f" For reject always set taskId to {task_id} and omit submissionId. "
+                          "For reassignment include note, replacementSpec and replacementNodes in the same call. ")
+            return {"fact": f"{tools}Review blocker {task_id} using the Task tool. Check the report and available evidence. "
                     "Missing local files alone do not establish that a previous action failed. "
                     "Use reject with a concrete note. Whenever independent work remains, include replacementSpec now for safe remaining work, "
                     "such as verifying a prior receipt or collecting an existing result. If the blocker remains, "
@@ -189,7 +233,7 @@ def prepare(kind, event, result):
                     or not (delivered or reviewed)):
                 raise ValueError("accepted result identity or saved review changed")
             remaining.remove(child["id"])
-        return {"fact": persist_guidance(task) + "All execution steps have completed. If a required Human decision is outstanding, ask once and wait for the answer. Never treat silence as authorization. Verify coverage from the node summaries. Follow nextOffset with get on the main task until you have checked every page. A handoff records delivery, not prior Leader acceptance. For missing evidence, get the node's taskId for its requirements and detailed result, or use files_read with that taskId, artifactId and version. Do not reread unchanged evidence or rerun checks. When the Human's goal is met, call task complete with your final report, distinguishing recorded tests from your own review. Include the outcome, essential checks, limitations and a link when available. Check the original request before calling complete. For files the Human asked you to deliver in chat, pass the final deliverable set in artifacts using the exact nodes[].artifacts[].artifactId values. Otherwise omit artifacts to return only the acceptance report. Exclude superseded intermediate versions, logs and test evidence unless requested. The task system returns the report and any selected files to the original Human conversation using the first dispatch identity. Do not send another message or poll.",
+        return {"fact": persist_guidance(task) + "All execution steps have completed. If a required Human decision is outstanding, ask once and wait for the answer. Never treat silence as authorization. Verify coverage from the node summaries. Follow nextOffset with get on the main task until you have checked every page. A handoff records delivery, not prior Leader acceptance. For missing evidence, get the node's taskId for its requirements and detailed result, or use files_read with that taskId, artifactId and version. Do not reread unchanged evidence or rerun checks. When the Human's goal is met, call task complete with your final report, distinguishing recorded tests from your own review. Include the outcome, essential checks, limitations and a link when available. Check the original request before calling complete. For files the Human asked you to deliver in chat, pass the final deliverable set in artifacts using the exact nodes[].artifacts[].artifactId values. When accepted files exist, explicitly pass artifacts: [] for report-only delivery. Never promise attachments without selecting them. Exclude superseded intermediate versions, logs and test evidence unless requested. The task system returns the report and any selected files to the original Human conversation using the first dispatch identity. Do not send another message or poll.",
                 "context": task, "completion": task_id}
     raise ValueError("unsupported task preparation event")
 

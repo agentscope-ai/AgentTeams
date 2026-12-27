@@ -6,6 +6,7 @@ on:
       - '.github/workflows/check-harness-publication.yml'
       - 'scripts/release/**'
       - 'tests/test-harness-publication.py'
+      - 'tests/test_publish_harness_selection.py'
       - 'tests/test-harness-provenance.py'
   workflow_dispatch:
 permissions:
@@ -21,6 +22,45 @@ jobs:
       - run: bash -n scripts/release/build-harness-platform.sh
       - run: bash -n scripts/release/verify-harness-image.sh
       - run: |
+          python3 -m pip install pytest pyyaml
+          python3 -m pytest -q tests/test_publish_harness_selection.py
           python3 tests/test-harness-publication.py
           python3 tests/test-harness-provenance.py
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck= .github/workflows/publish-harnesses.yml .github/workflows/check-harness-publication.yml
+
+  native-subscription:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        runtime: [antigravity, qoder]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    env:
+      RELEASE_VERSION: v1.3.2-ci
+      REGISTRY: localhost:5000
+      HARNESS_VERIFY_ONLY: 'true'
+      RUNTIME: ${{ matrix.runtime }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read the exact release pin
+        id: source
+        run: |
+          ref=$(awk -v key="${RUNTIME^^}_REF:" '$1 == key {print $2}' .github/workflows/publish-harnesses.yml)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          git submodule update --init deepseek-harness
+      - uses: actions/checkout@v4
+        with:
+          repository: agentteams-group/agentteams-harness-${{ matrix.runtime }}
+          ref: ${{ steps.source.outputs.ref }}
+          path: ${{ matrix.runtime }}-harness
+          persist-credentials: false
+      - name: Build local controller assets
+        if: matrix.runtime == 'qoder'
+        run: make build-agentteams-controller VERSION="$RELEASE_VERSION" LOCAL_CONTROLLER=agentteams/controller:ci DOCKER_PLATFORM="linux/$ARCH"
+      - name: Verify native image without registry credentials
+        run: scripts/release/build-harness-platform.sh "$RUNTIME" ci "linux/$ARCH" agentteams/controller:ci

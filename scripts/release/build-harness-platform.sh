@@ -85,4 +85,6 @@ case "$runtime" in
     docker run --rm --platform "$platform" --entrypoint /opt/venv/bin/python "$image" -c 'import agentteams_codex.bridge'
     ;;
 esac
-docker push "$image"
+if [[ "${HARNESS_VERIFY_ONLY:-false}" != true ]]; then
+  docker push "$image"
+fi

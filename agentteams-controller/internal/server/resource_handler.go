@@ -86,6 +86,12 @@ type ResourceHandler struct {
 	// externalAgents is the R3 ExternalAgent persistence/scope backend shared
 	// with the server (nil keeps the CR-backed lookup over apiReader/client).
 	externalAgents authpkg.ExternalAgentLookup
+
+	// modelAccessTables is the service-owned ModelAccessTable read face used
+	// by the controller's indirect grant resolution (R3-1). Non-nil while
+	// AGENTTEAMS_SERVICE_MODEL_ACCESS_TABLE_CUTOVER is on; nil keeps the
+	// legacy ModelAccessTable CRD read (rollback path).
+	modelAccessTables authpkg.ModelAccessTableLookup
 }
 
 // NewResourceHandler creates a handler. backend may be nil, in which case
@@ -1838,6 +1844,19 @@ func (h *ResourceHandler) validateModelAccess(ctx context.Context, spec *v1beta1
 			return fmt.Errorf("%w: modelAccess.scopes[%d]: %w", errInvalidModelAccess, i, err)
 		}
 		if sc.Table != "" {
+			if h.modelAccessTables != nil {
+				// R3-1: validate against the service-owned rows. A dangling
+				// reference keeps the same 400 errDanglingReference shape;
+				// any other service failure propagates as a 500 (never a
+				// silent success).
+				if _, terr := h.modelAccessTables.GetModelAccessTableSpec(ctx, sc.Table); terr != nil {
+					if errors.Is(terr, authpkg.ErrModelAccessTableNotFound) {
+						return fmt.Errorf("%w: unknown model access table %q", errDanglingReference, sc.Table)
+					}
+					return fmt.Errorf("get model access table %s: %w", sc.Table, terr)
+				}
+				continue
+			}
 			var table v1beta1.ModelAccessTable
 			if err := h.referenceReader().Get(ctx, client.ObjectKey{Name: sc.Table, Namespace: h.namespace}, &table); err != nil {
 				if apierrors.IsNotFound(err) || h.referenceOutOfScope(table.Labels) {

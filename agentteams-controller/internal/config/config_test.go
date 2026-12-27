@@ -678,3 +678,26 @@ func TestServiceModelAccessTableCutoverFlag(t *testing.T) {
 		t.Fatal("ServiceModelAccessTableCutover = true with env false")
 	}
 }
+
+
+// TestServiceModelAccessTableCutoverDefaultOn pins the R3-1 default: the
+// model-grant tables live in res.model_access_tables, so the service path is
+// the default and the legacy CRD path is rollback-only (explicit false).
+func TestServiceModelAccessTableCutoverDefaultOn(t *testing.T) {
+	t.Setenv("AGENTTEAMS_SERVICE_MODEL_ACCESS_TABLE_CUTOVER", "")
+	if !LoadConfig().ServiceModelAccessTableCutover {
+		t.Fatal("ServiceModelAccessTableCutover default = false, want true (R3-1)")
+	}
+}
+
+func TestLoadConfigTaskDispatchRequireMatrixReady(t *testing.T) {
+	t.Setenv("AGENTTEAMS_TASK_DISPATCH_REQUIRE_MATRIX_READY", "true")
+	if cfg := LoadConfig(); !cfg.TaskDispatchRequireMatrixReady {
+		t.Fatal("expected TaskDispatchRequireMatrixReady=true when env is true")
+	}
+	t.Setenv("AGENTTEAMS_TASK_DISPATCH_REQUIRE_MATRIX_READY", "false")
+	if cfg := LoadConfig(); cfg.TaskDispatchRequireMatrixReady {
+		t.Fatal("expected TaskDispatchRequireMatrixReady=false when env is false")
+	}
+}
+

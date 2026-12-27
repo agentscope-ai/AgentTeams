@@ -120,7 +120,11 @@ type Config struct {
 	// service write API. Scoped Worker PUT stays on the controller.
 	ServiceWorkerWriteCutover bool
 	// ServiceModelAccessTableCutover routes ModelAccessTable CRUD/read to the
-	// service API. Off keeps the legacy CRD path.
+	// service API. R3-1 default: ON — the grant tables live in
+	// res.model_access_tables and the controller's indirect grant resolution
+	// reads them through the service too. Set
+	// AGENTTEAMS_SERVICE_MODEL_ACCESS_TABLE_CUTOVER=false only for rollback
+	// to the legacy ModelAccessTable CRD path.
 	ServiceModelAccessTableCutover bool
 
 	// UnifiedEntryEnabled turns on the single-entry front door: the
@@ -511,7 +515,7 @@ func LoadConfig() *Config {
 		ServiceHumanWriteCutover:       envBoolDefault("AGENTTEAMS_SERVICE_HUMAN_WRITE_CUTOVER", false),
 		ServiceTeamWriteCutover:        envBoolDefault("AGENTTEAMS_SERVICE_TEAM_WRITE_CUTOVER", false),
 		ServiceWorkerWriteCutover:      envBoolDefault("AGENTTEAMS_SERVICE_WORKER_WRITE_CUTOVER", false),
-		ServiceModelAccessTableCutover: envBoolDefault("AGENTTEAMS_SERVICE_MODEL_ACCESS_TABLE_CUTOVER", false),
+		ServiceModelAccessTableCutover: envBoolDefault("AGENTTEAMS_SERVICE_MODEL_ACCESS_TABLE_CUTOVER", true),
 
 		UnifiedEntryEnabled: envBool("AGENTTEAMS_UNIFIED_ENTRY_ENABLED"),
 		EntryInternalURL:    os.Getenv("AGENTTEAMS_ENTRY_INTERNAL_URL"),

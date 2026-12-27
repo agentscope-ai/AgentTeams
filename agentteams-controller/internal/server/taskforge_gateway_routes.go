@@ -349,8 +349,14 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	reg("GET /api/v1/tasks/{id}/artifacts", authpkg.ActionGet, "task", id)
 	reg("POST /api/v1/tasks/{id}/progress", authpkg.ActionUpdate, "task", id)
 	reg("POST /api/v1/tasks/{id}/artifacts", authpkg.ActionUpdate, "task", id)
-	reg("GET /api/v1/loops", authpkg.ActionList, "loop", nil)
-	reg("GET /api/v1/loops/{name}", authpkg.ActionGet, "loop", name)
+	// Loop control plane (R3-1): the whole family is service-native and is
+	// owned by the gateway whenever one is configured — independent of
+	// TaskForgeRoutesCutover, which only moves the legacy project/task
+	// business routes. The service's work.loops row is the authority, so the
+	// controller no longer reads or writes Loop CRDs (see loop_routes.go).
+	for _, rt := range loopRouteSpecs(name) {
+		reg(rt.Pattern, rt.Action, rt.Kind, rt.NameFn)
+	}
 	reg("GET /api/v1/events", authpkg.ActionList, "task", nil)
 	reg("GET /api/v1/approvals", authpkg.ActionList, "task", nil)
 	reg("GET /api/v1/approvals/{id}", authpkg.ActionGet, "task", id)
@@ -478,6 +484,7 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("POST /api/v1/workflows/templates", authpkg.ActionUpdate, "project", nil)
 		reg("GET /api/v1/workflows/templates/{id}/versions/{name}", authpkg.ActionGet, "project", nil)
 		reg("POST /api/v1/workflows/templates/{id}/publish", authpkg.ActionUpdate, "project", nil)
+
 		// loop write surface + occurrences (CreateLoop parity).
 		// pause/resume replace the legacy loop control plane (http.go) under
 		// cutover: the service loop row is the authoritative store.
@@ -489,6 +496,17 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("POST /api/v1/loops/{name}/occurrences/{oid}/status", authpkg.ActionUpdate, "loop", name)
 		reg("GET /api/v1/loops/{name}/iterations", authpkg.ActionList, "loop", name)
 		reg("GET /api/v1/occurrences/{oid}", authpkg.ActionGet, "loop", nil)
+
+		// T-59 template versions: list / diff / restore-draft (caller-visible
+		// template authorization is enforced service-side).
+		reg("GET /api/v1/templates/{id}/versions", authpkg.ActionList, "project", nil)
+		reg("GET /api/v1/templates/{id}/versions/{v}/diff", authpkg.ActionGet, "project", nil)
+		reg("POST /api/v1/templates/{id}/versions/{v}/restore-draft", authpkg.ActionUpdate, "project", nil)
+		// T-56 global artifact registry (caller-visible projects only, service ACL).
+		reg("GET /api/v1/artifacts", authpkg.ActionList, "project", nil)
+		// The loop control plane is registered above, outside this cutover
+		// block: loops are service-native regardless of the task cutover.
+
 		// event publish surface. Legacy import is registered above (pre-cutover)
 		// with an admin-only gate; registering it here too would panic the mux.
 		reg("POST /api/v1/events", authpkg.ActionUpdate, "task", nil)

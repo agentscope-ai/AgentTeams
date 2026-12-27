@@ -447,11 +447,22 @@ func (h *ResourceHandler) getCallerHuman(ctx context.Context, username string) (
 // resolveHumanScope selects the role's scope from a human's grant table and
 // follows the table reference. A dangling table reference (deleted after the
 // grant was written) fails closed: no grant, locked view — a read endpoint
-// never 500s on a missing indirect reference.
+// never 500s on a missing indirect reference. Under the R3-1 cutover the
+// table comes from the service-owned rows (h.modelAccessTables); with the
+// cutover off it is read from the ModelAccessTable CRD projection.
 func (h *ResourceHandler) resolveHumanScope(ctx context.Context, human *v1beta1.Human, role string) (*v1beta1.ModelAccessScope, *v1beta1.ModelAccessTableSpec) {
 	scope := authpkg.EffectiveScope(human.Spec.ModelAccess, role)
 	if scope == nil || scope.Table == "" {
 		return scope, nil
+	}
+	if h.modelAccessTables != nil {
+		spec, err := h.modelAccessTables.GetModelAccessTableSpec(ctx, scope.Table)
+		if err != nil {
+			// Dangling or unreadable table: fail closed (no grant rows),
+			// never a 500 on a read endpoint.
+			return scope, nil
+		}
+		return scope, spec
 	}
 	var table v1beta1.ModelAccessTable
 	if err := h.client.Get(ctx, client.ObjectKey{Name: scope.Table, Namespace: h.namespace}, &table); err != nil {

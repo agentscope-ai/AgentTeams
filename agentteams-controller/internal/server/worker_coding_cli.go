@@ -167,6 +167,10 @@ type CodingCliHandler struct {
 	lastPrune time.Time
 	// Protected by tasksMu; each entry covers the whole settings read/merge/write.
 	settingsBusy map[string]bool
+
+	// modelAccessTables resolves a caller's table-scoped model grant from the
+	// service-owned rows (R3-1); nil keeps the ModelAccessTable CRD fallback.
+	modelAccessTables authpkg.ModelAccessTableLookup
 }
 
 type codingCliInstallTask struct {
@@ -986,7 +990,7 @@ func (h *CodingCliHandler) checkHumanCLIModel(r *http.Request, cliID, workerName
 		}
 		return http.StatusInternalServerError, "get worker: " + err.Error()
 	}
-	set, err := resolveCallerGrant(ctx, h.client, h.namespace, caller, &worker, teamName, role)
+	set, err := resolveCallerGrant(ctx, h.client, h.namespace, h.modelAccessTables, caller, &worker, teamName, role)
 	if err != nil {
 		// An over-cap implicit annotation is worker state to fix (409),
 		// not a server bug: the count stays in the message.

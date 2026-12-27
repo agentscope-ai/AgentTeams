@@ -7,14 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/outbox"
 )
 
 const (
-	modelAccessTableProvisionEvent   = "model_access_table_provision"
-	modelAccessTableDeprovisionEvent = "model_access_table_deprovision"
-	ModelAccessTableIDAnnotation     = "agentteams.io/table-id"
+	ModelAccessTableIDAnnotation = "agentteams.io/table-id"
 )
 
 // ModelAccessTableStore is the read face for service-owned model grant tables.
@@ -61,13 +57,6 @@ type modelAccessTableDocument struct {
 		Annotations map[string]string `json:"annotations,omitempty"`
 	} `json:"metadata"`
 	Spec ModelAccessTableSpec `json:"spec"`
-}
-
-type modelAccessTableProvisionPayload struct {
-	Name        string          `json:"name"`
-	Generation  int64           `json:"generation"`
-	Incarnation string          `json:"incarnation,omitempty"`
-	Spec        json.RawMessage `json:"spec,omitempty"`
 }
 
 func modelAccessTableDocumentWithSpec(existing []byte, name string, generation int64, incarnation string, spec json.RawMessage) ([]byte, error) {
@@ -241,16 +230,13 @@ func (s *SQLStore) CreateModelAccessTableNative(ctx context.Context, name string
 				return fmt.Errorf("restore model access table %q: %w", name, err)
 			}
 		}
-		payload := modelAccessTableProvisionPayload{Name: name, Generation: generation, Incarnation: uid, Spec: spec}
-		if err := outbox.Enqueue(ctx, tx, outbox.Event{
-			WorkerName:  name,
-			Generation:  generation,
-			EventType:   modelAccessTableProvisionEvent,
-			Payload:     payload,
-			Incarnation: uid,
-		}, now); err != nil {
-			return err
-		}
+		// R3-1: res.model_access_tables is the only authority. The controller
+		// no longer reads ModelAccessTable CRs (the indirect grant resolution
+		// reads this row through the internal read route) and no longer mounts
+		// the provision/deprovision projection receiver, so no projection
+		// event is emitted. The outbox dispatcher keeps its MAT cases only so a
+		// pre-R3 pending row is still attempted (then dead-lettered) instead of
+		// silently disappearing; new writes never enqueue one.
 		return nil
 	})
 	if err != nil {
@@ -282,16 +268,7 @@ func (s *SQLStore) UpdateModelAccessTableNative(ctx context.Context, name string
 			"UPDATE model_access_tables SET table_json = ?, updated_at = ? WHERE table_uid = ?", doc, now, uid); err != nil {
 			return fmt.Errorf("update model access table %q: %w", name, err)
 		}
-		payload := modelAccessTableProvisionPayload{Name: name, Generation: generation, Incarnation: uid, Spec: spec}
-		if err := outbox.Enqueue(ctx, tx, outbox.Event{
-			WorkerName:  name,
-			Generation:  generation,
-			EventType:   modelAccessTableProvisionEvent,
-			Payload:     payload,
-			Incarnation: uid,
-		}, now); err != nil {
-			return err
-		}
+		// See CreateModelAccessTableNative: no CR projection event (R3-1).
 		return nil
 	})
 	if err != nil {
@@ -316,17 +293,7 @@ func (s *SQLStore) DeleteModelAccessTableNative(ctx context.Context, name string
 			"UPDATE model_access_tables SET deleted_at = ?, updated_at = ? WHERE table_uid = ?", now, now, uid); err != nil {
 			return fmt.Errorf("tombstone model access table %q: %w", name, err)
 		}
-		generation := now.UnixNano()
-		payload := modelAccessTableProvisionPayload{Name: name, Generation: generation, Incarnation: uid}
-		if err := outbox.Enqueue(ctx, tx, outbox.Event{
-			WorkerName:  name,
-			Generation:  generation,
-			EventType:   modelAccessTableDeprovisionEvent,
-			Payload:     payload,
-			Incarnation: uid,
-		}, now); err != nil {
-			return err
-		}
+		// See CreateModelAccessTableNative: no CR deprojection event (R3-1).
 		return nil
 	})
 }

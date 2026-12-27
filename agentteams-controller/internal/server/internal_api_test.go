@@ -538,6 +538,7 @@ func TestInternalWorkerPatchPreservesCRFields(t *testing.T) {
 		t.Fatalf("annotations = %v", got.Annotations)
 	}
 }
+
 func TestInternalWorkerPromptSource(t *testing.T) {
 	worker := &v1beta1.Worker{
 		ObjectMeta: metav1.ObjectMeta{Name: "w-prompt", Namespace: "default", Annotations: map[string]string{v1beta1.AnnotationPromptSource: v1beta1.PromptSourceWorkspace}},
@@ -547,26 +548,5 @@ func TestInternalWorkerPromptSource(t *testing.T) {
 	rec := internalRequest(t, srv, http.MethodGet, "/internal/v1/workers/w-prompt/prompt-source", "", "internal-token", "", "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), v1beta1.PromptSourceWorkspace) {
 		t.Fatalf("prompt-source = %d: %s", rec.Code, rec.Body.String())
-	}
-}
-func TestInternalModelAccessTableProvision(t *testing.T) {
-	srv, k8s := internalTestServer(t)
-	rec := internalRequest(t, srv, http.MethodPost, "/internal/v1/model-access-tables/shared/provision",
-		`{"name":"shared","generation":1,"incarnation":"01ARZ3NDEKTSV4RRFFQ69G5FAV","spec":{"main":{"entries":[{"provider":"p","model":"m"}]}}}`,
-		"internal-token", "", "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("provision = %d: %s", rec.Code, rec.Body.String())
-	}
-	var table v1beta1.ModelAccessTable
-	if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "shared"}, &table); err != nil {
-		t.Fatalf("get table: %v", err)
-	}
-	if table.Spec.Main == nil || table.Annotations["agentteams.io/table-id"] != "01ARZ3NDEKTSV4RRFFQ69G5FAV" {
-		t.Fatalf("table = %+v", table)
-	}
-	rec = internalRequest(t, srv, http.MethodPost, "/internal/v1/model-access-tables/shared/deprovision",
-		`{"name":"shared","generation":2,"incarnation":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}`, "internal-token", "", "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("deprovision = %d: %s", rec.Code, rec.Body.String())
 	}
 }

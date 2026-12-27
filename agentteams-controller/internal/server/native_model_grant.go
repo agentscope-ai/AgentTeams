@@ -79,7 +79,7 @@ func (h *MemberConfigHandler) CheckNativeWrite(ctx context.Context, caller *auth
 	if team != nil {
 		teamName, role = team.Name, teamMemberRole(team, name)
 	}
-	set, err := resolveCallerGrant(ctx, h.client, h.namespace, caller, &worker, teamName, role)
+	set, err := resolveCallerGrant(ctx, h.client, h.namespace, h.modelAccessTables, caller, &worker, teamName, role)
 	if err != nil {
 		if errors.Is(err, errModelGrantOverflow) {
 			return &NativeConfigPolicyError{Code: "model_grant_overflow", Message: err.Error(), Status: http.StatusConflict}

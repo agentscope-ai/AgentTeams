@@ -84,6 +84,10 @@ type MemberConfigHandler struct {
 	// nativeConfigPolicy is the model-access policy seam for native config
 	// writes. The production constructor always installs the grant policy.
 	nativeConfigPolicy NativeConfigPolicy
+
+	// modelAccessTables resolves a caller's table-scoped model grant from the
+	// service-owned rows (R3-1); nil keeps the ModelAccessTable CRD fallback.
+	modelAccessTables authpkg.ModelAccessTableLookup
 }
 
 // NewMemberConfigHandler creates the handler. runtimes is the registry of

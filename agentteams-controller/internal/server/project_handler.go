@@ -4176,6 +4176,14 @@ const projectMetaCommitMaxBytes = 1 << 20
 // is reported as an ambiguity the caller rejects.
 const pauseSourcesField = "pause_sources"
 
+// Pause-source names shared by the project-meta pause guards and the legacy
+// loop control plane. "user" is a human veto; "project" is the project-level
+// hold. They are part of the durable project meta document shape.
+const (
+	pauseSourceUser    = "user"
+	pauseSourceProject = "project"
+)
+
 // exactPauseSources returns the exact-key loop.pause_sources list and
 // whether any case-variant alias of "loop" or "pause_sources" is present.
 // The task runtime reads the exact lowercase keys, so only the exact value

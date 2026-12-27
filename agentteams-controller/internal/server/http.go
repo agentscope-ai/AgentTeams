@@ -113,8 +113,15 @@ type ServerDeps struct {
 	// service write API.
 	ServiceWorkerWriteCutover bool
 	// ServiceModelAccessTableCutover forwards ModelAccessTable CRUD/read to
-	// the service API.
+	// the service API. The default is on (the shared grant tables live in
+	// res.model_access_tables); off keeps the legacy CRD path for rollback.
 	ServiceModelAccessTableCutover bool
+	// ModelAccessTables is the service-owned ModelAccessTable read face used
+	// by the controller's indirect grant resolution (the /api/v1/model-access
+	// preview, human-write table validation and the worker/CLI model checks).
+	// It follows the same cutover as the public CRUD routes: set only while
+	// ServiceModelAccessTableCutover is on, nil keeps the CRD read path.
+	ModelAccessTables authpkg.ModelAccessTableLookup
 	// TaskForge proxy (P0 foundation): /internal/v1/taskforge/* forwards to
 	// TaskForgeURL with Bearer TaskForgeToken (30s bound, 503 when disabled
 	// or unreachable). TaskForgeEnabled is derived at config load: URL set.
@@ -343,6 +350,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	auditClient := audit.NewClient(deps.OSS)
 	rh := NewResourceHandler(deps.Client, deps.Namespace, deps.Backend, deps.ControllerName, auditClient).WithOSS(deps.OSS).WithAPIReader(deps.APIReader)
 	rh.externalAgents = deps.ExternalAgentBackend
+	rh.modelAccessTables = deps.ModelAccessTables
 	if deps.ReMeServiceURL != "" && deps.InternalToken != "" && deps.OSS != nil {
 		rh.remeReplayer = NewReMeReplayer(deps.ReMeServiceURL, deps.InternalToken, deps.OSS, deps.ReMeAutoProvision, nil)
 	}
@@ -651,20 +659,11 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/managers/{name}/plugins", mw.RequireAuthz(authpkg.ActionGet, "manager", nameFn)(http.HandlerFunc(rh.GetManagerPlugins(deps.KubeMode, deps.ResourcePrefix))))
 	mux.Handle("POST /api/v1/managers/{name}/plugins/install", mw.RequireAuthz(authpkg.ActionUpdate, "manager", nameFn)(http.HandlerFunc(rh.InstallManagerPlugin(deps.KubeMode, deps.ResourcePrefix))))
 
-	// --- Loop control plane (#1402: pause state lives in the project meta) ---
-	// Pause/resume project the source into the project's loop.pause_sources;
-	// the Loop CRD is only read to resolve team/project and never patched.
-	// The middleware cannot resolve loop -> team, so the handler is the real
-	// team-scope boundary (same pattern as the project endpoints).
-	// under routes cutover the loop write surface moves to the task
-	// service (registerTaskForgeGateway registers the same external paths
-	// forward to the service); registering both would panic the mux.
-	if !taskForgeOwnsLegacyRoutes(deps) {
-		looph := NewLoopHandler(deps.Client, deps.Namespace, deps.OSS)
-		loopNameFn := func(r *http.Request) string { return r.PathValue("name") }
-		mux.Handle("POST /api/v1/loops/{name}/pause", mw.RequireAuthz(authpkg.ActionUpdate, "loop", loopNameFn)(http.HandlerFunc(looph.PauseLoop)))
-		mux.Handle("POST /api/v1/loops/{name}/resume", mw.RequireAuthz(authpkg.ActionUpdate, "loop", loopNameFn)(http.HandlerFunc(looph.ResumeLoop)))
-	}
+	// --- Loop control plane (R3-1: service-native, no CRD authority) ---
+	// The whole loop family is owned by the TaskForge gateway (service
+	// work.loops) whenever a gateway is configured; registerTaskForgeGateway
+	// mounts it and registerLoopServiceFallback below answers 503 when no
+	// gateway exists. There is deliberately no legacy CRD handler here.
 
 	// --- Audit (read-only view of the durable audit store, #1220 §8) ---
 	audh := NewAuditHandler(deps.OSS)
@@ -1001,6 +1000,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// Same boundary discipline as channels: fixed routes only, embedded
 	// mode, team scope, team leaders read-only.
 	cci := NewCodingCliHandler(deps.Client, deps.Namespace, deps.KubeMode, auditClient, deps.Backend)
+	cci.modelAccessTables = deps.ModelAccessTables
 	mux.Handle("GET /api/v1/workers/{name}/coding-cli", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(cci.listCLIs)))
 	mux.Handle("GET /api/v1/workers/{name}/coding-cli/{cli}/settings", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(cci.getCliSettings)))
 	mux.Handle("PUT /api/v1/workers/{name}/coding-cli/{cli}/settings", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(cci.putCliSettings)))
@@ -1017,6 +1017,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// leader-read-only rule.
 	runtimeReg := newRuntimeRegistry()
 	mch := NewMemberConfigHandler(deps.Client, deps.Namespace, deps.KubeMode, auditClient, deps.Backend, deps.OSS, runtimeReg, deps.DefaultWorkerRuntime)
+	mch.modelAccessTables = deps.ModelAccessTables
 	mux.Handle("GET /api/runtimes/{runtime}/surface", mw.Authenticate(http.HandlerFunc(mch.getSurface)))
 	mux.Handle("GET /api/members/{name}/config", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(mch.getConfig)))
 	mux.Handle("PUT /api/members/{name}/config", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(mch.putConfig)))
@@ -1175,6 +1176,12 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// guard is the shared bearer + replay window, not the public claims
 	// chain.
 	registerTaskForgeGateway(mux, mw, deps.TaskForgeGateway, taskForgeOwnsTaskList(deps), taskForgeOwnsLegacyRoutes(deps), taskForgeOwnsTaskCreate(deps), deps.TaskForgeClaimsAudience, projh)
+	if deps.TaskForgeGateway == nil {
+		// No service gateway: the loop family still has an owner (fail
+		// closed), so the route-ownership invariant holds and no Loop CR
+		// fallback is ever registered.
+		registerLoopServiceFallback(mux, mw)
+	}
 	registerInternalRoutes(mux, deps, projh)
 	// The controller owns the service notification route that feeds its internal
 	// webhook. Without it the service publisher falls back to its queue channel

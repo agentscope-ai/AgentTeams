@@ -1017,6 +1017,24 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		return fmt.Errorf("task/v1 state backend: %w", err)
 	}
 
+	// R3-1: the indirect grant resolution (model-access preview, Human write
+	// validation, worker/CLI model checks) reads the same service-owned
+	// ModelAccessTable rows the public CRUD routes forward to. With the
+	// cutover OFF (rollback) the lookup stays nil and the handlers keep the
+	// legacy ModelAccessTable CRD read. With the cutover ON but no service
+	// credentials it is an always-failing lookup: silently reading the CRD
+	// projection instead would resolve grants against a store the cutover no
+	// longer maintains.
+	var modelAccessTables authpkg.ModelAccessTableLookup
+	if a.cfg.ServiceModelAccessTableCutover {
+		if strings.TrimSpace(a.cfg.ServiceURL) != "" && strings.TrimSpace(a.cfg.InternalToken) != "" {
+			modelAccessTables = authpkg.NewServiceModelAccessTableLookup(a.cfg.ServiceURL, a.cfg.InternalToken)
+		} else {
+			modelAccessTables = authpkg.NewUnavailableModelAccessTableLookup(
+				"model access table cutover is on but AGENTTEAMS_SERVICE_URL / AGENTTEAMS_INTERNAL_TOKEN are not configured; cannot read the service-owned grant tables")
+		}
+	}
+
 	a.httpServer = server.NewHTTPServer(a.cfg.HTTPAddr, server.ServerDeps{
 		DefaultBackendRuntime: a.cfg.WorkerBackendRuntime,
 		HandoffMatrix:         a.provisioner.HandoffMatrix(),
@@ -1053,6 +1071,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		ServiceTeamWriteCutover:        a.cfg.ServiceTeamWriteCutover,
 		ServiceWorkerWriteCutover:      a.cfg.ServiceWorkerWriteCutover,
 		ServiceModelAccessTableCutover: a.cfg.ServiceModelAccessTableCutover,
+		ModelAccessTables:              modelAccessTables,
 		ExternalAgentBackend:           a.externalAgentStore,
 		TaskForgeURL:                   a.cfg.TaskForgeURL,
 		TaskForgeToken:                 a.cfg.TaskForgeToken,

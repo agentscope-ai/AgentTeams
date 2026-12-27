@@ -19,6 +19,13 @@ import (
 // RequireAuthz middleware on the "model-access-table" resource kind:
 // admin/manager have full access and humans are denied by the authorizer's
 // default-deny branch (403) — no authorizer change is needed.
+//
+// R3-1: this CRD-backed CRUD is the ROLLBACK path only. The default
+// (AGENTTEAMS_SERVICE_MODEL_ACCESS_TABLE_CUTOVER=true) forwards the public
+// routes to the service's res.model_access_tables API, and the controller's
+// indirect grant resolution reads the same service rows through
+// auth.ModelAccessTableLookup. These handlers stay so an operator can set the
+// flag to false and return to the CRD projection.
 
 func (h *ResourceHandler) ListModelAccessTables(w http.ResponseWriter, r *http.Request) {
 	var list v1beta1.ModelAccessTableList

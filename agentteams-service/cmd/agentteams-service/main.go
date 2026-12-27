@@ -773,6 +773,14 @@ func run(args []string) int {
 	// its own 4 MiB batch cap, so the kernel exempts this exact path above.
 	api.Mount("POST "+resources.ProjectionImportPath,
 		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, resourceImport.ReceiveHTTP()))
+	// R3-1 controller -> service ModelAccessTable read: the controller's
+	// indirect grant resolution (model-access preview, Human write validation,
+	// worker/CLI model checks) reads the same res.model_access_tables rows the
+	// public CRUD routes own, behind the shared internal bearer + replay
+	// window. Exact pattern, so it beats the /internal/v1/ subtree mount.
+	matInternal := &resources.ModelAccessTableInternalHandler{Store: store}
+	api.Mount("GET /internal/v1/model-access-tables/{name}",
+		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, matInternal.GetHTTP()))
 	// R3 native ExternalAgent: the controller persists EA documents here when
 	// AGENTTEAMS_EXTERNAL_AGENT_BACKEND=service. Same shared-bearer +
 	// replay-window guard as the other controller -> service internal routes.

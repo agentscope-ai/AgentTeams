@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       prerelease: ${{ steps.version.outputs.prerelease }}
+      subscription_images: ${{ steps.images.outputs.subscription_images }}
     permissions:
       contents: write
 
@@ -50,6 +51,7 @@ jobs:
           fi
 
       - name: Verify versioned multi-architecture images
+        id: images
         env:
           VERSION: ${{ inputs.version }}
         run: |
@@ -59,6 +61,12 @@ jobs:
             agentteams-harness-qwenpaw agentteams-harness-hermes agentteams-harness-openhuman
             agentteams-harness-deepseek agentteams-harness-codex agentteams-harness-claudecode
           )
+          [[ "$VERSION" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+) ]] || exit 1
+          major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+          if (( 10#$major > 1 || (10#$major == 1 && (10#$minor > 3 || (10#$minor == 3 && 10#$patch >= 2))) )); then
+            images+=(agentteams-harness-antigravity agentteams-harness-qoder)
+            echo "subscription_images=true" >> "$GITHUB_OUTPUT"
+          fi
           for image in "${images[@]}"; do
             ref="${REGISTRY}/${REPO}/${image}:${VERSION}"
             manifest="$(docker buildx imagetools inspect "$ref" --raw)"
@@ -171,6 +179,7 @@ jobs:
     steps:
       - name: Build release body
         env:
+          SUBSCRIPTION_IMAGES: ${{ needs.release.outputs.subscription_images }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VERSION="${{ inputs.version }}"
@@ -227,6 +236,12 @@ jobs:
           fi
 
           quick_start=$(cat /tmp/quick-start.md)
+          subscription_pulls=""
+          if [[ "${SUBSCRIPTION_IMAGES:-}" == true ]]; then
+            subscription_pulls="# Google Antigravity (Manager, Leader and Worker) and Qoder (Leader and Worker)
+          docker pull ${REGISTRY}/${REPO}/agentteams-harness-antigravity:${VERSION}
+          docker pull ${REGISTRY}/${REPO}/agentteams-harness-qoder:${VERSION}"
+          fi
 
           cat > /tmp/release-body.md << EOF
           ${auto_notes}
@@ -243,6 +258,8 @@ jobs:
 
           # Claude Code Harness (Manager, Leader and Worker)
           docker pull ${REGISTRY}/${REPO}/agentteams-harness-claudecode:${VERSION}
+
+          ${subscription_pulls}
 
           # QwenPaw Harness (Manager, Leader and Worker)
           docker pull ${REGISTRY}/${REPO}/agentteams-harness-qwenpaw:${VERSION}

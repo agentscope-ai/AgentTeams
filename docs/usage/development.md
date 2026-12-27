@@ -39,27 +39,30 @@ this repository; installer defaults are maintained in the website repository.
 
 ## Building Images Locally
 
-From Core 1.2.7, Harness image repositories use these names:
+The default v1.3.2 release includes these eight Harness images.
 
 | Runtime | Image repository basename |
 | --- | --- |
-| OpenClaw | `agentteams-harness-openclaw` |
 | QwenPaw | `agentteams-harness-qwenpaw` |
 | Hermes | `agentteams-harness-hermes` |
 | DeepSeek Harness | `agentteams-harness-deepseek` |
 | OpenHuman | `agentteams-harness-openhuman` |
 | Codex | `agentteams-harness-codex` |
+| Claude Code | `agentteams-harness-claudecode` |
+| Google Antigravity | `agentteams-harness-antigravity` |
+| Qoder | `agentteams-harness-qoder` |
 
-Core local builds use the `agentteams/` prefix. The v1.2.7 release publishes all
-six Harness images with the same `v1.2.7` tag for amd64 and arm64 through
-`.github/workflows/publish-harnesses.yml`. Codex source remains in its independent
-repository. Manager roles reuse Harness images; dedicated Manager images are
-no longer published. Local Manager compatibility build targets remain available.
+Local images use the `agentteams/` prefix. Use `.github/workflows/publish-harnesses.yml`
+to build amd64 and arm64 images with the Core version tag. Select the OpenClaw
+compatibility image `agentteams-harness-openclaw` separately. Managers reuse
+the corresponding Harness image. Google Antigravity supports all three roles.
+Qoder supports Leaders and Workers. See [subscription sign-in on Docker](integrations/subscription-harnesses.md).
+
 Container names, runtime IDs and image override variables are unchanged.
 Installation scripts and their compatibility mappings are maintained in the
 [website repository](https://github.com/agentteams-group/agentteams-group.github.io).
 
-All builds go through the root `Makefile`:
+Common local builds use the root `Makefile`.
 
 ```bash
 # Build both Manager and Worker images (native arch, for local dev/test)

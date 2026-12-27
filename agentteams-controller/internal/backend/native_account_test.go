@@ -2,6 +2,8 @@ package backend
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
@@ -99,5 +101,58 @@ func TestNativeGoogleLoginURL(t *testing.T) {
 		if validGoogleLoginURL(raw, prefix) {
 			t.Errorf("accepted unexpected verification link %q", raw)
 		}
+	}
+}
+
+func TestQoderAccountBoundary(t *testing.T) {
+	const link = "https://qoder.com/device/selectAccounts?challenge=a&challenge_method=S256&nonce=c&machine_id=d&client_id=e"
+	if !validQoderURL(link) || IsSubscription(RuntimeQoder) || !WorkerSubscription(RuntimeQoderSubscription) || BrowserSubscription(RuntimeQoderSubscription) {
+		t.Fatal("wrong login flow")
+	}
+	for _, bad := range []string{link + "#extra", link + "&next=bad", link + "&nonce=b", "https://qoder.com/device/selectAccounts", "https://bad.example/" + link} {
+		if validQoderURL(bad) {
+			t.Fatal("accepted invalid Qoder link")
+		}
+	}
+	d := &DockerBackend{config: DockerConfig{QoderSubscriptionImage: "trusted"}}
+	member := &v1.Worker{}
+	member.UID = "one"
+	req := CreateRequest{Runtime: RuntimeQoderSubscription, Owner: member, Env: map[string]string{
+		"AGENTTEAMS_AGENT_ROLE": "worker", "QODER_CONFIG_DIR": "unsafe", "QODER_PERSONAL_ACCESS_TOKEN": "unsafe",
+		"AGENTTEAMS_WORKER_GATEWAY_KEY": "private", "AGENTTEAMS_AI_GATEWAY_URL": "http://gateway",
+	}, Volumes: []VolumeMount{{ContainerPath: "/opt/at"}}}
+	if d.prepareNativeAccount(context.Background(), &req) == nil || req.Image != "trusted" || req.Env["AGENTTEAMS_QODER_SUBSCRIPTION"] != "1" || req.Env["AGENTTEAMS_MCP_CONSUMER"] != "private" {
+		t.Fatal("account isolation missing")
+	}
+	for _, k := range []string{"QODER_CONFIG_DIR", "QODER_PERSONAL_ACCESS_TOKEN", "AGENTTEAMS_WORKER_GATEWAY_KEY"} {
+		if _, ok := req.Env[k]; ok {
+			t.Fatal("unsafe environment", k)
+		}
+	}
+}
+
+func TestAntigravityPinnedAccountImage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/images/operator/antigravity:release/json" {
+			http.NotFound(w, req)
+			return
+		}
+		_, _ = w.Write([]byte(`{"Id":"sha256:expected"}`))
+	}))
+	defer server.Close()
+	d := newTestDockerBackend(t, server.URL)
+	d.config.AntigravityImage = "operator/antigravity:release"
+	ctx := context.Background()
+	if !d.trustedSubscriptionDigest(ctx, RuntimeAntigravity, "sha256:expected") {
+		t.Fatal("configured Antigravity image rejected after migration")
+	}
+	for _, ref := range []string{"sha256:other", "other:release", ""} {
+		if d.trustedSubscriptionDigest(ctx, RuntimeAntigravity, ref) {
+			t.Fatalf("unexpected trust for %q", ref)
+		}
+	}
+	d.config.AntigravityImage = "operator/antigravity:missing"
+	if d.trustedSubscriptionDigest(ctx, RuntimeAntigravity, "sha256:expected") {
+		t.Fatal("an unresolved image must fail closed")
 	}
 }

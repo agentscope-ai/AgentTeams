@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 from urllib.parse import quote
 
-RUNTIMES = {"codex", "hermes", "deepseek-harness", "claudecode", "openhuman"}
+RUNTIMES = {"codex", "hermes", "deepseek-harness", "claudecode", "openhuman", "qoder"}
 ROOT = Path("/tmp")
 
 

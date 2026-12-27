@@ -62,7 +62,8 @@ func TestValidRuntime(t *testing.T) {
 		{RuntimeQwenPaw, true},
 		{RuntimeDeepSeekHarness, true},
 		{RuntimeCodex, true},
-		{RuntimeQoder, true},
+		{RuntimeQoder, false},
+		{RuntimeQoderSubscription, true},
 		{RuntimeClaudeCode, true},
 		{"unknown", false},
 	}
@@ -87,5 +88,17 @@ func TestUsesMemberRuntimeConfig(t *testing.T) {
 		if got := UsesMemberRuntimeConfig(runtime); got != want {
 			t.Fatalf("UsesMemberRuntimeConfig(%q) = %v, want %v", runtime, got, want)
 		}
+	}
+}
+
+func TestQoderWorkspacePromptIsBoundToSubscription(t *testing.T) {
+	if !SupportsWorkspacePrompt(RuntimeQoderSubscription) || SupportsWorkspacePrompt(RuntimeQoder) {
+		t.Fatal("only the Qoder subscription deployment can select a workspace prompt")
+	}
+}
+
+func TestAntigravityWorkspacePrompt(t *testing.T) {
+	if !SupportsWorkspacePrompt(RuntimeAntigravity) {
+		t.Fatal("Antigravity must retain the workspace prompt after a runtime handoff")
 	}
 }

@@ -405,6 +405,10 @@ AgentTeams 提供多类 Worker 运行时，可以**在同一个 IM 房间中共�
 - **QwenPaw**（Python）— 轻量级运行时，适合浏览器自动化和快速任务
 - **Hermes**（[hermes-agent](https://github.com/NousResearch/hermes-agent)）— 自主编程 Agent，具备终端沙箱、自我进化的 Skill 和持久化记忆
 - **DeepSeek Harness**（实验性）— Headless 编程 Agent，支持按 Matrix 房间续聊、文件往返和重启恢复；当前固定在通过测试的 DSH release candidate
+- **Google Antigravity** 使用官方 CLI 登录 Google 账号，可担任 Manager、负责人或成员。
+- **Qoder** 使用官方账号订阅，可担任负责人或成员。
+
+从 v1.3.2 起，Docker 安装器会为这两种运行时选择同版本镜像。正式镜像发布前，参阅[本地构建与手机授权](docs/usage/integrations/subscription-harnesses.zh-CN.md)。
 
 `copaw` 仍作为已有 CoPaw Worker 的兼容 runtime 值保留；当前 CRD 同时接受 `copaw` 和 `qwenpaw`。DeepSeek Harness runtime 目前属于实验能力，固定在通过兼容性测试的 DSH release candidate 上，支持按 Matrix 房间续聊、文件往返和重启恢复。所有运行时都通过 Matrix 房间通信——完全可见、随时可干预。
 
@@ -413,7 +417,7 @@ AgentTeams 提供多类 Worker 运行时，可以**在同一个 IM 房间中共�
 agt update worker --runtime hermes
 ```
 
-各 Harness 的实现统一维护在 `agentteams-group` 的独立仓库：[OpenClaw](https://github.com/agentteams-group/agentteams-harness-openclaw), [QwenPaw](https://github.com/agentteams-group/agentteams-harness-qwenpaw), [Hermes](https://github.com/agentteams-group/agentteams-harness-hermes), [DeepSeek](https://github.com/agentteams-group/agentteams-harness-deepseek), [OpenHuman](https://github.com/agentteams-group/agentteams-harness-openhuman), [Codex](https://github.com/agentteams-group/agentteams-harness-codex)。Core 固定引用对应提交用于构建。
+各 Harness 的实现统一维护在 `agentteams-group` 的独立仓库：[OpenClaw](https://github.com/agentteams-group/agentteams-harness-openclaw), [QwenPaw](https://github.com/agentteams-group/agentteams-harness-qwenpaw), [Hermes](https://github.com/agentteams-group/agentteams-harness-hermes), [DeepSeek](https://github.com/agentteams-group/agentteams-harness-deepseek), [OpenHuman](https://github.com/agentteams-group/agentteams-harness-openhuman), [Codex](https://github.com/agentteams-group/agentteams-harness-codex)、[Google Antigravity](https://github.com/agentteams-group/agentteams-harness-antigravity)、[Qoder](https://github.com/agentteams-group/agentteams-harness-qoder)。Core 固定引用对应提交用于构建。
 
 ## 架构
 

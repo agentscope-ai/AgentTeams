@@ -549,7 +549,7 @@ func TestDockerCreateWorkerVolumeScope(t *testing.T) {
 	}{
 		{RuntimeCodex, true}, {RuntimeQwenPaw, true}, {RuntimeHermes, true},
 		{RuntimeDeepSeekHarness, true}, {RuntimeOpenHuman, true}, {RuntimeClaudeCode, true},
-		{RuntimeOpenClaw, false}, {RuntimeOpenCode, false}, {RuntimeQoder, false}, {RuntimeCopaw, false},
+		{RuntimeOpenClaw, false}, {RuntimeOpenCode, false}, {RuntimeCopaw, false},
 	} {
 		t.Run(tc.runtime, func(t *testing.T) {
 			captured := captureCreateImagesServer(t, http.StatusCreated)

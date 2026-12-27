@@ -1,4 +1,4 @@
-# Google Antigravity on Docker (experimental)
+# Google Antigravity on Docker
 
 Use the official Antigravity CLI with an eligible Google account. The runtime
 uses the account's quota and follows its model and thinking level by default. There is no model API key, gateway

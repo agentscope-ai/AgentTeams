@@ -45,10 +45,15 @@ class WorkerRuntimeConfigTests(unittest.TestCase):
         self.assertEqual(projection["channels"]["matrix"]["userId"], "@worker:test")
         self.assertEqual(projection["models"]["providers"]["agentteams-gateway"]["baseUrl"], "https://gateway.test/v1")
 
-    def test_qoder_uses_the_same_identity_and_gateway_contract(self):
-        projection = self.project(self.record("qoder"))
+    def test_qoder_requires_subscription_and_never_projects_a_model_key(self):
+        with patch.dict("os.environ", {"AGENTTEAMS_QODER_SUBSCRIPTION": "0"}):
+            with self.assertRaisesRegex(ValueError, "qoder-subscription"):
+                self.project(self.record("qoder"))
+        with patch.dict("os.environ", {"AGENTTEAMS_QODER_SUBSCRIPTION": "1"}):
+            projection = self.project(self.record("qoder"))
         self.assertEqual(projection["channels"]["matrix"]["userId"], "@worker:test")
-        self.assertEqual(projection["models"]["providers"]["agentteams-gateway"]["baseUrl"], "https://gateway.test/v1")
+        self.assertEqual(set(projection), {"channels"})
+        self.assertNotIn("current-model-key", str(projection))
 
     def test_authority_replaces_old_credentials_and_model_without_mutating_legacy(self):
         old = {"channels": {"matrix": {"accessToken": "old-token", "deviceId": "old-device"}},

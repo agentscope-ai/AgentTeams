@@ -63,7 +63,7 @@ func readWorkerRuntimeConfig(ctx context.Context, store oss.StorageClient, name,
 		return memberRuntimeConfigDocument{}, err
 	}
 	var doc memberRuntimeConfigDocument
-	if yaml.Unmarshal(data, &doc) != nil || doc.APIVersion != "agentteams.io/v1beta1" || doc.Kind != memberRuntimeConfigKind || doc.Member.RuntimeName != name || doc.Member.Runtime != runtime || doc.Storage.MemberPrefix != "agents/"+name || doc.Metadata.Generation < 0 {
+	if yaml.Unmarshal(data, &doc) != nil || doc.APIVersion != "agentteams.io/v1beta1" || doc.Kind != memberRuntimeConfigKind || doc.Member.RuntimeName != name || doc.Member.Runtime != WorkerHarnessRuntime(runtime) || doc.Storage.MemberPrefix != "agents/"+name || doc.Metadata.Generation < 0 {
 		return memberRuntimeConfigDocument{}, fmt.Errorf("Worker runtime configuration identity unavailable")
 	}
 	return doc, nil
@@ -821,6 +821,8 @@ func WorkerHarnessRuntime(runtime string) string {
 	switch runtime {
 	case backend.RuntimeQwenChatGPT:
 		return backend.RuntimeQwenPaw
+	case backend.RuntimeQoderSubscription:
+		return backend.RuntimeQoder
 	case backend.RuntimeDSHChatGPT:
 		return backend.RuntimeDeepSeekHarness
 	}

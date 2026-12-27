@@ -830,7 +830,7 @@ sync-crds: ## Sync CRDs from agentteams-controller/config/crd/ to helm/agentteam
 	@cp agentteams-controller/config/crd/*.yaml helm/agentteams/crds/
 	@echo "==> CRDs synced"
 
-check-node-pins: ## Verify Node.js 24.22.1 pins across images
+check-node-pins: ## Verify Node.js 24.24.0 / 26.15.1 pins across images
 	bash hack/check-node-pins.sh
 	bash hack/tests/test-node-version-guard.sh
 

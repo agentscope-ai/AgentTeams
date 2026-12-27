@@ -57,6 +57,7 @@ case "$runtime" in
   openhuman) docker run --rm --platform "$platform" --entrypoint openhuman-core "$image" --help ;;
   qoder)
     docker run --rm --platform "$platform" --network none --entrypoint /opt/at/qodercli "$image" --version
+    bash scripts/release/test-qoder-platform.sh "$image" "$platform"
     docker run --rm --platform "$platform" --network none --entrypoint python3 "$image" \
       -c 'import agentteams_qoder.runtime, qoder_agent_sdk, task_coordination'
     docker run --rm --platform "$platform" --network none --entrypoint bash "$image" \

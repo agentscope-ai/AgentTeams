@@ -6,7 +6,7 @@ Use `runtime: qoder-subscription` for Docker Workers and Leaders. The CLI regist
 
 Build the adapter against this Core candidate and an `agt`/role-assets image from the same source. The independent repository supplies its Dockerfile, build entrypoint, native tests and opt-in real SDK probes. Pin the actual Core/Harness commits and built image digest before deploying. The local installer and default shared release matrix are not changed by this experimental registration.
 
-Both modes require unencrypted Matrix rooms.
+Use unencrypted Matrix rooms for Qoder subscription Workers and Leaders.
 
 ## Qoder account subscription on Docker
 
@@ -41,4 +41,8 @@ The Docker ARM64 candidate used Qoder Harness `9e3c874` with the shared recovery
 
 The 20 primary cases used independent Manager messages, autonomous planning, accepted nodes, trace checks and downloaded files verified by digest and by an independent CSV calculation. Timing covers source to final delivery. The test Collector gained the example native identity and type transforms after case 16. Earlier mixed recovery traces lack complete Codex visibility. The mixed runs used local Codex bridge patches, including a Leader delivery check. A previous round trip delivered only a report and failed acceptance.
 
-The four website template runs used earlier builds. PPT and video exceeded 900 seconds. The video rerun reused existing generated material. Additional live workbench, background digest, failure injection and release-platform checks remain open. Keep publication disabled until admission is complete.
+The four website template runs used earlier builds. PPT and video exceeded 900 seconds. The video rerun reused existing generated material. Additional live workbench, failure injection and release-platform checks remain open. Keep publication disabled until admission is complete.
+
+## Subscription-only follow-up
+
+The local ARM64 overlay using adapter `5e679d3` passed 91 tests and rejected the former gateway configuration before login. A signed-in Leader held a private question open during a scheduled reminder. The Controller recorded a skip receipt, then a targeted stop reached the stopped state in the original conversation. The original three-hour schedule was restored. The 20 primary cases above predate this overlay.

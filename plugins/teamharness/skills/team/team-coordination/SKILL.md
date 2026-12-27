@@ -36,6 +36,15 @@ through taskflow start_task. Reuse a main Task already registered by Manager.
 Project is optional and must be explicitly requested. The Project-specific DAG
 and Loop guidance below applies only to that requested or existing Project work.
 
+A Project is the durable aggregation root for ongoing or multi-part work:
+its tasks, task rooms, deliverables, and project-scoped memory all attach to
+the Project. Team rooms, source rooms, and one-off task rooms are not Project
+rooms. When the request happens inside a Project room, or names or continues
+an existing Project, keep the work attached to that Project: pass its
+`projectId` to `start_task` so the main Task links into it. Never create a
+Project yourself; Project creation belongs to the requester or an explicit
+request through the workbench.
+
 TeamHarness Project Work supports DAG and Loop execution modes.
 
 Choose DAG when the work is finite and the dependency graph can be planned now.
@@ -85,7 +94,7 @@ A Worker completion is not automatic project progress. After `check_task`, decid
 whether to:
 
 - accept the result and mark the project node `completed`
-- request revision through a new task
+- request revision through a new task, or send `teamharness__message` to the worker's room with `type: REVISION_REQUEST` (wake semantics: an untyped revision message is a progress-only projection in API coordination mode and will not wake the worker)
 - add a verifier task
 - ask the requester for clarification
 - report a blocker

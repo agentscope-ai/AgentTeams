@@ -157,6 +157,12 @@ When a Worker reports completion or blocker status, call:
 If `effective` is false, do not accept the task. Tell the Worker what is
 missing and wait for a corrected result.
 
+If acceptance fails with `checklist_incomplete`, the Worker left a non-empty
+task checklist unfinished. Read it with the `checklist` tool
+(`{"action": "get", "payload": {"taskId": ...}}`), tell the Worker which
+entries remain, and wait for a corrected result; do not clear the checklist
+on the Worker's behalf.
+
 If `effective` is true, retain the returned current `task.submission_id`,
 return to `teamharness-project-management`, and pass that identity as
 `submissionId` with an explicit boolean `accepted` decision. You may decide

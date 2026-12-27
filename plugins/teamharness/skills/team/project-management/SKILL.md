@@ -42,8 +42,12 @@ A main Task owns the original request, execution plan, task room, source reply
 route and final report. Each subtask is independently executable by one Worker.
 `parent_task_id` records parentage; `dependsOn` records execution prerequisites.
 Project membership is optional: `projectId` on start_task may reference an
-existing Project. Only the main Task is linked into that Project. Never close
-or wait for unrelated main tasks in the same Project when finishing this one.
+existing Project. Pass it whenever the work belongs to a known Project: the
+request happens in a Project room, the requester names the Project, or you
+are continuing work on it. Only the main Task is linked into that Project;
+execution subtasks stay under the main Task. Project rooms are Project-owned
+while team rooms and source rooms are not. Never close or wait for unrelated
+main tasks in the same Project when finishing this one.
 
 Call `taskflow` with role leader and an object payload:
 

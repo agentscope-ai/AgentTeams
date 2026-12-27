@@ -17,7 +17,9 @@ For verified `task/v1` assignments, use the prepared Task `submit` tool; its
 receipt handles publication and handoff without a second filesync cycle.
 
 Project files belong under `shared/projects/{project-id}/`. Task specs,
-deliverables, and results belong under `shared/tasks/{task-id}/`.
+deliverables, and results belong under `shared/tasks/{task-id}/`. A task's
+`workspace/` is its output directory: files there are synchronized
+automatically on submit, so keep final outputs under it.
 
 Do not expose object storage internals in human-facing messages. Use TeamHarness
 filesync tools for explicit shared file operations.
@@ -37,11 +39,14 @@ mention the `shared/...` artifact paths and say they are available from the
 shared workspace or platform object-storage view. Do not tell the requester to
 open a chat file card unless the file was actually published to a Matrix room.
 
-For important task outputs, write the files under `shared/tasks/{task-id}/` and
-list them in `taskflow submit_task` `deliverables`. Worker task deliverables
-must not include `shared/projects/...` paths. For important project reports,
-the Leader writes `shared/projects/{project-id}/result.md` from accepted
-project state before publishing it.
+For important task outputs, write the files under
+`shared/tasks/{task-id}/workspace/`: `taskflow submit_task` synchronizes the
+whole output directory automatically, so an undeclared workspace file still
+reaches shared storage. List files outside `workspace/` in `deliverables`;
+files outside the task directory are never synchronized. Worker task
+deliverables must not include `shared/projects/...` paths. For important
+project reports, the Leader writes `shared/projects/{project-id}/result.md`
+from accepted project state before publishing it.
 
 Use `artifact publish_file` when an explicit extra workspace file must become a
 Matrix room file outside the task/project submit flow. The `path` can be any

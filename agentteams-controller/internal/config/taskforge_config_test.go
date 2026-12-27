@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -38,6 +39,31 @@ func TestLoadConfigTaskForgeValidation(t *testing.T) {
 			}()
 			_ = LoadConfig()
 		})
+	}
+}
+
+func TestLoadConfigKernelTaskForgeAllowsR1Backend(t *testing.T) {
+	for _, backend := range []string{"r1", "R1", " r1 "} {
+		t.Run(backend, func(t *testing.T) {
+			t.Setenv("AGENTTEAMS_KERNEL_TASKFORGE", "1")
+			t.Setenv("AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND", backend)
+			cfg := LoadConfig()
+			if !cfg.WorkerEnv.KernelTaskForge {
+				t.Fatalf("KernelTaskForge = false for backend %q", backend)
+			}
+			if !strings.EqualFold(strings.TrimSpace(cfg.TaskForgeTaskV1Backend), "r1") {
+				t.Fatalf("TaskForgeTaskV1Backend = %q, want r1 (case/space variant %q)", cfg.TaskForgeTaskV1Backend, backend)
+			}
+		})
+	}
+}
+
+func TestLoadConfigKernelTaskForgeAllowsFileBackend(t *testing.T) {
+	t.Setenv("AGENTTEAMS_KERNEL_TASKFORGE", "1")
+	t.Setenv("AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND", "file")
+	cfg := LoadConfig()
+	if !cfg.WorkerEnv.KernelTaskForge || cfg.TaskForgeTaskV1Backend != "file" {
+		t.Fatalf("kernel/file config = %v/%q", cfg.WorkerEnv.KernelTaskForge, cfg.TaskForgeTaskV1Backend)
 	}
 }
 

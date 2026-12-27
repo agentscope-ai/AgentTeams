@@ -1676,4 +1676,74 @@ func TestPutTaskMeta_StopMetaWrites_WiredThroughHTTPServer(t *testing.T) {
 	if _, err := store.StatMeta(context.Background(), "teams/alpha-team/shared/tasks/t9/meta.json"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("wired stop (create) wrote the object: %v", err)
 	}
+} // F6 layer-4: a Controller-created child arrives without plan membership —
+// the DAG expansion creates the task record, not meta.json, so create-if-absent
+// carries no main_task_id and no later commit may add it (acceptance and
+// completion were structurally dead). The first-time binding (empty -> value)
+// is therefore permitted for the coordinating main task's owner or a decider;
+// an established binding stays immutable for everyone.
+func TestPutTaskMeta_FirstTimeMainTaskBinding(t *testing.T) {
+	const childKey = "teams/alpha-team/shared/tasks/child1/meta.json"
+	store := ossfake.NewMemory()
+	for key, raw := range map[string]string{
+		"teams/alpha-team/shared/tasks/main1/meta.json": `{"task_id":"main1","task_kind":"main","team_id":"alpha-team","assigned_to":"alpha-dev","status":"in_progress"}`,
+		childKey: `{"task_id":"child1","status":"submitted","submission_id":"s1"}`,
+	} {
+		if err := store.PutObject(context.Background(), key, []byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	owner := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
+	stranger := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-test", Team: "alpha-team"}
+	manager := &authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "manager", Team: "alpha-team"}
+
+	bind := func(caller *authpkg.CallerIdentity, mainID string) *httptest.ResponseRecorder {
+		return putTaskMetaRequest(t, h, "child1", taskMetaETag(t, store, childKey),
+			`{"task_id":"child1","status":"submitted","submission_id":"s1","main_task_id":"`+mainID+`"}`, caller)
+	}
+
+	// A non-owner may not perform the first binding; the object stays clean.
+	if rec := bind(stranger, "main1"); rec.Code != http.StatusForbidden {
+		t.Fatalf("stranger first bind -> %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	if data, _ := store.GetObject(context.Background(), childKey); bytes.Contains(data, []byte("main_task_id")) {
+		t.Fatal("stranger first bind wrote the object")
+	}
+
+	// A decider may bind without owning the main task.
+	if rec := bind(manager, "main1"); rec.Code != http.StatusOK {
+		t.Fatalf("manager first bind -> %d %s, want 200", rec.Code, rec.Body.String())
+	}
+
+	// The established binding is immutable: even the owner cannot reassign.
+	if rec := bind(owner, "main2"); rec.Code != http.StatusForbidden {
+		t.Fatalf("owner reassign -> %d %s, want 403", rec.Code, rec.Body.String())
+	}
+
+	// Binding to a main task that does not exist fails closed.
+	ghostKey := "teams/alpha-team/shared/tasks/child2/meta.json"
+	if err := store.PutObject(context.Background(), ghostKey,
+		[]byte(`{"task_id":"child2","status":"submitted","submission_id":"s2"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if rec := putTaskMetaRequest(t, h, "child2", taskMetaETag(t, store, ghostKey),
+		`{"task_id":"child2","status":"submitted","submission_id":"s2","main_task_id":"ghost"}`, owner); rec.Code != http.StatusForbidden {
+		t.Fatalf("ghost main bind -> %d %s, want 403", rec.Code, rec.Body.String())
+	}
+
+	// The owner performs the first binding; the write lands.
+	okKey := "teams/alpha-team/shared/tasks/child3/meta.json"
+	if err := store.PutObject(context.Background(), okKey,
+		[]byte(`{"task_id":"child3","status":"submitted","submission_id":"s3"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if rec := putTaskMetaRequest(t, h, "child3", taskMetaETag(t, store, okKey),
+		`{"task_id":"child3","status":"submitted","submission_id":"s3","main_task_id":"main1"}`, owner); rec.Code != http.StatusOK {
+		t.Fatalf("owner first bind -> %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	data, err := store.GetObject(context.Background(), okKey)
+	if err != nil || !bytes.Contains(data, []byte(`"main_task_id":"main1"`)) {
+		t.Fatalf("owner first bind not reflected: %s err=%v", data, err)
+	}
 }

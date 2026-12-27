@@ -112,6 +112,21 @@ def test_adapter_installation_failure_is_reported_without_breaking_import(monkey
 
 
 
+def test_unspanned_warnings_reach_stderr_fallback():
+    # G-04 (follow-up, adjudicated 2026-11-28): with no active span
+    # the TraceLogHandler used to drop WARNING+ records (the F7 "three surfaces
+    # all blind" condition). They must now reach stderr.
+    environment = {**os.environ, 'PYTHONPATH': str(Path(__file__).resolve().parents[1] / 'shared/lib/telemetry')}
+    result = subprocess.run([sys.executable, '-c',
+                            'import logging\nimport at_telemetry\n'
+                            'at_telemetry.capture_logs()\n'
+                            'logging.getLogger("probe.f7").warning("unspanned-warning-marker")\n'],
+                            env=environment, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert "unspanned-warning-marker" in result.stderr
+    assert "WARNING probe.f7" in result.stderr
+
+
 def test_startup_allows_runtime_to_configure_logging():
     environment = {**os.environ, 'AGENTTEAMS_OTEL_ENABLED': 'true', 'AGENTTEAMS_OTEL_RUNTIME': 'qwenpaw',
                    'PYTHONPATH': str(Path(__file__).resolve().parents[1] / 'shared/lib/telemetry')}

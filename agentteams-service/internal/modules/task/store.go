@@ -166,6 +166,10 @@ type ListQuery struct {
 	SelfActorType string
 	RootsOnly     bool
 	Limit         int
+	// Offset skips rows for the same stable ordering used by List.
+	// The handler emits next_offset when a page may be truncated so
+	// clients can walk all task rows without relying on the 200-row cap.
+	Offset int
 }
 
 // TransitionOpts are the action-specific inputs of Transition.
@@ -350,15 +354,20 @@ func (s *Store) Get(ctx context.Context, id string) (*Task, error) {
 	return t, nil
 }
 
-// List returns tasks matching q (newest first, limit default 50/max 200).
-func (s *Store) List(ctx context.Context, q ListQuery) ([]*Task, error) {
-	limit := q.Limit
+// EffectiveListLimit applies the service list bounds (default 50, max 200).
+func EffectiveListLimit(limit int) int {
 	if limit <= 0 {
-		limit = 50
+		return 50
 	}
 	if limit > 200 {
-		limit = 200
+		return 200
 	}
+	return limit
+}
+
+// List returns tasks matching q (newest first, limit default 50/max 200).
+func (s *Store) List(ctx context.Context, q ListQuery) ([]*Task, error) {
+	limit := EffectiveListLimit(q.Limit)
 	sqlStr := "SELECT " + taskColumns + " FROM tasks WHERE 1=1"
 	args := make([]any, 0, 4)
 	if q.ProjectUID != "" {
@@ -394,6 +403,10 @@ func (s *Store) List(ctx context.Context, q ListQuery) ([]*Task, error) {
 	}
 	sqlStr += " ORDER BY updated_at DESC, id DESC LIMIT ?"
 	args = append(args, limit)
+	if q.Offset > 0 {
+		sqlStr += " OFFSET ?"
+		args = append(args, q.Offset)
+	}
 	rows, err := s.DB.QueryContext(ctx, sqlStr, args...)
 	if err != nil {
 		return nil, fmt.Errorf("task: list: %w", err)

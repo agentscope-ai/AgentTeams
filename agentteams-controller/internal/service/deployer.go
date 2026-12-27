@@ -1853,7 +1853,7 @@ func (d *Deployer) prepareAndPushAgentsMD(ctx context.Context, workerName, agent
 	} else {
 		logger.Info("AGENTS.md builtin template not found", "worker", workerName, "role", role, "runtime", runtime, "path", builtinPath)
 	}
-	if len(builtinContent) > 0 && role != "manager" && runtime != backend.RuntimeCodex && backend.SupportsDockerWorkerVolume(runtime) {
+	if len(builtinContent) > 0 && role != "manager" && runtime != backend.RuntimeCodex && runtime != backend.RuntimeAntigravity && backend.SupportsDockerWorkerVolume(runtime) {
 		builtinContent = append(builtinContent, []byte("\n\nWhen /opt/agent-data is available, keep your personal persistent files there. Install persistent tools and dependencies under /opt/agent-data/tools, with executables in /opt/agent-data/tools/bin. Keep Task deliverables in the Task output directory.\n")...)
 	}
 

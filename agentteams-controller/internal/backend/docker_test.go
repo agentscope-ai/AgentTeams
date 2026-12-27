@@ -8,10 +8,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 )
 
@@ -448,6 +451,8 @@ func TestDockerCreatePullsImage(t *testing.T) {
 // field of every POST /containers/create request. Other endpoints return the
 // minimum responses required to make DockerBackend.Create succeed.
 type capturedCreateBodies struct {
+	payloads    []dockerCreatePayload
+	imageLabels map[string]string
 	srv         *httptest.Server
 	images      []string
 	binds       [][]string
@@ -467,7 +472,7 @@ func captureCreateImagesServer(t *testing.T, volumeStatus int) *capturedCreateBo
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /images/", func(w http.ResponseWriter, _ *http.Request) {
-		json.NewEncoder(w).Encode(map[string]string{"Id": "sha256-x"})
+		json.NewEncoder(w).Encode(map[string]any{"Id": "sha256-x", "Config": map[string]any{"Labels": captured.imageLabels}})
 	})
 	mux.HandleFunc("POST /volumes/create", func(w http.ResponseWriter, r *http.Request) {
 		var body struct{ Name string }
@@ -483,6 +488,7 @@ func captureCreateImagesServer(t *testing.T, volumeStatus int) *capturedCreateBo
 	mux.HandleFunc("POST /containers/create", func(w http.ResponseWriter, r *http.Request) {
 		var body dockerCreatePayload
 		json.NewDecoder(r.Body).Decode(&body)
+		captured.payloads = append(captured.payloads, body)
 		captured.images = append(captured.images, body.Image)
 		var binds []string
 		if body.HostConfig != nil {
@@ -1195,6 +1201,105 @@ func TestDockerCreateKeepsConfiguredTagOnPullFailure(t *testing.T) {
 		_, err := b.Create(t.Context(), CreateRequest{Name: "worker", Runtime: RuntimeCodex, Image: override})
 		if err == nil || !strings.Contains(err.Error(), image) || !strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "private registry details") {
 			t.Fatalf("expected sanitized pull failure for %s, got %v", image, err)
+		}
+	}
+}
+
+func TestAntigravityWorkerKeepsToolsSeparateFromLogin(t *testing.T) {
+	captured := captureCreateImagesServer(t, http.StatusCreated)
+	defer captured.srv.Close()
+	d := newTestDockerBackend(t, captured.srv.URL)
+	d.config.AntigravityImage = "trusted:local"
+	member := &v1beta1.Worker{}
+	member.UID = "worker-a"
+	req := CreateRequest{Name: "dev", Runtime: RuntimeAntigravity, Owner: member,
+		Labels: map[string]string{v1beta1.LabelWorker: "dev"}}
+	for i := 0; i < 2; i++ {
+		if _, err := d.Create(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, binds := range captured.binds {
+		if len(binds) != 2 || binds[0] != nativeVolume(RuntimeAntigravity, "worker-a")+":/var/lib/antigravity" ||
+			!strings.HasSuffix(binds[1], "-volume:/opt/agent-data") || binds[1] != captured.binds[0][1] {
+			t.Fatalf("unexpected mounts on replacement %d: %v", i, binds)
+		}
+	}
+	member.UID = "worker-b"
+	if _, err := d.Create(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if captured.binds[2][1] == captured.binds[0][1] {
+		t.Fatal("new UID inherited project volume")
+	}
+	req.Labels = nil
+	if _, err := d.Create(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if len(captured.binds[3]) != 1 {
+		t.Fatal("worker tools mounted without worker label")
+	}
+}
+
+func TestAntigravityProjectProfileOptIn(t *testing.T) {
+	t.Setenv("AGENTTEAMS_ANTIGRAVITY_CODING_UIDS", "other,dev")
+	file := t.TempDir() + "/profile.json"
+	t.Setenv("AGENTTEAMS_ANTIGRAVITY_SECCOMP_FILE", file)
+	labels := map[string]string{"io.agentteams.harness.bwrap": "1"}
+	if p, err := antigravityProjectProfile("new", labels); p != "" || err != nil {
+		t.Fatal("unexpected coding policy")
+	}
+	if _, err := antigravityProjectProfile("dev", labels); err == nil {
+		t.Fatal("missing profile accepted")
+	}
+	for _, action := range []string{"SCMP_ACT_ALLOW", "SCMP_ACT_ERRNO"} {
+		data := `{"defaultAction":"` + action + `"}`
+		if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		p, err := antigravityProjectProfile("dev", labels)
+		if (err == nil && p == data) != (action == "SCMP_ACT_ERRNO") {
+			t.Fatal("unexpected profile result")
+		}
+	}
+	if _, err := antigravityProjectProfile("dev", nil); err == nil {
+		t.Fatal("unlabelled image accepted")
+	}
+}
+
+func TestAntigravityProjectExecutionRequiresOperator(t *testing.T) {
+	captured := captureCreateImagesServer(t, http.StatusCreated)
+	defer captured.srv.Close()
+	captured.imageLabels = map[string]string{"io.agentteams.harness.bwrap": "1"}
+	d := newTestDockerBackend(t, captured.srv.URL)
+	d.config.AntigravityImage = "trusted:local"
+	d.config.BubblewrapAppArmorReady = true
+	file := t.TempDir() + "/profile.json"
+	profile := `{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[]}`
+	if err := os.WriteFile(file, []byte(profile), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTTEAMS_ANTIGRAVITY_SECCOMP_FILE", file)
+	t.Setenv("AGENTTEAMS_ANTIGRAVITY_CODING_UIDS", "allowed")
+	for _, uid := range []string{"allowed", "denied"} {
+		member := &v1beta1.Worker{}
+		member.UID = types.UID(uid)
+		req := CreateRequest{Name: "dev", Runtime: RuntimeAntigravity, Owner: member,
+			Env: map[string]string{"AGENTTEAMS_AGY_PROJECT_EXEC": "1"}, Labels: map[string]string{v1beta1.LabelWorker: "dev"}}
+		if _, err := d.Create(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+		body := captured.payloads[len(captured.payloads)-1]
+		opts := body.HostConfig.SecurityOpt
+		want := uid == "allowed"
+		if slices.Contains(body.Env, "AGENTTEAMS_AGY_PROJECT_EXEC=1") != want ||
+			slices.Contains(opts, "seccomp="+profile) != want || slices.Contains(opts, "seccomp=unconfined") ||
+			(want && (!slices.Contains(opts, "apparmor=agentteams-bwrap") || body.Image != "sha256-x")) {
+			t.Fatal("unexpected project policy", uid)
+		}
+		req.Volumes = []VolumeMount{{HostPath: "foreign", ContainerPath: "/opt/agent-data/tools"}}
+		if _, err := d.Create(context.Background(), req); err == nil {
+			t.Fatal("foreign tools mount accepted")
 		}
 	}
 }

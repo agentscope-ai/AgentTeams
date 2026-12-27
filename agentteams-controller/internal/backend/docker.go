@@ -125,6 +125,12 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 	// workers, AGENTTEAMS_MANAGER_RUNTIME for managers).
 	req.Runtime = ResolveRuntime(req.Runtime, req.RuntimeFallback)
 	for _, mount := range req.Volumes {
+		if req.Runtime == RuntimeAntigravity {
+			target := path.Clean(mount.ContainerPath)
+			if target == "/opt" || target == "/opt/agent-data" || strings.HasPrefix(target, "/opt/agent-data/") {
+				return nil, fmt.Errorf("reserved Antigravity data mount")
+			}
+		}
 		if strings.HasPrefix(mount.HostPath, "agentteams-native-") {
 			return nil, fmt.Errorf("reserved native volume")
 		}
@@ -223,7 +229,18 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 	// Only the operator-configured Harness images may select a host profile.
 	cfg := &d.config
 	applyBwrap := false
-	if cfg.BubblewrapAppArmorReady && (slices.Contains([]string{
+	var projectProfile string
+	if req.Runtime == RuntimeAntigravity && req.Labels[v1beta1.LabelWorker] != "" {
+		projectProfile, err = antigravityProjectProfile(string(req.Owner.GetUID()), inspected.Config.Labels)
+		if err != nil {
+			return nil, err
+		}
+		if projectProfile != "" {
+			req.Image = inspected.ID
+			applyBwrap = cfg.BubblewrapAppArmorReady
+		}
+	}
+	if !applyBwrap && cfg.BubblewrapAppArmorReady && (slices.Contains([]string{
 		cfg.WorkerImage, cfg.CopawWorkerImage, cfg.QwenPawWorkerImage, cfg.HermesWorkerImage,
 		cfg.OpenHumanWorkerImage, cfg.DeepSeekHarnessWorkerImage, cfg.ClaudeCodeWorkerImage,
 		cfg.CodexWorkerImage, cfg.OpenCodeWorkerImage,
@@ -237,6 +254,11 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 	}
 	if SupportsDockerWorkerVolume(req.Runtime) && req.Labels[v1beta1.LabelWorker] != "" {
 		volumeName := containerName + "-volume"
+		if req.Runtime == RuntimeAntigravity {
+			// Never let a replacement member inherit a namesake's project or toolchain.
+			// prepareNativeAccount has already validated the resource UID.
+			volumeName = nativeVolume(req.Runtime, string(req.Owner.GetUID())) + "-volume"
+		}
 		// Docker reuses an existing local volume with this name on replacement.
 		// Create explicitly so a volume-only failure does not block container startup.
 		if err := d.ensureWorkerVolume(ctx, volumeName); err != nil {
@@ -247,6 +269,12 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 			}
 		} else {
 			req.Volumes = append(req.Volumes, VolumeMount{HostPath: volumeName, ContainerPath: "/opt/agent-data"})
+			if projectProfile != "" {
+				if req.Env == nil {
+					req.Env = make(map[string]string)
+				}
+				req.Env["AGENTTEAMS_AGY_PROJECT_EXEC"] = "1"
+			}
 		}
 	}
 	promptSigner := d.preparePromptSigner(ctx, &req, containerName, inspected)
@@ -266,6 +294,9 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 	const maxPortRetries = 10
 	for attempt := 0; ; attempt++ {
 		payload := d.buildCreatePayload(req, consolePort, hostPort, applyBwrap)
+		if projectProfile != "" && req.Env["AGENTTEAMS_AGY_PROJECT_EXEC"] == "1" {
+			payload.HostConfig.SecurityOpt = append(payload.HostConfig.SecurityOpt, "seccomp="+projectProfile)
+		}
 		body, err := json.Marshal(payload)
 		if err != nil {
 			return nil, fmt.Errorf("marshal create payload: %w", err)
@@ -1349,4 +1380,23 @@ func normalizeDockerStatus(status string) WorkerStatus {
 	default:
 		return StatusUnknown
 	}
+}
+
+// Only an operator may opt a particular member UID into the offline runner.
+// Never derive a profile path or a security option from the Worker environment.
+func antigravityProjectProfile(uid string, labels map[string]string) (string, error) {
+	if uid == "" || !slices.Contains(strings.Split(os.Getenv("AGENTTEAMS_ANTIGRAVITY_CODING_UIDS"), ","), uid) {
+		return "", nil
+	}
+	if labels["io.agentteams.harness.bwrap"] != "1" {
+		return "", fmt.Errorf("Antigravity coding requires a Bubblewrap-enabled image")
+	}
+	data, err := os.ReadFile(os.Getenv("AGENTTEAMS_ANTIGRAVITY_SECCOMP_FILE"))
+	var profile struct {
+		DefaultAction string `json:"defaultAction"`
+	}
+	if err != nil || json.Unmarshal(data, &profile) != nil || profile.DefaultAction != "SCMP_ACT_ERRNO" {
+		return "", fmt.Errorf("Antigravity coding requires a default-deny Docker seccomp profile")
+	}
+	return string(data), nil
 }

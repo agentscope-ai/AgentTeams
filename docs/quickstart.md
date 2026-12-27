@@ -118,6 +118,31 @@ Each Harness continues to enforce its file permissions. For example, writing
 outside the DeepSeek session workspace may require its normal escalation
 approval. Keep Task deliverables in the Task output directory.
 
+### Antigravity project tools on Docker
+
+Antigravity Workers keep a separate `/opt/agent-data` volume per member UID.
+Replacing the container retains its tools and projects. Deleting and recreating
+a member with the same name does not attach the previous volume. Manage retention
+of detached volumes on the Docker host. The Google login uses a different volume.
+
+Project execution is off by default. Use the matching
+[Antigravity Harness](https://github.com/agentteams-group/agentteams-harness-antigravity#offline-project-execution)
+with Bubblewrap. Set the following variables on the Docker Controller only.
+
+- `AGENTTEAMS_ANTIGRAVITY_CODING_UIDS` lists the approved Worker resource UIDs,
+  separated by commas without spaces. Select the resource UID, not its display name.
+- `AGENTTEAMS_ANTIGRAVITY_SECCOMP_FILE` points to the reviewed Docker seccomp
+  JSON mounted read-only inside the Controller. The profile applies to the whole
+  selected container. Start from a default-deny Docker profile, review the
+  namespace and mount permissions required for Bubblewrap and follow the
+  Harness setup instructions. Never use an unconfined profile.
+
+Recreate the selected container with the original Worker UID after changing
+these settings. The Worker only receives the command tool when its data volume
+is available. Keep tool approval set to `ask` when reviewing each command.
+Hosts must support unprivileged user namespaces. If the host uses AppArmor,
+load the AgentTeams Bubblewrap profile through the host installer.
+
 ## Step 4: Complete your first task
 
 Open Alice's conversation in Dashboard and send:

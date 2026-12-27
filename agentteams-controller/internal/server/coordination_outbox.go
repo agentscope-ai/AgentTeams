@@ -81,12 +81,8 @@ func (h *CoordinationHandler) PostEvent(w http.ResponseWriter, r *http.Request) 
 
 }
 
-// handoffParkedRecheck bounds how often a failed handoff that stays addressable
-// for an operator requeue is re-read from storage; it is skipped by design.
-const handoffParkedRecheck = time.Minute
-
 // outboxDeferral remembers, per pending receipt key, the next time the drain
-// should read it again. Backed-off receipts, active leases and parked handoffs
+// should read it again. Backed-off receipts and active leases
 // are then not fetched on every 2 s tick. The durable queue stays authoritative:
 // the map only avoids redundant reads within this process.
 type outboxDeferral struct {
@@ -182,7 +178,7 @@ func (h *CoordinationHandler) drain(ctx context.Context) {
 		for _, entry := range entries {
 			key := path.Join(coordinationPending, entry.Name)
 			if h.outboxDefer.waiting(key, now) {
-				// Backed off, leased or parked: skip the fetch until its deadline.
+				// Backed off or leased: skip the fetch until its deadline.
 				continue
 			}
 			select {
@@ -224,9 +220,8 @@ func (h *CoordinationHandler) step(ctx context.Context, key string) {
 	now := time.Now().UTC()
 	// A confirmed failed first turn stays addressable until an operator
 	// explicitly requeues it. No delivery lease or failure notice is needed,
-	// but it still has to be re-read occasionally to notice that requeue.
+	// but another replica may requeue it at any time. Do not cache the failure.
 	if d.Status == "failed" && d.HandoffRetryable {
-		h.outboxDefer.deferUntil(key, now.Add(handoffParkedRecheck))
 		return
 	}
 	// Admission can precede the prepared -> assigned commit. Its local wake

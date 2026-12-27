@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
@@ -95,6 +96,7 @@ func TestFailedHandoffCanRetryOnlyTheSameUnplannedTask(t *testing.T) {
 			if w := call("matrix:$wrong", authpkg.RoleAdmin); w.Code != http.StatusConflict {
 				t.Fatalf("stale attempt was accepted: %d %s", w.Code, w.Body.String())
 			}
+			h.step(t.Context(), key)
 			before, _ := store.GetObject(t.Context(), metaKey)
 			var clicks sync.WaitGroup
 			for range 6 {
@@ -105,6 +107,9 @@ func TestFailedHandoffCanRetryOnlyTheSameUnplannedTask(t *testing.T) {
 				})
 			}
 			clicks.Wait()
+			if h.outboxDefer.waiting(key, time.Now().Add(3*time.Second)) {
+				t.Fatal("operator retry hidden behind a stale failed handoff")
+			}
 			stored, _ := store.GetObject(t.Context(), key)
 			var after coordinationDelivery
 			if err := json.Unmarshal(stored, &after); err != nil {

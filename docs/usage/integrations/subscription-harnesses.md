@@ -14,6 +14,7 @@ Choose the runtime when creating a Worker. Each member signs in separately and u
 Use a compatible Dashboard and Docker Controller with unencrypted Matrix rooms. These optional images require a source build for local testing. Use matching source revisions from Core's [Harness workflow](../../../.github/workflows/publish-harnesses.yml). With the two Harness repositories checked out next to Core, run these commands from Core.
 
 ```sh
+git submodule update --init deepseek-harness
 make build-agentteams-controller LOCAL_CONTROLLER=agentteams/controller:local
 docker build --build-context at=. -t agentteams/antigravity:local ../agentteams-harness-antigravity
 docker build --build-context at=. --build-arg CONTROLLER_IMAGE=agentteams/controller:local -t agentteams/qoder:local ../agentteams-harness-qoder

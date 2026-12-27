@@ -14,6 +14,7 @@
 当前本地测试需要自行构建镜像，搭配支持对应登录卡片的 Dashboard 和 Docker 控制端，使用未开启端到端加密的 Matrix 房间。将两个 Harness 仓库与 Core 放在同级目录，按 [Core 构建配置](../../../.github/workflows/publish-harnesses.yml) 选择对应版本，在 Core 根目录执行以下命令。
 
 ```sh
+git submodule update --init deepseek-harness
 make build-agentteams-controller LOCAL_CONTROLLER=agentteams/controller:local
 docker build --build-context at=. -t agentteams/antigravity:local ../agentteams-harness-antigravity
 docker build --build-context at=. --build-arg CONTROLLER_IMAGE=agentteams/controller:local -t agentteams/qoder:local ../agentteams-harness-qoder

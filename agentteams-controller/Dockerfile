@@ -27,7 +27,7 @@ COPY . .
 # CONTROLLER_VERSION is stamped into the binary (-X main.version) and reported
 # by GET /api/v1/version. Release builds pass --build-arg CONTROLLER_VERSION=vX.Y.Z.
 ARG CONTROLLER_VERSION=dev
-RUN CGO_ENABLED=1 go build -ldflags "-X main.version=${CONTROLLER_VERSION} -extldflags '-static'" -o /agentteams-controller ./cmd/controller/
+RUN CGO_ENABLED=0 go build -ldflags "-X main.version=${CONTROLLER_VERSION}" -o /agentteams-controller ./cmd/controller/
 RUN CGO_ENABLED=0 go build -o /agt ./cmd/agt/
 RUN CGO_ENABLED=0 go build -o /agentteams-kine-backup ./cmd/agentteams-kine-backup/
 RUN CGO_ENABLED=0 go build -o /agentteams-kine-restore ./cmd/agentteams-kine-restore/

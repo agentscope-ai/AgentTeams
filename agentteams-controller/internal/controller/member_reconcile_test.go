@@ -110,7 +110,7 @@ func TestWorkerImageUpgradeAfterTaskNotification(t *testing.T) {
 	}
 	input := service.WorkerMatrixInput{RoomID: "!room:test", EventID: "$assign", Intent: "task_notification",
 		Work:  &service.WorkerMatrixWork{Kind: "task", TeamID: "交付组", TaskID: "exec-one"},
-		Input: service.WorkerMatrixContent{Sender: "@leader:test", Type: "m.room.message", Content: map[string]any{"body": "start"}}}
+		Input: service.WorkerMatrixContent{OriginServerTS: time.Date(2026, 9, 12, 10, 0, 0, 0, time.UTC).UnixMilli(), Sender: "@leader:test", Type: "m.room.message", Content: map[string]any{"body": "start"}}}
 	_, etag, err = matrix.Ingest(ctx, "alice", start, etag, service.WorkerMatrixConsumer{}, []service.WorkerMatrixInput{input}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -122,6 +122,20 @@ func TestWorkerImageUpgradeAfterTaskNotification(t *testing.T) {
 		}
 	}
 	check(true)
+	// A deleted room leaves no task files. Missing metadata alone is never evidence.
+	const deletion = `{"action":"task_room_delete","when":"2026-09-12T11:00:00Z","target":"!room:test","targetTeam":"交付组"}`
+	for _, event := range []string{
+		strings.Replace(deletion, "delete", "archive", 1),
+		strings.Replace(deletion, "!room:test", "!other:test", 1),
+		strings.Replace(deletion, "交付组", "other", 1),
+		strings.Replace(deletion, "11:00", "09:00", 1),
+		deletion,
+	} {
+		if err := storage.PutObject(ctx, "audit/2026-09-12.jsonl", []byte(event)); err != nil {
+			t.Fatal(err)
+		}
+		check(event != deletion)
+	}
 	const key = "teams/交付组/shared/tasks/exec-one/meta.json"
 	const meta = `{"task_id":"exec-one","team_id":"交付组","assigned_to":"alice","room_id":"!room:test","status":"completed"}`
 	for _, body := range []string{strings.Replace(meta, "completed", "in_progress", 1), strings.Replace(meta, "alice", "bob", 1), meta} {

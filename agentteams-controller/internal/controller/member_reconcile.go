@@ -18,6 +18,7 @@ import (
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/agentconfig"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/audit"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
@@ -2397,10 +2398,18 @@ func workerImageUpgradeBusy(ctx context.Context, store *service.WorkerRuntimeSto
 			continue
 		}
 		// Some runtimes retain assignment notifications after the task has
-		// finished. Only a matching terminal task can clear this upgrade guard.
+		// finished. Permanent room deletion also removes the terminal metadata.
 		if input.Intent == "task_notification" && work.Kind == "task" {
 			data, err := store.Storage.GetObject(ctx, "teams/"+work.TeamID+"/shared/tasks/"+work.TaskID+"/meta.json")
 			if errors.Is(err, os.ErrNotExist) {
+				// Never infer completion from missing storage or an archive alone.
+				deleted, readErr := audit.NewQuery(store.Storage).TaskRoomDeletedAfter(ctx, work.TeamID, input.RoomID, input.Input.OriginServerTS)
+				if readErr != nil {
+					return true, readErr
+				}
+				if deleted {
+					continue
+				}
 				return true, nil
 			}
 			if err != nil {

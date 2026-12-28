@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/spf13/cobra"
 )
 
@@ -33,7 +34,7 @@ func createWorkerCmd() *cobra.Command {
 		name                    string
 		model                   string
 		modelProvider           string
-		runtime                 string
+		runtime, subscription   string
 		grantRecipient          string
 		image                   string
 		identity                string
@@ -67,10 +68,14 @@ func createWorkerCmd() *cobra.Command {
 			if err := validateWorkerName(name); err != nil {
 				return err
 			}
-			if grantRecipient != "" && (workerLoginProvider(runtime) == "" || !regexp.MustCompile(`^@[^:\s]+:[^\s]+$`).MatchString(grantRecipient) || outputFmt == "json") {
+			profile, err := v1.ResolveProfile(runtime, subscription)
+			if err != nil {
+				return err
+			}
+			if grantRecipient != "" && (workerLoginProvider(profile) == "" || !regexp.MustCompile(`^@[^:\s]+:[^\s]+$`).MatchString(grantRecipient) || outputFmt == "json") {
 				return fmt.Errorf("--authorize-for requires a subscription runtime, a verified administrator Matrix ID and text output")
 			}
-			if model == "" && runtime != "" && workerLoginProvider(runtime) == "" {
+			if model == "" && runtime != "" && workerLoginProvider(profile) == "" {
 				model = defaultWorkerModel()
 			}
 			if soulFile != "" {
@@ -95,6 +100,7 @@ func createWorkerCmd() *cobra.Command {
 			setIfNotEmpty(req, "modelProvider", modelProvider)
 			nativeFlagsToRequest(cmd, req)
 			setIfNotEmpty(req, "runtime", runtime)
+			setIfNotEmpty(req, "subscription", subscription)
 			setIfNotEmpty(req, "image", image)
 			setIfNotEmpty(req, "identity", identity)
 			setIfNotEmpty(req, "soul", soul)
@@ -126,14 +132,14 @@ func createWorkerCmd() *cobra.Command {
 			}
 
 			if grantRecipient != "" {
-				provider := workerLoginProvider(runtime)
+				provider := workerLoginProvider(profile)
 				if err := requestCard(cmd, map[string]any{"provider": provider, "name": name, "recipient": grantRecipient}); err != nil {
 					return fmt.Errorf("worker/%s created but card unavailable. Do not repeat creation. Retry agt gateway secure-input %s %s with the verified recipient: %w", name, provider, name, err)
 				}
 				return nil
 			}
 			// Account setup requires the member to exist before it can become Ready.
-			if workerLoginProvider(runtime) != "" || createResp["runtime"] == "codex-chatgpt" || runtime == "antigravity" || createResp["runtime"] == "antigravity" {
+			if service, _ := createResp["subscription"].(string); service != "" || subscription != "" {
 				if outputFmt == "json" {
 					printJSON(createResp)
 				} else {
@@ -168,7 +174,8 @@ func createWorkerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&modelProvider, "model-provider", "", "Gateway connection for this model (Manager resolves unique aliases automatically)")
 	cmd.Flags().StringVar(&model, "model", "", "LLM model ID (default: $AGENTTEAMS_DEFAULT_MODEL, else qwen3.8-flash)")
 	cmd.Flags().StringVar(&grantRecipient, "authorize-for", "", "Return a subscription card only for the verified administrator in your current private chat")
-	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|antigravity|codex-chatgpt|qwenpaw-chatgpt|deepseek-harness-chatgpt|qoder-subscription|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
+	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|antigravity|qoder|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
+	cmd.Flags().StringVar(&subscription, "subscription", "", "Account service for the selected Harness (chatgpt, google-ai or qoder)")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&identity, "identity", "", "Worker identity description")
 	cmd.Flags().StringVar(&soul, "soul", "", "Worker SOUL.md content (inline)")
@@ -412,11 +419,11 @@ func createHumanCmd() *cobra.Command {
 
 func createManagerCmd() *cobra.Command {
 	var (
-		name    string
-		model   string
-		runtime string
-		image   string
-		soul    string
+		name                  string
+		model                 string
+		runtime, subscription string
+		image                 string
+		soul                  string
 	)
 
 	cmd := &cobra.Command{
@@ -431,7 +438,7 @@ func createManagerCmd() *cobra.Command {
 			if name == "" {
 				return fmt.Errorf("--name is required")
 			}
-			if model == "" && runtime != "antigravity" && runtime != "codex-chatgpt" {
+			if model == "" && subscription == "" {
 				return fmt.Errorf("--model is required")
 			}
 
@@ -441,6 +448,7 @@ func createManagerCmd() *cobra.Command {
 			}
 			nativeFlagsToRequest(cmd, req)
 			setIfNotEmpty(req, "runtime", runtime)
+			setIfNotEmpty(req, "subscription", subscription)
 			setIfNotEmpty(req, "image", image)
 			setIfNotEmpty(req, "soul", soul)
 
@@ -456,7 +464,8 @@ func createManagerCmd() *cobra.Command {
 
 	cmd.Flags().StringVar(&name, "name", "", "Manager name (required)")
 	cmd.Flags().StringVar(&model, "model", "", "LLM model ID (required except for native subscriptions)")
-	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (openclaw|copaw|qwenpaw|hermes|deepseek-harness|openhuman|codex|antigravity|codex-chatgpt|claudecode)")
+	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (openclaw|copaw|qwenpaw|hermes|deepseek-harness|openhuman|codex|antigravity|claudecode)")
+	cmd.Flags().StringVar(&subscription, "subscription", "", "Account service for the selected Harness (chatgpt, google-ai or qoder)")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&soul, "soul", "", "Manager SOUL.md content")
 	addNativeFlags(cmd)

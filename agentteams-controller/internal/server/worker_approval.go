@@ -198,7 +198,7 @@ func (h *ApprovalHandler) approvalScope(w http.ResponseWriter, r *http.Request, 
 	// runtime-aware: tool approval is qwenpaw-specific. This runs after the
 	// team-scope check above so an out-of-scope caller sees 404 (existence
 	// hidden) regardless of the worker's runtime.
-	if rt := worker.Spec.Runtime; rt != "" && rt != "qwenpaw" {
+	if rt := worker.Spec.DeploymentRuntime(); rt != "" && rt != "qwenpaw" {
 		httputil.WriteError(w, http.StatusBadRequest, "tool approval is only supported for qwenpaw workers")
 		return "", false
 	}

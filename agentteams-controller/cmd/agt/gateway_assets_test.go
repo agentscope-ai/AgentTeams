@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -114,8 +115,9 @@ func TestSecureInputResolvedFieldCLI(t *testing.T) {
 }
 
 func TestCreateSubscriptionWorkerCard(t *testing.T) {
-	for runtime, provider := range map[string]string{"qwenpaw-chatgpt": "qwenpaw-chatgpt-worker", "deepseek-harness-chatgpt": "deepseek-harness-chatgpt-worker", "codex-chatgpt": "chatgpt-worker", "qoder-subscription": "qoder-subscription-worker", "antigravity": "antigravity-worker"} {
-		t.Run(runtime, func(t *testing.T) {
+	for profile, provider := range map[string]string{"qwenpaw-chatgpt": "qwenpaw-chatgpt-worker", "deepseek-harness-chatgpt": "deepseek-harness-chatgpt-worker", "codex-chatgpt": "chatgpt-worker", "qoder-subscription": "qoder-subscription-worker", "antigravity": "antigravity-worker"} {
+		t.Run(profile, func(t *testing.T) {
+			runtime, subscription := v1.RuntimeFields(profile)
 			calls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
@@ -125,7 +127,7 @@ func TestCreateSubscriptionWorkerCard(t *testing.T) {
 					t.Error(body)
 				}
 				if calls == 1 {
-					if r.URL.Path != "/api/v1/workers" || body["runtime"] != runtime || body["modelProvider"] != nil || body["recipient"] != nil {
+					if r.URL.Path != "/api/v1/workers" || body["runtime"] != runtime || body["subscription"] != subscription || body["modelProvider"] != nil || body["recipient"] != nil {
 						t.Error(body)
 					}
 					_, _ = w.Write([]byte("{}"))
@@ -145,7 +147,7 @@ func TestCreateSubscriptionWorkerCard(t *testing.T) {
 			cmd := createWorkerCmd()
 			var out bytes.Buffer
 			cmd.SetOut(&out)
-			cmd.SetArgs([]string{"--name", "alice", "--runtime", runtime, "--authorize-for", "@admin:test"})
+			cmd.SetArgs([]string{"--name", "alice", "--runtime", runtime, "--subscription", subscription, "--authorize-for", "@admin:test"})
 			if err := cmd.Execute(); err != nil || out.String() != "[secure_input:11111111111111111111111111111111]\n" {
 				t.Fatal(err, out.String())
 			}

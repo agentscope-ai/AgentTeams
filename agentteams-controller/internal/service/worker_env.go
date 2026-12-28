@@ -115,8 +115,8 @@ func (b *WorkerEnvBuilder) BuildManager(managerName string, prov *ManagerProvisi
 	if spec.Model != "" {
 		env["AGENTTEAMS_DEFAULT_MODEL"] = spec.Model
 	}
-	if spec.Runtime != "" {
-		env["AGENTTEAMS_MANAGER_RUNTIME"] = spec.Runtime
+	if spec.DeploymentRuntime() != "" {
+		env["AGENTTEAMS_MANAGER_RUNTIME"] = spec.DeploymentRuntime()
 	}
 	env["AGENTTEAMS_AGENT_ROLE"] = "manager"
 	env["AGENTTEAMS_WORKER_ROLE"] = "manager"
@@ -126,7 +126,7 @@ func (b *WorkerEnvBuilder) BuildManager(managerName string, prov *ManagerProvisi
 	env["AGENTTEAMS_WORKER_MATRIX_TOKEN"] = prov.MatrixToken
 	env["AGENTTEAMS_WORKER_GATEWAY_KEY"] = prov.GatewayKey
 	env["AGENTTEAMS_WORKER_ROOM_ID"] = prov.RoomID
-	if port := ManagerConsolePort(spec.Runtime); port != WorkerConsolePortDefault {
+	if port := ManagerConsolePort(spec.DeploymentRuntime()); port != WorkerConsolePortDefault {
 		env[WorkerConsolePortEnv] = port
 	}
 	if b.defaults.DefaultWorkerRuntime != "" {

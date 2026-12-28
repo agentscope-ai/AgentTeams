@@ -89,7 +89,8 @@ func TestBrowserWorkerTickets(t *testing.T) {
 		t.Run(runtime, func(t *testing.T) {
 			s := testSecureInputs(t, &gatewayAssets{resources: &ResourceHandler{}})
 			w := &v1.Worker{}
-			w.Name, w.Namespace, w.UID, w.Spec.Runtime = "probe", "default", "uid", runtime
+			w.Name, w.Namespace, w.UID = "probe", "default", "uid"
+			w.Spec.Runtime, w.Spec.Subscription = v1.RuntimeFields(runtime)
 			if err := s.reader.(client.Client).Create(context.Background(), w); err != nil {
 				t.Fatal(err)
 			}

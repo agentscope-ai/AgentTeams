@@ -101,7 +101,7 @@ func (h *ResourceHandler) collectTeamMemberEntries(r *http.Request, team *v1beta
 			memberErrors = append(memberErrors, teamModuleError{Worker: member.Name, Error: "worker not found"})
 			continue
 		}
-		if rt := worker.Spec.Runtime; rt != "" && rt != "qwenpaw" {
+		if rt := worker.Spec.DeploymentRuntime(); rt != "" && rt != "qwenpaw" {
 			memberErrors = append(memberErrors, teamModuleError{Worker: member.Name, Error: "worker runtime is not qwenpaw"})
 			continue
 		}

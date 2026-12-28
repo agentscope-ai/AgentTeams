@@ -14,7 +14,7 @@ import (
 )
 
 func (h *monitoringHandler) workerTarget(w *v1beta1.Worker) monitoringTarget {
-	row := monitoringTarget{Kind: "worker", Name: w.Name, Runtime: w.Spec.Runtime, Model: w.Spec.Model, Phase: w.Status.Phase, AgentStatus: w.Status.AgentStatus, RunningTaskCount: w.Status.RunningTaskCount, container: h.deps.ContainerPrefix + w.Name}
+	row := monitoringTarget{Kind: "worker", Name: w.Name, Runtime: w.Spec.DeploymentRuntime(), Model: w.Spec.Model, Phase: w.Status.Phase, AgentStatus: w.Status.AgentStatus, RunningTaskCount: w.Status.RunningTaskCount, container: h.deps.ContainerPrefix + w.Name}
 	if t, err := time.Parse(time.RFC3339, w.Status.LastActiveAt); err == nil {
 		row.LastActiveAt = &t
 	}

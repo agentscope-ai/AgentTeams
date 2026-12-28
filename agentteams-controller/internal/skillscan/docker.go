@@ -107,8 +107,8 @@ func (b *dockerBackend) selectScanTarget(ctx context.Context) (*scanTarget, erro
 	if manager == nil {
 		return nil, errors.New("no Manager CR found")
 	}
-	if manager.Spec.Runtime != "qwenpaw" && manager.Spec.Runtime != "codex" {
-		return nil, fmt.Errorf("manager runtime %q cannot run the qwenpaw skill scanner", manager.Spec.Runtime)
+	if manager.Spec.DeploymentRuntime() != "qwenpaw" && manager.Spec.DeploymentRuntime() != "codex" {
+		return nil, fmt.Errorf("manager runtime %q cannot run the qwenpaw skill scanner", manager.Spec.DeploymentRuntime())
 	}
 
 	uid, err := shortUUID()

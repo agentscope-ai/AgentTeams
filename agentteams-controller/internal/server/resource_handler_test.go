@@ -670,7 +670,7 @@ func TestNativeRuntimeModelSwitch(t *testing.T) {
 			code int
 		}{
 			{`{"nativeEffort":"low"}`, 400},
-			{`{"runtime":"antigravity","nativeModel":"gemini-helium","nativeEffort":"low"}`, 200},
+			{`{"runtime":"antigravity","subscription":"google-ai","nativeModel":"gemini-helium","nativeEffort":"low"}`, 200},
 			{`{"nativeModel":"--role"}`, 400},
 			{`{"nativeEffort":"max"}`, 400},
 			{`{"nativeModel":"gemini-4-carbon"}`, 200},
@@ -2044,17 +2044,17 @@ func TestNativeMemberPreferences(t *testing.T) {
 				status                      int
 				handler                     http.HandlerFunc
 			}{
-				{"POST", `{"name":"` + member.name + `","runtime":"antigravity","nativeModel":"gemini-helium","nativeEffort":"low"}`, "gemini-helium", "low", 201, member.create},
+				{"POST", `{"name":"` + member.name + `","runtime":"antigravity","subscription":"google-ai","nativeModel":"gemini-helium","nativeEffort":"low"}`, "gemini-helium", "low", 201, member.create},
 				{"PUT", `{"nativeEffort":"medium"}`, "gemini-helium", "medium", 200, member.update},
 				{"PUT", `{"nativeModel":""}`, "", "medium", 200, member.update},
 				{"PUT", `{"nativeEffort":""}`, "", "", 200, member.update},
 				{"PUT", `{"nativeModel":"gemini-helium","nativeEffort":"low"}`, "gemini-helium", "low", 200, member.update},
-				{"PUT", `{"runtime":"codex-chatgpt"}`, "", "", 200, member.update},
+				{"PUT", `{"runtime":"codex","subscription":"chatgpt"}`, "", "", 200, member.update},
 				{"PUT", `{"nativeModel":"gpt-6.3-astra","nativeEffort":"persistent"}`, "gpt-6.3-astra", "persistent", 200, member.update},
 				{"PUT", `{"nativeEffort":"medium"}`, "gpt-6.3-astra", "medium", 200, member.update},
 				{"PUT", `{"nativeModel":""}`, "", "medium", 200, member.update},
 				{"PUT", `{"nativeEffort":""}`, "", "", 200, member.update},
-				{"PUT", `{"runtime":"codex","model":"gateway"}`, "", "", 200, member.update},
+				{"PUT", `{"runtime":"codex","subscription":"","model":"gateway"}`, "", "", 200, member.update},
 			} {
 				req := httptest.NewRequest(step.method, "/", strings.NewReader(step.body))
 				req.SetPathValue("name", member.name)

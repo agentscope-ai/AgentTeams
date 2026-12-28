@@ -45,7 +45,7 @@ def _planning_tools(*, blocked=False):
         return ""
     workers = [m for m in record["members"] if m["role"] == "worker"
                and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", m["name"])]
-    limited = [m["name"] for m in workers if m.get("runtime") == "qoder-subscription"]
+    limited = [m["name"] for m in workers if m.get("runtime") == "qoder"]
     if not limited:
         return ""
     codex = [m["name"] for m in workers if m.get("runtime") == "codex" and m.get("phase") == "Running"]

@@ -29,7 +29,7 @@ func (r *ManagerReconciler) reconcileManagerModelHealth(ctx context.Context, s *
 	if !r.modelHealthRunning.CompareAndSwap(false, true) {
 		return
 	}
-	runtime := resolveManagerRuntime(s.manager.Spec.Runtime, r.DefaultRuntime)
+	runtime := resolveManagerRuntime(s.manager.Spec.DeploymentRuntime(), r.DefaultRuntime)
 	admin := recipient.ModelHealthAdmin()
 	go func() {
 		defer r.modelHealthRunning.Store(false)

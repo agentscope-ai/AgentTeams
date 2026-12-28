@@ -53,7 +53,7 @@ func (r *WorkerReconciler) beginDesiredRuntimeHandoff(ctx context.Context, w *v1
 	if actual == nil {
 		return false, errors.New("current Worker status unavailable")
 	}
-	target := backend.ResolveRuntime(m.Spec.Runtime, r.DefaultRuntime)
+	target := backend.ResolveRuntime(m.Spec.DeploymentRuntime(), r.DefaultRuntime)
 	if actual.Runtime == target || (actual.Status != backend.StatusRunning && actual.Status != backend.StatusStarting && actual.Status != backend.StatusReady) {
 		return false, nil
 	}

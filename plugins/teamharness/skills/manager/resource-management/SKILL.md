@@ -7,19 +7,18 @@ description: Create Workers with ChatGPT subscription sign-in, create, check, di
 
 ## Create a subscription Worker and return its authorization card
 
-For a Qoder subscription (Qoder 订阅), use `qoder-subscription` with the account default model.
+For a Qoder subscription (Qoder 订阅), use `--runtime qoder --subscription qoder` with the account default model.
 Use `qoder-subscription-worker` for card recovery. Never copy the login URL into chat.
 You can open the Qoder card on a phone. If creation fails, report the error. Qoder only supports account subscriptions. Do not request gateway keys for this Harness.
 
 When asked for a QwenPaw or DeepSeek Harness Worker with a ChatGPT subscription
-(包括“GPT 订阅”), select `qwenpaw-chatgpt` or `deepseek-harness-chatgpt` respectively.
-Do not substitute the plain gateway runtimes `qwenpaw` or `deepseek-harness`.
+(包括“GPT 订阅”), use `--subscription chatgpt` with `--runtime qwenpaw` or `--runtime deepseek-harness` respectively.
 If the user names a subscription model, add `--native-model MODEL`, never `--model`.
 Use text output without `--wait` or `-o json`.
 
 Only in the requesting administrator's private conversation, run
-`agt create worker --name NAME --runtime RUNTIME --authorize-for MATRIX_ID`
-with the verified sender. For Codex use `codex-chatgpt`, for Google use `antigravity`.
+`agt create worker --name NAME --runtime RUNTIME --subscription SERVICE --authorize-for MATRIX_ID`
+with the verified sender. For ChatGPT on Codex use `--runtime codex --subscription chatgpt`. For Google AI on Antigravity use `--runtime antigravity --subscription google-ai`.
 Include other requested Worker settings, but omit gateway fields. Do not create
 a model connection. Wait for the login service, not inference readiness.
 Reply in this same private conversation with only the returned

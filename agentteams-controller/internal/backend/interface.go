@@ -40,7 +40,7 @@ const (
 	RuntimeDeepSeekHarness   = "deepseek-harness"
 	RuntimeCodex             = "codex"
 	RuntimeOpenCode          = "opencode"
-	RuntimeQoder             = "qoder" // Internal process identity only. Worker specs use RuntimeQoderSubscription.
+	RuntimeQoder             = "qoder" // Requires subscription qoder. The deployment profile is RuntimeQoderSubscription.
 	RuntimeQoderSubscription = "qoder-subscription"
 	RuntimeClaudeCode        = "claudecode"
 	RuntimeQwenChatGPT       = "qwenpaw-chatgpt"

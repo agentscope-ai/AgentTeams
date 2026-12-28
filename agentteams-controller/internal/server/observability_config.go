@@ -261,7 +261,7 @@ func (h *ProjectHandler) ApplyObservabilityConfig(w http.ResponseWriter, r *http
 		worker := &v1beta1.Worker{}
 		if err := h.client.Get(r.Context(), client.ObjectKey{Namespace: h.namespace, Name: name}, worker); err != nil {
 			result["message"] = "Worker not found"
-		} else if !observability.SupportsRuntime(worker.Spec.Runtime) || !worker.Spec.DesiredContainerMan() {
+		} else if !observability.SupportsRuntime(worker.Spec.DeploymentRuntime()) || !worker.Spec.DesiredContainerMan() {
 			result["message"] = "requires a managed Worker with native tracing support"
 		} else {
 			base := worker.DeepCopy()

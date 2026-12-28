@@ -323,7 +323,7 @@ func (h *ResourceHandler) writeWorkerModelAccess(ctx context.Context, w http.Res
 		}
 	}
 
-	runtime := backend.ResolveRuntime(worker.Spec.Runtime, h.defaultWorkerRuntime)
+	runtime := backend.ResolveRuntime(worker.Spec.DeploymentRuntime(), h.defaultWorkerRuntime)
 	// writeVia records the identity that executes the write through this
 	// release's REAL write entries — not a guess:
 	//   - the model fields (main/spawn) are L1-only: the scoped-writer

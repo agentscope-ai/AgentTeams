@@ -60,6 +60,12 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 		if r.Method == http.MethodGet {
 			status.TargetFailure = h.handoffTargetFailure(r.Context(), worker.Name, state.Handoff)
 		}
+		if state.Handoff != nil {
+			// Project the public fields without changing persisted state, ETags or retry identity.
+			op := *state.Handoff
+			op.TargetRuntime, op.TargetSubscription = v1beta1.RuntimeFields(op.TargetRuntime)
+			status.Handoff = &op
+		}
 		httputil.WriteJSON(w, http.StatusOK, status)
 	}
 	if r.Method == http.MethodGet {
@@ -71,6 +77,7 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 		NativeEffort string `json:"nativeEffort,omitempty"`
 		RequestID    string `json:"request_id"`
 		Target       string `json:"target_runtime"`
+		Subscription string `json:"target_subscription,omitempty"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	dec.DisallowUnknownFields()
@@ -89,7 +96,8 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 		writeError(w, 400, "use one exact ETag or create-if-absent condition")
 		return
 	}
-	if !service.ValidWorkerHandoffRequest(input.RequestID, input.Target) {
+	input.Target, err = v1beta1.ResolveProfile(input.Target, input.Subscription)
+	if err != nil || !service.ValidWorkerHandoffRequest(input.RequestID, input.Target) {
 		writeError(w, 400, "valid request ID and supported target Harness required")
 		return
 	}
@@ -189,7 +197,7 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 	absent := actual.Status == backend.StatusNotFound
 	runtime := actual.Runtime
 	if absent {
-		runtime = worker.Spec.Runtime
+		runtime = worker.Spec.DeploymentRuntime()
 	}
 	if !absent && (actual.InstanceID == "" || runtime == "" || !backend.ValidRuntime(runtime)) {
 		writeError(w, 409, "current Worker backend identity unavailable")
@@ -207,7 +215,7 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 		writeError(w, 409, "handoff target changed before replacement")
 		return
 	}
-	if backend.IsSubscription(worker.Spec.Runtime) && !backend.IsSubscription(input.Target) {
+	if backend.IsSubscription(worker.Spec.DeploymentRuntime()) && !backend.IsSubscription(input.Target) {
 		selection.GatewayModel = strings.TrimSpace(h.deps.DefaultModel)
 		if selection.GatewayModel == "" {
 			writeError(w, 409, "configure a default gateway model before leaving subscription mode")

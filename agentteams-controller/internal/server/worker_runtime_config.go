@@ -336,7 +336,7 @@ func (h *RuntimeConfigHandler) Handle(w http.ResponseWriter, r *http.Request) {
 		var manager v1beta1.Manager
 		err = h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &manager)
 		worker.ObjectMeta = manager.ObjectMeta
-		worker.Spec.Runtime, worker.Spec.Env = manager.Spec.Runtime, manager.Spec.Env
+		worker.Spec.Runtime, worker.Spec.Subscription, worker.Spec.Env = manager.Spec.Runtime, manager.Spec.Subscription, manager.Spec.Env
 	} else {
 		err = h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)
 	}
@@ -349,7 +349,7 @@ func (h *RuntimeConfigHandler) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// runtime-aware: the running-config model is qwenpaw-specific.
-	if rt := worker.Spec.Runtime; rt != "" && rt != "qwenpaw" {
+	if rt := worker.Spec.DeploymentRuntime(); rt != "" && rt != "qwenpaw" {
 		httputil.WriteError(w, http.StatusBadRequest, "runtime-config is only supported for qwenpaw workers")
 		return
 	}

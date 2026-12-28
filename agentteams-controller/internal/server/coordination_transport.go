@@ -852,7 +852,7 @@ func (h *CoordinationHandler) sendMatrixEvent(ctx context.Context, kind, name, r
 	control := coordinationMap(meta, "teamharness_coordination")
 	if content["msgtype"] == "m.notice" && control["kind"] == "handoff" && meta["agent_matrix_user_id"] == meta["sender_id"] && strings.HasPrefix(coordinationString(packet, "session_id"), "coordination-handoff:") {
 		// Runtimes with native support consume this wake without a chat bubble.
-		if worker, err := h.worker(ctx, name); err == nil && supportsInternalTaskWake(worker.Spec.Runtime) {
+		if worker, err := h.worker(ctx, name); err == nil && supportsInternalTaskWake(worker.Spec.DeploymentRuntime()) {
 			eventType = "org.agentteams.coordination"
 		}
 	}

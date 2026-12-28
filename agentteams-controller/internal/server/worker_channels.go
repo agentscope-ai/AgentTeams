@@ -147,10 +147,10 @@ var reservedChannelSubpaths = map[string]bool{"types": true, "schemas": true}
 
 // ChannelsHandler proxies the worker channel-configuration endpoints.
 type ChannelsHandler struct {
-	client          client.Client
-	namespace       string
-	kubeMode        string
-	http            *http.Client
+	client    client.Client
+	namespace string
+	kubeMode  string
+	http      *http.Client
 	// longPollHTTP is used only for routes whose upstream holds the
 	// connection open (qrcode/status). The generic client's 5s timeout
 	// would cut every iLink status long-poll before it can return.
@@ -266,7 +266,7 @@ func (h *ChannelsHandler) channelsScope(w http.ResponseWriter, r *http.Request, 
 	// runtime-aware: channel configuration is qwenpaw-specific. This runs
 	// after the team-scope check above so an out-of-scope caller sees 404
 	// (existence hidden) regardless of the worker's runtime.
-	if rt := worker.Spec.Runtime; rt != "" && rt != "qwenpaw" {
+	if rt := worker.Spec.DeploymentRuntime(); rt != "" && rt != "qwenpaw" {
 		httputil.WriteError(w, http.StatusBadRequest, "channel configuration is only supported for qwenpaw workers")
 		return "", false
 	}

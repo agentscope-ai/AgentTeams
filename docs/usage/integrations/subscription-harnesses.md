@@ -1,13 +1,13 @@
-# Google Antigravity and Qoder on Docker
+# Google AI and Qoder subscriptions on Docker
 
 [中文](subscription-harnesses.zh-CN.md) · [Google sign-in and model selection](antigravity.md) · [Qoder validation and limitations](../../design/qoder-harness.md)
 
-Choose the runtime when creating a Worker. Each member signs in separately and uses the quota of the account it signs in with. Signing in to several Workers with one account does not create additional quota. Neither runtime needs a Higress model connection. Other Workers can continue using the gateway.
+Choose the subscription and runtime when creating a Worker. Each member signs in separately and uses the quota of the account it signs in with. Signing in to several Workers with one account does not create additional quota. Neither runtime needs a Higress model connection. Other Workers can continue using the gateway.
 
-| Harness | Runtime | Roles | Sign-in |
+| Subscription | Runtime | Roles | Sign-in |
 |---|---|---|---|
-| Google Antigravity | `antigravity` | Manager, Leader, Worker | Sign in through the official CLI flow and paste the one-time code into the secure card |
-| Qoder | `qoder-subscription` | Leader, Worker | Open the official Qoder link and approve the device |
+| Google AI (`google-ai`) | `antigravity` | Manager, Leader, Worker | Sign in through the official CLI flow and paste the one-time code into the secure card |
+| Qoder (`qoder`) | `qoder` | Leader, Worker | Open the official Qoder link and approve the device |
 
 ## Docker installation and upgrades
 

@@ -1,13 +1,13 @@
-# 在 Docker 上使用 Google Antigravity 和 Qoder 订阅
+# 在 Docker 上使用 Google AI 和 Qoder 订阅
 
 [English](subscription-harnesses.md) · [Google 授权和模型选择](antigravity.md) · [Qoder 验证记录与限制](../../design/qoder-harness.md)
 
-创建 Worker 时直接选择运行时，无需提前创建 Higress 模型连接。每个成员单独登录。同一账号登录多个成员时，共用该账号的订阅额度。其他成员仍可通过网关使用模型。
+创建 Worker 时分别选择订阅和运行时，无需提前创建 Higress 模型连接。每个成员单独登录。同一账号登录多个成员时，共用该账号的订阅额度。其他成员仍可通过网关使用模型。
 
-| Harness | 运行时 | 支持角色 | 手机授权 |
+| 订阅服务 | 运行时 | 支持角色 | 手机授权 |
 |---|---|---|---|
-| Google Antigravity | `antigravity` | Manager、负责人、成员 | 通过官方 CLI 提供的链接登录 Google，将一次性验证码填回安全卡片 |
-| Qoder | `qoder-subscription` | 负责人、成员 | 打开 Qoder 官方链接，确认设备授权 |
+| Google AI (`google-ai`) | `antigravity` | Manager、负责人、成员 | 通过官方 CLI 提供的链接登录 Google，将一次性验证码填回安全卡片 |
+| Qoder (`qoder`) | `qoder` | 负责人、成员 | 打开 Qoder 官方链接，确认设备授权 |
 
 ## Docker 安装与升级
 

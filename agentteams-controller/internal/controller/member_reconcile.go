@@ -442,7 +442,7 @@ func ReconcileMemberConfig(ctx context.Context, d MemberDeps, m MemberContext, s
 	if state.ProvResult == nil {
 		return nil
 	}
-	effectiveRuntime := backend.ResolveRuntime(m.Spec.Runtime, d.DefaultRuntime)
+	effectiveRuntime := backend.ResolveRuntime(m.Spec.DeploymentRuntime(), d.DefaultRuntime)
 	promptSource := ""
 	if m.Owner != nil {
 		promptSource = m.Owner.GetAnnotations()[v1beta1.AnnotationPromptSource]
@@ -643,7 +643,7 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 				if err != nil {
 					return reconcile.Result{}, err
 				}
-				if _, err := backend.WorkspacePromptTargetImage(ctx, target, m.Owner, backend.ResolveRuntime(m.Spec.Runtime, d.DefaultRuntime), m.Spec.Image); err != nil {
+				if _, err := backend.WorkspacePromptTargetImage(ctx, target, m.Owner, backend.ResolveRuntime(m.Spec.DeploymentRuntime(), d.DefaultRuntime), m.Spec.Image); err != nil {
 					return reconcile.Result{}, err
 				}
 			}
@@ -691,7 +691,7 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 	if resolver, ok := wb.(interface {
 		DefaultWorkerImageID(context.Context, string) (string, error)
 	}); ok && worker && m.Spec.Image == "" && result.ImageID != "" && result.Status != backend.StatusNotFound {
-		runtime := backend.ResolveRuntime(m.Spec.Runtime, d.DefaultRuntime)
+		runtime := backend.ResolveRuntime(m.Spec.DeploymentRuntime(), d.DefaultRuntime)
 		id, err := resolver.DefaultWorkerImageID(ctx, runtime)
 		if err != nil {
 			return reconcile.Result{}, fmt.Errorf("prepare default Worker image: %w", err)
@@ -722,7 +722,7 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 		}
 	}
 	if specChanged && result.Status != backend.StatusNotFound {
-		if _, err := backend.WorkspacePromptTargetImage(ctx, wb, m.Owner, backend.ResolveRuntime(m.Spec.Runtime, d.DefaultRuntime), m.Spec.Image); err != nil {
+		if _, err := backend.WorkspacePromptTargetImage(ctx, wb, m.Owner, backend.ResolveRuntime(m.Spec.DeploymentRuntime(), d.DefaultRuntime), m.Spec.Image); err != nil {
 			return reconcile.Result{}, err
 		}
 		logger.Info("spec changed, deleting stale backend resource before recreate",
@@ -920,7 +920,7 @@ func memberRuntimeStale(m MemberContext, missingHashMeansStale bool) bool {
 
 func createMemberContainer(ctx context.Context, d MemberDeps, m MemberContext, state *MemberState, wb backend.WorkerBackend) (reconcile.Result, error) {
 	logger := log.FromContext(ctx)
-	image, err := backend.WorkspacePromptTargetImage(ctx, wb, m.Owner, backend.ResolveRuntime(m.Spec.Runtime, d.DefaultRuntime), m.Spec.Image)
+	image, err := backend.WorkspacePromptTargetImage(ctx, wb, m.Owner, backend.ResolveRuntime(m.Spec.DeploymentRuntime(), d.DefaultRuntime), m.Spec.Image)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
@@ -968,7 +968,7 @@ func createMemberContainer(ctx context.Context, d MemberDeps, m MemberContext, s
 	createReq := backend.CreateRequest{
 		Name:               m.Name,
 		Image:              image,
-		Runtime:            m.Spec.Runtime,
+		Runtime:            m.Spec.DeploymentRuntime(),
 		RuntimeFallback:    d.DefaultRuntime,
 		Env:                workerEnv,
 		BackendRuntime:     m.BackendRuntime,
@@ -1001,7 +1001,7 @@ func createMemberContainer(ctx context.Context, d MemberDeps, m MemberContext, s
 
 		configOwner := m.Name
 		configKey := "agents/" + configOwner + "/openclaw.json"
-		if backend.UsesMemberRuntimeConfig(backend.ResolveRuntime(m.Spec.Runtime, d.DefaultRuntime)) {
+		if backend.UsesMemberRuntimeConfig(backend.ResolveRuntime(m.Spec.DeploymentRuntime(), d.DefaultRuntime)) {
 			if m.RuntimeName != "" {
 				configOwner = m.RuntimeName
 			}
@@ -1102,7 +1102,7 @@ func buildMemberWorkerEnv(ctx context.Context, d MemberDeps, m MemberContext, pr
 	workerEnv["AGENTTEAMS_WORKER_ROLE"] = agentRole.String()
 	workerEnv["AGENTTEAMS_AGENT_ROLE"] = agentRole.String()
 	workerEnv["AGENTTEAMS_TEAM_NAME"] = m.TeamName
-	runtime := backend.ResolveRuntime(m.Spec.Runtime, d.DefaultRuntime)
+	runtime := backend.ResolveRuntime(m.Spec.DeploymentRuntime(), d.DefaultRuntime)
 	if d.ObservabilityReader != nil && observability.SupportsRuntime(runtime) {
 		config, _, err := observability.Read(ctx, d.ObservabilityReader, m.Namespace)
 		if err != nil {

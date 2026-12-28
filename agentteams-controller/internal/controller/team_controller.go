@@ -295,7 +295,7 @@ type teamWorkerMember struct {
 }
 
 func (r *TeamReconciler) teamMemberRuntime(member teamWorkerMember) string {
-	return backend.ResolveRuntime(member.worker.Spec.Runtime, r.DefaultRuntime)
+	return backend.ResolveRuntime(member.worker.Spec.DeploymentRuntime(), r.DefaultRuntime)
 }
 
 // reconcileTeam manages Team-owned organization (rooms, coordination context,
@@ -405,7 +405,7 @@ func (r *TeamReconciler) reconcileTeam(ctx context.Context, t *v1beta1.Team, pat
 		// skill assets generated for Team members.
 		if err := r.Deployer.SyncTeamLeaderAssets(ctx, service.SyncTeamLeaderAssetsRequest{
 			WorkerName:   leaderRuntimeName,
-			Runtime:      leaderMember.worker.Spec.Runtime,
+			Runtime:      leaderMember.worker.Spec.DeploymentRuntime(),
 			PromptSource: leaderPromptSource,
 		}); err != nil {
 			logger.Error(err, "team leader asset sync failed (non-fatal)", "worker", leaderRuntimeName)
@@ -693,7 +693,7 @@ func (r *TeamReconciler) deployTeamRuntimeConfigs(
 		if member.worker.Status.MatrixUserID == "" {
 			continue
 		}
-		runtime := backend.ResolveRuntime(member.worker.Spec.Runtime, r.DefaultRuntime)
+		runtime := backend.ResolveRuntime(member.worker.Spec.DeploymentRuntime(), r.DefaultRuntime)
 		deployMode := v1beta1.DeployModeLocal
 		if member.worker.Spec.DeployMode != nil {
 			deployMode = *member.worker.Spec.DeployMode
@@ -854,7 +854,7 @@ func (r *TeamReconciler) cleanupStaleTeamMembers(ctx context.Context, t *v1beta1
 func (r *TeamReconciler) detachTeamMember(ctx context.Context, t *v1beta1.Team, w *v1beta1.Worker) error {
 	logger := log.FromContext(ctx)
 	runtimeName := w.Spec.EffectiveWorkerName(w.Name)
-	runtime := backend.ResolveRuntime(w.Spec.Runtime, r.DefaultRuntime)
+	runtime := backend.ResolveRuntime(w.Spec.DeploymentRuntime(), r.DefaultRuntime)
 	if err := r.setWorkerTeamAnnotation(ctx, w, ""); err != nil {
 		return fmt.Errorf("clear team membership annotation: %w", err)
 	}
@@ -903,7 +903,7 @@ func (r *TeamReconciler) detachTeamMember(ctx context.Context, t *v1beta1.Team, 
 	if err := r.Deployer.DeployMemberRuntimeConfig(ctx, service.MemberRuntimeConfigDeployRequest{
 		Name:            w.Name,
 		RuntimeName:     runtimeName,
-		Runtime:         w.Spec.Runtime,
+		Runtime:         w.Spec.DeploymentRuntime(),
 		Role:            RoleStandalone.String(),
 		Generation:      w.Generation,
 		Spec:            w.Spec,
@@ -1097,7 +1097,7 @@ func (r *TeamReconciler) handleDeleteTeam(ctx context.Context, t *v1beta1.Team) 
 		key := client.ObjectKey{Name: leaderRef.Name, Namespace: t.Namespace}
 		if err := r.Get(ctx, key, &leaderW); err == nil {
 			leaderRN := leaderW.Spec.EffectiveWorkerName(leaderW.Name)
-			runtime := backend.ResolveRuntime(leaderW.Spec.Runtime, r.DefaultRuntime)
+			runtime := backend.ResolveRuntime(leaderW.Spec.DeploymentRuntime(), r.DefaultRuntime)
 			if !backend.UsesMemberRuntimeConfig(runtime) {
 				if err := r.Deployer.InjectHeartbeatConfig(ctx, service.InjectHeartbeatRequest{
 					WorkerName: leaderRN,

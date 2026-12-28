@@ -156,7 +156,7 @@ func (h *CheckpointHandler) proxyCheckpoint(w http.ResponseWriter, r *http.Reque
 	// runtime-aware: checkpoint inspection is qwenpaw-specific. This runs
 	// after the team-scope check above so an out-of-scope caller sees 404
 	// (existence hidden) regardless of the worker's runtime.
-	if rt := worker.Spec.Runtime; rt != "" && rt != "qwenpaw" {
+	if rt := worker.Spec.DeploymentRuntime(); rt != "" && rt != "qwenpaw" {
 		httputil.WriteError(w, http.StatusBadRequest, "worker checkpoints are only supported for qwenpaw workers")
 		return
 	}

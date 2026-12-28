@@ -77,7 +77,7 @@ func (r *WorkerReconciler) applyLlmStreamTimeoutsHot(ctx context.Context, w *v1b
 	if state.ContainerState != string(backend.StatusRunning) {
 		return
 	}
-	if backend.ResolveRuntime(spec.Runtime, r.DefaultRuntime) != backend.RuntimeQwenPaw {
+	if backend.ResolveRuntime(spec.DeploymentRuntime(), r.DefaultRuntime) != backend.RuntimeQwenPaw {
 		return
 	}
 

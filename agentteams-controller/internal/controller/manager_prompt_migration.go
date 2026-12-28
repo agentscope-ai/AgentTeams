@@ -34,7 +34,7 @@ func (r *ManagerReconciler) reconcileManagerPromptMigration(ctx context.Context,
 	}
 	return reconcileWorkspacePromptMigration(ctx, r.Client, workspacePromptMigrationRequest{
 		owner: m, backend: b, container: r.managerContainerName(m.Name), storageName: "manager", image: m.Spec.Image,
-		runtime: resolveManagerRuntime(m.Spec.Runtime, r.DefaultRuntime),
+		runtime: resolveManagerRuntime(m.Spec.DeploymentRuntime(), r.DefaultRuntime),
 		store:   agentconfig.UserPromptStore{Storage: r.PromptMigrationStorage}, writers: writers,
 		inline: agentconfig.LegacyPromptFiles{Soul: m.Spec.Soul, Agents: m.Spec.Agents},
 		protect: func(ctx context.Context) error {

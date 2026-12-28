@@ -464,7 +464,7 @@ func (h *ResourceHandler) InstallWorkerPlugin(kubeMode, containerPrefix, resourc
 				return
 			}
 		}
-		if rt := worker.Spec.Runtime; rt != "" && rt != "qwenpaw" {
+		if rt := worker.Spec.DeploymentRuntime(); rt != "" && rt != "qwenpaw" {
 			httputil.WriteError(w, http.StatusBadRequest, "worker plugin install is only supported for qwenpaw workers")
 			return
 		}
@@ -511,7 +511,7 @@ func (h *ResourceHandler) InstallManagerPlugin(kubeMode, resourcePrefix string) 
 			writeK8sError(w, "install manager plugin", err)
 			return
 		}
-		if rt := manager.Spec.Runtime; rt != "" && rt != "qwenpaw" {
+		if rt := manager.Spec.DeploymentRuntime(); rt != "" && rt != "qwenpaw" {
 			httputil.WriteError(w, http.StatusBadRequest, "manager plugin install is only supported for qwenpaw managers")
 			return
 		}
@@ -616,7 +616,7 @@ func (m *moduleInstaller) installTeam(ctx context.Context, team *v1beta1.Team, m
 		if err := m.rh.client.Get(ctx, client.ObjectKey{Name: member.Name, Namespace: m.rh.namespace}, &worker); err != nil {
 			return updated, map[string]string{"worker": member.Name, "error": "worker not found"}, version, pluginID, http.StatusBadGateway, "member worker not found"
 		}
-		if rt := worker.Spec.Runtime; rt != "" && rt != "qwenpaw" {
+		if rt := worker.Spec.DeploymentRuntime(); rt != "" && rt != "qwenpaw" {
 			return updated, map[string]string{"worker": member.Name, "error": "worker runtime is not qwenpaw"}, version, pluginID, http.StatusBadRequest, "worker runtime is not qwenpaw"
 		}
 		base := m.workerBaseURL(worker.Spec.EffectiveWorkerName(worker.Name), worker.Spec.Env)

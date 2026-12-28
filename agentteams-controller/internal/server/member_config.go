@@ -259,7 +259,7 @@ func (h *MemberConfigHandler) getConfig(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	runtime := backend.ResolveRuntime(worker.Spec.Runtime, h.defaultRuntime)
+	runtime := backend.ResolveRuntime(worker.Spec.DeploymentRuntime(), h.defaultRuntime)
 	mgr := h.managerFor(w, runtime, eb)
 	if mgr == nil {
 		return
@@ -282,7 +282,7 @@ func (h *MemberConfigHandler) putConfig(w http.ResponseWriter, r *http.Request) 
 		httputil.WriteError(w, http.StatusForbidden, "team leaders have read-only access to worker config")
 		return
 	}
-	runtime := backend.ResolveRuntime(worker.Spec.Runtime, h.defaultRuntime)
+	runtime := backend.ResolveRuntime(worker.Spec.DeploymentRuntime(), h.defaultRuntime)
 	mgr := h.managerFor(w, runtime, eb)
 	if mgr == nil {
 		return
@@ -329,7 +329,7 @@ func (h *MemberConfigHandler) rollbackConfig(w http.ResponseWriter, r *http.Requ
 		httputil.WriteError(w, http.StatusBadRequest, "rev must be a 64-char sha256 hex string")
 		return
 	}
-	runtime := backend.ResolveRuntime(worker.Spec.Runtime, h.defaultRuntime)
+	runtime := backend.ResolveRuntime(worker.Spec.DeploymentRuntime(), h.defaultRuntime)
 	mgr := h.managerFor(w, runtime, eb)
 	if mgr == nil {
 		return

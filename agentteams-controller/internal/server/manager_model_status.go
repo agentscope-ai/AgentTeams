@@ -27,7 +27,7 @@ func (h *managerModelStatus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Account state is queried separately by the recipient's secure input.
 	// Native members do not need a gateway route to start a conversation.
 	for _, adapter := range subscriptions {
-		if adapter.manager != "" && manager.Spec.Runtime == adapter.runtime {
+		if adapter.manager != "" && manager.Spec.DeploymentRuntime() == adapter.runtime {
 			w.Header().Set("Cache-Control", "no-store")
 			httputil.WriteJSON(w, http.StatusOK, map[string]any{"configured": true, "model": ""})
 			return

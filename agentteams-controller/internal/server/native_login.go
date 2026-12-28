@@ -68,7 +68,7 @@ func (s *secureInputs) nativeTarget(ctx context.Context, spec secureInputSpec) (
 		if err := s.reader.Get(ctx, key, obj); err != nil {
 			return inputBinding{}, dest, err
 		}
-		runtime = backend.ResolveRuntime(m.Spec.Runtime, s.assets.resources.defaultManagerRuntime)
+		runtime = backend.ResolveRuntime(m.Spec.DeploymentRuntime(), s.assets.resources.defaultManagerRuntime)
 		dest.container = s.prefix.ManagerPodName(m.Name)
 	} else {
 		var w v1.Worker
@@ -76,7 +76,7 @@ func (s *secureInputs) nativeTarget(ctx context.Context, spec secureInputSpec) (
 		if err := s.reader.Get(ctx, key, obj); err != nil {
 			return inputBinding{}, dest, err
 		}
-		runtime = backend.ResolveRuntime(w.Spec.Runtime, s.assets.resources.defaultWorkerRuntime)
+		runtime = backend.ResolveRuntime(w.Spec.DeploymentRuntime(), s.assets.resources.defaultWorkerRuntime)
 		dest.container = s.prefix.WorkerNamePrefix() + w.Name
 	}
 	dest.uid = string(obj.GetUID())

@@ -181,7 +181,11 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 	if req.ContainerManaged != nil {
 		containerManaged = *req.ContainerManaged
 	}
-	runtime := backend.ResolveRuntime(req.Runtime, h.defaultWorkerRuntime)
+	runtime, profileErr := createRuntime(req.Runtime, req.Subscription, h.defaultWorkerRuntime)
+	if profileErr != nil {
+		httputil.WriteError(w, http.StatusBadRequest, profileErr.Error())
+		return
+	}
 	if strings.EqualFold(runtime, backend.RuntimeCopaw) {
 		httputil.WriteError(w, http.StatusBadRequest,
 			"runtime \"copaw\" is deprecated and no longer offered for new workers; "+
@@ -205,6 +209,7 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	harness, account := v1beta1.RuntimeFields(runtime)
 	worker := &v1beta1.Worker{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      req.Name,
@@ -230,7 +235,8 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 			NativeModel:                  req.NativeModel,
 			NativeEffort:                 req.NativeEffort,
 			WorkerName:                   req.WorkerName,
-			Runtime:                      runtime,
+			Runtime:                      harness,
+			Subscription:                 account,
 			Image:                        req.Image,
 			Identity:                     req.Identity,
 			Soul:                         req.Soul,
@@ -631,16 +637,26 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 	if req.IdleTimeout != nil && !validateWorkerIdleTimeout(w, r, *req.IdleTimeout) {
 		return
 	}
+	original := req
 	for attempt := 0; attempt < k8sUpdateMaxRetries; attempt++ {
 		var worker v1beta1.Worker
 		if err := h.client.Get(ctx, client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
 			writeK8sError(w, "get worker for update", err)
 			return
 		}
+		// Resolve against the fresh spec on each optimistic retry.
+		req := original
+		currentRuntime := backend.ResolveRuntime(worker.Spec.DeploymentRuntime(), h.defaultWorkerRuntime)
+		profile, profileErr := patchRuntime(currentRuntime, req.Runtime, req.Subscription)
+		if profileErr != nil {
+			httputil.WriteError(w, http.StatusBadRequest, profileErr.Error())
+			return
+		}
+		req.Runtime = profile
 		if worker.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace &&
 			(req.Identity != "" || req.Soul != "" || req.Agents != "" || req.Package != "" ||
 				req.WorkerName != "" && req.WorkerName != worker.Spec.EffectiveWorkerName(name) ||
-				req.Runtime != "" && req.Runtime != backend.ResolveRuntime(worker.Spec.Runtime, h.defaultWorkerRuntime)) {
+				req.Runtime != "" && req.Runtime != backend.ResolveRuntime(worker.Spec.DeploymentRuntime(), h.defaultWorkerRuntime)) {
 			httputil.WriteError(w, http.StatusConflict, "workspace prompt Agents require the prompt endpoint and their existing storage identity and runtime")
 			return
 		}
@@ -650,7 +666,6 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 		oldModel := worker.Spec.Model
 		oldProvider := worker.Spec.ModelProvider
 
-		currentRuntime := backend.ResolveRuntime(worker.Spec.Runtime, h.defaultWorkerRuntime)
 		targetRuntime := backend.ResolveRuntime(req.Runtime, currentRuntime)
 		nativeModel, nativeEffort := worker.Spec.NativeModel, worker.Spec.NativeEffort
 		if targetRuntime != currentRuntime {
@@ -689,7 +704,7 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 			worker.Spec.SubagentModel = *req.SubagentModel
 		}
 		if req.LlmHeartbeatEnabled != nil {
-			runtime := worker.Spec.Runtime
+			runtime := worker.Spec.DeploymentRuntime()
 			if req.Runtime != "" {
 				runtime = req.Runtime
 			}
@@ -743,13 +758,13 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 			// keep working and can be migrated to QwenPaw. A no-op
 			// re-apply that repeats the current value stays allowed.
 			if strings.EqualFold(req.Runtime, backend.RuntimeCopaw) &&
-				!strings.EqualFold(worker.Spec.Runtime, backend.RuntimeCopaw) {
+				!strings.EqualFold(worker.Spec.DeploymentRuntime(), backend.RuntimeCopaw) {
 				httputil.WriteError(w, http.StatusBadRequest,
 					"switching runtime to \"copaw\" is no longer supported; "+
 						"migrate the worker to \"qwenpaw\" instead (see issue #1310)")
 				return
 			}
-			if !strings.EqualFold(worker.Spec.Runtime, req.Runtime) && req.Image == "" {
+			if !strings.EqualFold(worker.Spec.DeploymentRuntime(), req.Runtime) && req.Image == "" {
 				// The runtime is changing without an explicit new image:
 				// drop the previous runtime's image pin so the recreated
 				// container resolves the new runtime's image instead of
@@ -1007,9 +1022,10 @@ func (h *ResourceHandler) GetTeam(w http.ResponseWriter, r *http.Request) {
 		view := TeamMemberView{Name: member.Name, Role: member.Role, Phase: "Missing"}
 		if worker := byName[member.Name]; worker != nil {
 			view.MatrixUserID = worker.Status.MatrixUserID
-			view.Runtime, view.Phase, view.State = worker.Spec.Runtime, worker.Status.Phase, worker.Spec.DesiredState()
+			view.Runtime, view.Subscription = v1beta1.RuntimeFields(worker.Spec.DeploymentRuntime())
+			view.Phase, view.State = worker.Status.Phase, worker.Spec.DesiredState()
 			view.Skills = worker.Spec.Skills
-			view.NativeCoordinationSupported = coordinationRuntimeSupported(worker.Spec.Runtime)
+			view.NativeCoordinationSupported = coordinationRuntimeSupported(worker.Spec.DeploymentRuntime())
 		}
 		response.Members = append(response.Members, view)
 	}
@@ -1871,7 +1887,11 @@ func (h *ResourceHandler) CreateManager(w http.ResponseWriter, r *http.Request) 
 		httputil.WriteError(w, http.StatusBadRequest, "name is required")
 		return
 	}
-	runtime := backend.ResolveRuntime(req.Runtime, h.defaultManagerRuntime)
+	runtime, profileErr := createRuntime(req.Runtime, req.Subscription, h.defaultManagerRuntime)
+	if profileErr != nil {
+		httputil.WriteError(w, http.StatusBadRequest, profileErr.Error())
+		return
+	}
 	if backend.WorkerSubscription(runtime) {
 		httputil.WriteError(w, 400, "subscription is worker only")
 		return
@@ -1898,6 +1918,7 @@ func (h *ResourceHandler) CreateManager(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	harness, account := v1beta1.RuntimeFields(req.Runtime)
 	mgr := &v1beta1.Manager{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      req.Name,
@@ -1908,7 +1929,8 @@ func (h *ResourceHandler) CreateManager(w http.ResponseWriter, r *http.Request) 
 			ModelProvider: req.ModelProvider,
 			NativeModel:   req.NativeModel,
 			NativeEffort:  req.NativeEffort,
-			Runtime:       req.Runtime,
+			Runtime:       harness,
+			Subscription:  account,
 			Image:         req.Image,
 			Soul:          req.Soul,
 			Agents:        req.Agents,
@@ -2001,20 +2023,29 @@ func (h *ResourceHandler) UpdateManager(w http.ResponseWriter, r *http.Request) 
 	}
 
 	ctx := r.Context()
+	original := req
 	for attempt := 0; attempt < k8sUpdateMaxRetries; attempt++ {
 		var mgr v1beta1.Manager
 		if err := h.client.Get(ctx, client.ObjectKey{Name: name, Namespace: h.namespace}, &mgr); err != nil {
 			writeK8sError(w, "get manager for update", err)
 			return
 		}
+		// Resolve against the fresh spec on each optimistic retry.
+		req := original
+		currentRuntime := backend.ResolveRuntime(mgr.Spec.DeploymentRuntime(), h.defaultManagerRuntime)
+		profile, profileErr := patchRuntime(currentRuntime, req.Runtime, req.Subscription)
+		if profileErr != nil {
+			httputil.WriteError(w, http.StatusBadRequest, profileErr.Error())
+			return
+		}
+		req.Runtime = profile
 		if mgr.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace &&
-			(req.Soul != "" || req.Agents != "" || req.Package != "" || req.Runtime != "" && req.Runtime != backend.ResolveRuntime(mgr.Spec.Runtime, h.defaultManagerRuntime)) {
+			(req.Soul != "" || req.Agents != "" || req.Package != "" || req.Runtime != "" && req.Runtime != backend.ResolveRuntime(mgr.Spec.DeploymentRuntime(), h.defaultManagerRuntime)) {
 			httputil.WriteError(w, http.StatusConflict, "workspace prompt Managers require the prompt endpoint and their existing runtime")
 			return
 		}
 
 		oldModel, oldProvider := mgr.Spec.Model, mgr.Spec.ModelProvider
-		currentRuntime := backend.ResolveRuntime(mgr.Spec.Runtime, h.defaultManagerRuntime)
 		targetRuntime := backend.ResolveRuntime(req.Runtime, currentRuntime)
 		if backend.WorkerSubscription(targetRuntime) {
 			httputil.WriteError(w, 400, "subscription is worker only")
@@ -2053,10 +2084,10 @@ func (h *ResourceHandler) UpdateManager(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if req.Runtime != "" {
-			if !strings.EqualFold(mgr.Spec.Runtime, req.Runtime) && req.Image == "" {
+			if !strings.EqualFold(mgr.Spec.DeploymentRuntime(), req.Runtime) && req.Image == "" {
 				mgr.Spec.Image = ""
 			}
-			mgr.Spec.Runtime = req.Runtime
+			mgr.Spec.Runtime, mgr.Spec.Subscription = v1beta1.RuntimeFields(req.Runtime)
 		}
 		if req.Image != "" {
 			mgr.Spec.Image = req.Image
@@ -2143,6 +2174,7 @@ func (h *ResourceHandler) DeleteManager(w http.ResponseWriter, r *http.Request) 
 // --- Conversion helpers ---
 
 func workerToResponse(w *v1beta1.Worker) WorkerResponse {
+	harness, account := v1beta1.RuntimeFields(w.Spec.DeploymentRuntime())
 	resp := WorkerResponse{
 		EnvEditable:                  true,
 		Env:                          w.Spec.Env,
@@ -2166,7 +2198,8 @@ func workerToResponse(w *v1beta1.Worker) WorkerResponse {
 		LlmRateLimitPause:            w.Spec.LlmRateLimitPause,
 		LlmRateLimitJitter:           w.Spec.LlmRateLimitJitter,
 		LlmAcquireTimeout:            w.Spec.LlmAcquireTimeout,
-		Runtime:                      w.Spec.Runtime,
+		Runtime:                      harness,
+		Subscription:                 account,
 		PromptSource:                 w.Annotations[v1beta1.AnnotationPromptSource],
 		Image:                        w.Spec.Image,
 		Identity:                     w.Spec.Identity,
@@ -2193,18 +2226,18 @@ func workerToResponse(w *v1beta1.Worker) WorkerResponse {
 		SkillWarnings:                w.Status.SkillWarnings,
 		SkillHotReload: w.Status.Phase == "Running" && w.Status.SpecHash != "" &&
 			w.Status.SpecHash == w.Status.SkillHotReloadSpecHash &&
-			((w.Spec.Runtime != backend.RuntimeHermes && w.Spec.Runtime != backend.RuntimeOpenHuman) || w.Status.SkillHotReloadBaseHash != ""),
+			((w.Spec.DeploymentRuntime() != backend.RuntimeHermes && w.Spec.DeploymentRuntime() != backend.RuntimeOpenHuman) || w.Status.SkillHotReloadBaseHash != ""),
 	}
-	if backend.SupportsAutonomousChecks(w.Spec.Runtime) {
+	if backend.SupportsAutonomousChecks(w.Spec.DeploymentRuntime()) {
 		setAutonomousChecks(&resp, agentconfig.ResolveLLMHeartbeat(w.Spec.LlmHeartbeatEnabled, nil))
-		available := w.Spec.Runtime == backend.RuntimeOpenClaw
+		available := w.Spec.DeploymentRuntime() == backend.RuntimeOpenClaw
 		if reportedAt, err := time.Parse(time.RFC3339, w.Status.AutonomousChecksReportedAt); err == nil &&
 			w.Status.Phase == "Running" && time.Since(reportedAt) < 2*time.Minute {
 			available = true
 		}
 		resp.AutonomousChecksAvailable = &available
 	}
-	resp.RuntimeDeprecated = strings.EqualFold(w.Spec.Runtime, backend.RuntimeCopaw)
+	resp.RuntimeDeprecated = strings.EqualFold(w.Spec.DeploymentRuntime(), backend.RuntimeCopaw)
 	if resp.Phase == "" {
 		resp.Phase = "Pending"
 	}
@@ -2321,6 +2354,7 @@ func teamToResponse(t *v1beta1.Team) TeamResponse {
 }
 
 func managerToResponse(m *v1beta1.Manager) ManagerResponse {
+	harness, account := v1beta1.RuntimeFields(m.Spec.DeploymentRuntime())
 	resp := ManagerResponse{
 		Config:        m.Spec.Config,
 		ApprovalMode:  m.Spec.ApprovalMode,
@@ -2332,7 +2366,8 @@ func managerToResponse(m *v1beta1.Manager) ManagerResponse {
 		ModelProvider: m.Spec.ModelProvider,
 		NativeModel:   m.Spec.NativeModel,
 		NativeEffort:  m.Spec.NativeEffort,
-		Runtime:       m.Spec.Runtime,
+		Runtime:       harness,
+		Subscription:  account,
 		Image:         m.Spec.Image,
 		MatrixUserID:  m.Status.MatrixUserID,
 		RoomID:        m.Status.RoomID,
@@ -2340,7 +2375,7 @@ func managerToResponse(m *v1beta1.Manager) ManagerResponse {
 		Message:       m.Status.Message,
 		WelcomeSent:   m.Status.WelcomeSent,
 	}
-	resp.RuntimeDeprecated = strings.EqualFold(m.Spec.Runtime, backend.RuntimeCopaw)
+	resp.RuntimeDeprecated = strings.EqualFold(m.Spec.DeploymentRuntime(), backend.RuntimeCopaw)
 	if resp.Phase == "" {
 		resp.Phase = "Pending"
 	}
@@ -2506,6 +2541,9 @@ func (h *ResourceHandler) checkScopedWorkerUpdate(ctx context.Context, caller *a
 	}
 	if req.ApprovalMode != nil {
 		forbidden = append(forbidden, "approvalMode")
+	}
+	if req.Subscription != nil {
+		forbidden = append(forbidden, "subscription")
 	}
 	if req.Runtime != "" {
 		forbidden = append(forbidden, "runtime")
@@ -2738,4 +2776,34 @@ func validateWorkerIdleTimeout(w http.ResponseWriter, r *http.Request, value str
 		}
 	}
 	return true
+}
+
+// Installation defaults are already resolved by the deployment backend.
+func createRuntime(runtime, subscription, fallback string) (string, error) {
+	if runtime == "" && subscription == "" {
+		return backend.ResolveRuntime("", fallback), nil
+	}
+	return v1beta1.ResolveProfile(backend.ResolveRuntime(runtime, fallback), subscription)
+}
+
+// Omission keeps the connection for a same-Harness edit. An explicit empty
+// subscription selects the gateway.
+func patchRuntime(current, runtime string, subscription *string) (string, error) {
+	harness, _ := v1beta1.RuntimeFields(current)
+	if subscription == nil {
+		if runtime == "" {
+			return "", nil
+		}
+		if runtime == harness {
+			return current, nil
+		}
+		return v1beta1.ResolveProfile(runtime, "")
+	}
+	if runtime == "" {
+		runtime = harness
+	}
+	if *subscription == "" && backend.IsSubscription(runtime) {
+		return "", fmt.Errorf("this runtime requires an account service")
+	}
+	return v1beta1.ResolveProfile(runtime, *subscription)
 }

@@ -160,7 +160,7 @@ func (h *ToolsHandler) toolsScope(w http.ResponseWriter, r *http.Request, name s
 		return nil, "", false
 	}
 	// runtime-aware: the tool-settings model is qwenpaw-specific.
-	if rt := worker.Spec.Runtime; rt != "" && rt != "qwenpaw" {
+	if rt := worker.Spec.DeploymentRuntime(); rt != "" && rt != "qwenpaw" {
 		httputil.WriteError(w, http.StatusBadRequest, "tool settings are only supported for qwenpaw workers")
 		return nil, "", false
 	}

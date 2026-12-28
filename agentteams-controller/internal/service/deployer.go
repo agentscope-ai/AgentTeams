@@ -315,7 +315,7 @@ func (d *Deployer) WriteInlineConfigs(name string, spec v1beta1.WorkerSpec) erro
 		return nil
 	}
 	agentDir := fmt.Sprintf("%s/%s", d.agentFSDir, name)
-	if err := executor.WriteInlineConfigs(agentDir, spec.Runtime, spec.Identity, spec.Soul, spec.Agents); err != nil {
+	if err := executor.WriteInlineConfigs(agentDir, spec.DeploymentRuntime(), spec.Identity, spec.Soul, spec.Agents); err != nil {
 		return err
 	}
 	log.Log.Info("inline configs written", "name", name)
@@ -393,7 +393,7 @@ func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployReque
 		ChannelPolicy:       workerChannelPolicy(req.Spec.ChannelPolicy),
 		Heartbeat:           req.Heartbeat,
 		LlmHeartbeatEnabled: req.Spec.LlmHeartbeatEnabled,
-		Runtime:             req.Spec.Runtime,
+		Runtime:             req.Spec.DeploymentRuntime(),
 	})
 	if err != nil {
 		return fmt.Errorf("config generation failed: %w", err)
@@ -452,7 +452,7 @@ func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployReque
 			"key", openclawKey,
 			"bytes", len(configJSON),
 			"role", req.Role,
-			"runtime", req.Spec.Runtime,
+			"runtime", req.Spec.DeploymentRuntime(),
 			"team", req.TeamName,
 			"isUpdate", req.IsUpdate,
 		)
@@ -470,7 +470,7 @@ func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployReque
 	// in InjectCoordinationContext, so skip here.
 	if req.Role != "team_leader" && !workspacePrompt {
 		soulKey := agentPrefix + "/SOUL.md"
-		inlineOwnsSoul := req.Spec.Soul != "" || ((strings.EqualFold(req.Spec.Runtime, "copaw") || strings.EqualFold(req.Spec.Runtime, "hermes")) && req.Spec.Identity != "")
+		inlineOwnsSoul := req.Spec.Soul != "" || ((strings.EqualFold(req.Spec.DeploymentRuntime(), "copaw") || strings.EqualFold(req.Spec.DeploymentRuntime(), "hermes")) && req.Spec.Identity != "")
 		// Try external config ref if no inline soul
 		if inlineOwnsSoul {
 			soulPath := filepath.Join(localAgentDir, "SOUL.md")
@@ -525,13 +525,13 @@ func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployReque
 	}
 
 	// --- Builtin top-level files (e.g. HEARTBEAT.md for team leaders) ---
-	if err := d.pushBuiltinTopLevelFiles(ctx, req.Name, agentPrefix, req.Role, req.Spec.Runtime); err != nil {
+	if err := d.pushBuiltinTopLevelFiles(ctx, req.Name, agentPrefix, req.Role, req.Spec.DeploymentRuntime()); err != nil {
 		logger.Error(err, "builtin top-level file sync failed (non-fatal)")
 	}
 
 	// --- AGENTS.md: merge builtin section + inject coordination context ---
 	if !workspacePrompt {
-		if err := d.prepareAndPushAgentsMD(ctx, req.Name, agentPrefix, req.Role, req.Spec.Runtime, req.TeamName, req.TeamLeaderName, req.TeamAdminMatrixID, req.TeamCoordinatorIDs, req.Spec.Agents); err != nil {
+		if err := d.prepareAndPushAgentsMD(ctx, req.Name, agentPrefix, req.Role, req.Spec.DeploymentRuntime(), req.TeamName, req.TeamLeaderName, req.TeamAdminMatrixID, req.TeamCoordinatorIDs, req.Spec.Agents); err != nil {
 			logger.Error(err, "AGENTS.md prepare failed (non-fatal)")
 		}
 	}
@@ -560,7 +560,7 @@ func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployReque
 	}
 
 	// --- Push builtin skills from worker-agent template ---
-	if err := d.pushBuiltinSkills(ctx, req.Name, agentPrefix, req.Role, req.Spec.Runtime); err != nil {
+	if err := d.pushBuiltinSkills(ctx, req.Name, agentPrefix, req.Role, req.Spec.DeploymentRuntime()); err != nil {
 		logger.Error(err, "builtin skills push failed (non-fatal)")
 	}
 
@@ -1712,10 +1712,10 @@ type ManagerDeployRequest struct {
 // Role identity is shared across Harnesses. Legacy adapters also receive their
 // native config projection and the common Manager prompt/skills.
 func (d *Deployer) DeployManagerConfig(ctx context.Context, req ManagerDeployRequest) error {
-	if req.Spec.Runtime == "qwenpaw" || req.Spec.Runtime == "copaw" {
+	if req.Spec.DeploymentRuntime() == "qwenpaw" || req.Spec.DeploymentRuntime() == "copaw" {
 		req.Spec.Runtime = "qwenpaw"
 	}
-	if backend.UsesMemberRuntimeConfig(req.Spec.Runtime) {
+	if backend.UsesMemberRuntimeConfig(req.Spec.DeploymentRuntime()) {
 		return d.deployManagerRuntimeConfig(ctx, req)
 	}
 	logger := log.FromContext(ctx)
@@ -1729,7 +1729,7 @@ func (d *Deployer) DeployManagerConfig(ctx context.Context, req ManagerDeployReq
 	// silently never sees admin messages. See commit 3f8f84b which fixed this
 	// originally before the controller refactor accidentally reverted it.
 	var managerHeartbeat *agentconfig.HeartbeatConfig
-	if req.Spec.Runtime == "openclaw" || req.Spec.Runtime == "" {
+	if req.Spec.DeploymentRuntime() == "openclaw" || req.Spec.DeploymentRuntime() == "" {
 		managerHeartbeat = &agentconfig.HeartbeatConfig{
 			Enabled: req.Spec.Config.HeartbeatInterval != "0m",
 			Every:   req.Spec.Config.HeartbeatInterval,
@@ -1743,7 +1743,7 @@ func (d *Deployer) DeployManagerConfig(ctx context.Context, req ManagerDeployReq
 		ModelName:     req.Spec.Model,
 		ModelProvider: req.Spec.ModelProvider,
 		AIGatewayURL:  req.AIGatewayURL,
-		Runtime:       req.Spec.Runtime,
+		Runtime:       req.Spec.DeploymentRuntime(),
 	})
 	if err != nil {
 		return fmt.Errorf("config generation failed: %w", err)
@@ -1760,7 +1760,7 @@ func (d *Deployer) DeployManagerConfig(ctx context.Context, req ManagerDeployReq
 		}
 	}
 
-	if req.PromptSource != v1beta1.PromptSourceWorkspace || !backend.SupportsWorkspacePrompt(req.Spec.Runtime) {
+	if req.PromptSource != v1beta1.PromptSourceWorkspace || !backend.SupportsWorkspacePrompt(req.Spec.DeploymentRuntime()) {
 		// --- SOUL.md: inline > external ref ---
 		soulContent := req.Spec.Soul
 		if soulContent != "" {
@@ -1777,7 +1777,7 @@ func (d *Deployer) DeployManagerConfig(ctx context.Context, req ManagerDeployReq
 				return err
 			}
 		}
-		if err := d.prepareAndPushAgentsMD(ctx, "manager", agentPrefix, "manager", req.Spec.Runtime, "", "", "", nil, agentsContent); err != nil {
+		if err := d.prepareAndPushAgentsMD(ctx, "manager", agentPrefix, "manager", req.Spec.DeploymentRuntime(), "", "", "", nil, agentsContent); err != nil {
 			return err
 		}
 		if _, err := d.oss.GetObject(ctx, agentPrefix+"/SOUL.md"); os.IsNotExist(err) {
@@ -1786,10 +1786,10 @@ func (d *Deployer) DeployManagerConfig(ctx context.Context, req ManagerDeployReq
 			}
 		}
 	}
-	if err := d.pushBuiltinSkills(ctx, "manager", agentPrefix, "manager", req.Spec.Runtime); err != nil {
+	if err := d.pushBuiltinSkills(ctx, "manager", agentPrefix, "manager", req.Spec.DeploymentRuntime()); err != nil {
 		return err
 	}
-	if err := d.pushBuiltinTopLevelFiles(ctx, "manager", agentPrefix, "manager", req.Spec.Runtime); err != nil {
+	if err := d.pushBuiltinTopLevelFiles(ctx, "manager", agentPrefix, "manager", req.Spec.DeploymentRuntime()); err != nil {
 		return err
 	}
 

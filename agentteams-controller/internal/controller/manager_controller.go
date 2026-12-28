@@ -90,6 +90,15 @@ func (r *ManagerReconciler) Reconcile(ctx context.Context, req reconcile.Request
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
 
+	if mgr.DeletionTimestamp.IsZero() {
+		profile, err := v1beta1.ResolveProfile(mgr.Spec.Runtime, mgr.Spec.Subscription)
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+		if v1beta1.WorkerOnlyProfile(profile) {
+			return reconcile.Result{}, fmt.Errorf("subscription is worker only")
+		}
+	}
 	patchBase := client.MergeFrom(mgr.DeepCopy())
 
 	s := &managerScope{

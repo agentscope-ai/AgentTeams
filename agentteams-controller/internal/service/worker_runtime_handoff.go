@@ -51,6 +51,7 @@ type WorkerHandoff struct {
 	Phase                string          `json:"phase"`
 	Source               WorkerStart     `json:"source"`
 	TargetRuntime        string          `json:"target_runtime"`
+	TargetSubscription   string          `json:"target_subscription,omitempty"` // operator readback only
 	PriorTargets         []WorkerStart   `json:"prior_targets,omitempty"`
 	Target               *WorkerStart    `json:"target,omitempty"`
 	LostSources          []WorkerStart   `json:"lost_sources,omitempty"`
@@ -195,7 +196,7 @@ func HandoffTargetImage(w *v1beta1.Worker, wb backend.WorkerBackend, actualRunti
 	if !ok {
 		return "", fmt.Errorf("%w: backend does not support verified runtime replacement", ErrWorkerStateConflict)
 	}
-	if w.Spec.Image != "" && (w.Spec.Runtime == target || (w.Spec.Runtime == "" && actualRuntime == target)) {
+	if w.Spec.Image != "" && (w.Spec.DeploymentRuntime() == target || (w.Spec.DeploymentRuntime() == "" && actualRuntime == target)) {
 		return w.Spec.Image, nil
 	}
 	image := fenced.HandoffTargetImage(target)
@@ -352,10 +353,10 @@ func (s WorkerRuntimeStore) save(ctx context.Context, state *WorkerRuntimeState,
 
 // SetWorkerRuntime drops gateway selections on both direct and reconciled native switches.
 func SetWorkerRuntime(w *v1beta1.Worker, runtime string) {
-	if w.Spec.Runtime != runtime {
+	if w.Spec.DeploymentRuntime() != runtime {
 		w.Spec.NativeModel, w.Spec.NativeEffort = "", ""
 	}
-	w.Spec.Runtime = runtime
+	w.Spec.Runtime, w.Spec.Subscription = v1beta1.RuntimeFields(runtime)
 	if backend.IsSubscription(runtime) {
 		w.Spec.Model, w.Spec.ModelProvider, w.Spec.SubagentModel = "", "", ""
 	} else {

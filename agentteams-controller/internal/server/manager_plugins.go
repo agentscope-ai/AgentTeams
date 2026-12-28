@@ -58,7 +58,7 @@ func (m *managerPluginsHandler) serve(w http.ResponseWriter, r *http.Request) {
 		writeK8sError(w, "get manager plugins", err)
 		return
 	}
-	if rt := manager.Spec.Runtime; rt != "" && rt != "qwenpaw" {
+	if rt := manager.Spec.DeploymentRuntime(); rt != "" && rt != "qwenpaw" {
 		httputil.WriteError(w, http.StatusBadRequest, "manager plugin registry is only supported for qwenpaw managers")
 		return
 	}

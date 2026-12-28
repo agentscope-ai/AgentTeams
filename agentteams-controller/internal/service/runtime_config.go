@@ -107,7 +107,7 @@ func preserveRuntimeConfigGeneration(ctx context.Context, store oss.StorageClien
 func (d *Deployer) deployManagerRuntimeConfig(ctx context.Context, req ManagerDeployRequest) error {
 	spec := v1beta1.WorkerSpec{
 		NativeModel: req.Spec.NativeModel, NativeEffort: req.Spec.NativeEffort,
-		Runtime: req.Spec.Runtime, Model: req.Spec.Model, ModelProvider: req.Spec.ModelProvider,
+		Runtime: req.Spec.DeploymentRuntime(), Model: req.Spec.Model, ModelProvider: req.Spec.ModelProvider,
 		Soul: req.Spec.Soul, Agents: req.Spec.Agents, Skills: req.Spec.Skills,
 		ApprovalMode: req.Spec.ApprovalMode, McpServers: req.Spec.McpServers, Package: req.Spec.Package, State: req.Spec.State,
 	}
@@ -475,7 +475,7 @@ func (d *Deployer) projectRuntimeMatrixTransport(ctx context.Context, name strin
 func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequest, runtimeName string) (memberRuntimeConfigDocument, error) {
 	runtime := strings.TrimSpace(req.Runtime)
 	if runtime == "" {
-		runtime = req.Spec.Runtime
+		runtime = req.Spec.DeploymentRuntime()
 	}
 	if runtime == "" {
 		runtime = backend.ResolveRuntime("", "")

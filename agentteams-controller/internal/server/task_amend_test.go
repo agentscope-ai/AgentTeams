@@ -139,3 +139,40 @@ func TestLeaderAmendsOwnedRunningExecutionWithoutChangingIdentity(t *testing.T) 
 		t.Fatalf("foreign leader: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestMainTaskTitleOwner(t *testing.T) {
+	h, store, leader, _ := taskPlanFixture(t)
+	key := "teams/alpha/shared/tasks/main/meta.json"
+	putTask(store, key, map[string]any{"task_id": "main", "task_kind": "main", "team_id": "alpha", "assigned_to": "@lead:test", "status": "in_progress", "title": "original", "spec": "request"})
+	call := func(c *authpkg.CallerIdentity, body string) int {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/main/amend?team=alpha", strings.NewReader(body))
+		r.SetPathValue("id", "main")
+		w := httptest.NewRecorder()
+		h.AmendTask(w, withCaller(r, c))
+		return w.Code
+	}
+	const rename = `{"title":"#2075 修复附件","note":"核查完成"}`
+	for _, c := range []*authpkg.CallerIdentity{{Role: authpkg.RoleWorker, Team: "alpha", Username: "dev"}, {Role: authpkg.RoleTeamLeader, Team: "other", Username: "lead-cr"}, {Role: authpkg.RoleTeamLeader, Team: "alpha", Username: "another"}} {
+		if code := call(c, rename); code != 403 && code != 404 {
+			t.Fatalf("unauthorized response %d", code)
+		}
+	}
+	for _, bad := range []string{`{"title":" ","note":"why"}`, `{"title":"x","spec":"evil","note":"why"}`, `{"title":"x","remove":true,"note":"why"}`, `{"title":"x\ny","note":"why"}`} {
+		if call(leader, bad) != 400 {
+			t.Fatal(bad)
+		}
+	}
+	for range 2 {
+		if code := call(leader, rename); code != 200 {
+			t.Fatalf("owner %d", code)
+		}
+	}
+	data, _ := store.GetObject(t.Context(), key)
+	var m map[string]any
+	if json.Unmarshal(data, &m) != nil || m["title"] != "original" || m["spec"] != "request" || m["status"] != "in_progress" || publicTaskResource("main", "alpha", m).Title != "#2075 修复附件" || len(m["task_title_history"].([]any)) != 1 {
+		t.Fatal(string(data))
+	}
+	if validateTaskPlanCommit(httptest.NewRecorder(), []byte("{}"), data) {
+		t.Fatal("unprotected title")
+	}
+}

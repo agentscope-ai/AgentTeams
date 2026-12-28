@@ -145,6 +145,8 @@ type projectTaskMeta struct {
 	Title        string                    `json:"title"`
 	AssignedTo   string                    `json:"assigned_to"`
 	Spec         string                    `json:"spec,omitempty"`
+	SubmissionID string                    `json:"submission_id,omitempty"`
+	AcceptedIDs  []string                  `json:"accepted_input_ids,omitempty"`
 	DependsOn    []string                  `json:"depends_on"`
 	Status       string                    `json:"status"`
 	Cancellation *taskCancellationDecision `json:"cancellation,omitempty"`

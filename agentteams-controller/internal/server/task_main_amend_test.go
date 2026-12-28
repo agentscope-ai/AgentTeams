@@ -65,7 +65,7 @@ func TestLeaderCanAddMissingReviewAfterAutomaticHandoff(t *testing.T) {
 		t.Fatal("late reviewer never joined the original task room")
 	}
 	reviewNode := response.Task.Nodes[1]
-	if len(reviewNode.DependsOn) != 1 || reviewNode.DependsOn[0] != develop {
+	if len(reviewNode.DependsOn) != 0 || len(reviewNode.AcceptedIDs) != 1 || reviewNode.AcceptedIDs[0] != develop {
 		t.Fatalf("review did not inherit the accepted result: %+v", reviewNode)
 	}
 	review := reviewNode.TaskID
@@ -207,4 +207,68 @@ func TestMainCorrectionCannotRedispatchActiveSteps(t *testing.T) {
 	}
 	input.Note = "Different request for the same active step"
 	conflict()
+}
+
+func TestMainAmendSelectedInputsAndRework(t *testing.T) {
+	h, store, leader, _ := taskPlanFixture(t)
+	plan := planRequest()
+	plan.Nodes = plan.Nodes[:2]
+	if w := callPlan(h, leader, plan); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	a := taskPlanExecutionID("alpha", "main", "A")
+	b := taskPlanExecutionID("alpha", "main", "B")
+	submission := submitPlannedCandidate(t, h, store, a, "worker-cr", "Frozen source")
+	request := taskAmendRequest{Spec: "Review", Note: "Add checks", ReplacementNodes: []taskPlanNode{
+		{ID: "review", AssignedTo: "second-cr", Spec: "Read A", DependsOn: []string{}},
+		{ID: "independent", AssignedTo: "worker-cr", Spec: "No prior inputs", DependsOn: []string{}, AcceptedInputIDs: []string{}},
+		{ID: "verify", AssignedTo: "worker-cr", Spec: "Verify review", DependsOn: []string{"review"}},
+	}}
+	for _, refs := range [][]string{{b}, {"foreign"}, {a, a}} {
+		request.ReplacementNodes[0].AcceptedInputIDs = refs
+		if w := callMainAmend(h, leader, request); w.Code != 400 {
+			t.Fatalf("invalid inputs %v: %d %s", refs, w.Code, w.Body.String())
+		}
+	}
+	submitPlannedCandidate(t, h, store, b, "second-cr", "Unrelated")
+	request.ReplacementNodes[0].AcceptedInputIDs = []string{a}
+	var result struct{ Task taskResource }
+	w := callMainAmend(h, leader, request)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Task.Nodes) != 5 {
+		t.Fatal(w.Body.String())
+	}
+	nodes := result.Task.Nodes
+	independent, review, verify := nodes[2], nodes[3], nodes[4]
+	if independent.Title != "independent" || review.Title != "review" || verify.Title != "verify" {
+		t.Fatal("unexpected correction order")
+	}
+	if len(review.DependsOn) != 0 || len(independent.DependsOn)+len(independent.AcceptedIDs) != 0 ||
+		len(verify.DependsOn) != 1 || verify.DependsOn[0] != review.TaskID || verify.Status != "planned" {
+		t.Fatalf("unexpected scheduling edges: %+v", nodes)
+	}
+	key := "teams/alpha/shared/tasks/" + review.TaskID + "/meta.json"
+	child, err := h.coordination.read(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/begin", nil)
+	inputs, _, err := h.taskBeginInputs(r, key, child, nil)
+	if err != nil || len(inputs) != 1 || !inputs[0].ReadOnly || inputs[0].TaskID != a ||
+		inputs[0].SubmissionID != submission || len(inputs[0].Files) != 1 {
+		t.Fatalf("selected frozen input: %+v %v", inputs, err)
+	}
+	var replay struct{ Task taskResource }
+	w = callTaskRework(h, leader, a, submission)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &replay) != nil || len(replay.Task.Nodes) != 5 {
+		t.Fatal(w.Body.String())
+	}
+	fresh := replay.Task.Nodes
+	if fresh[3].ReworkOf != review.TaskID || fresh[4].ReworkOf != verify.TaskID ||
+		fresh[2].TaskID != independent.TaskID || len(fresh[3].AcceptedIDs) != 0 ||
+		len(fresh[3].DependsOn) != 1 || fresh[3].DependsOn[0] != fresh[0].TaskID || fresh[3].Status != "planned" {
+		t.Fatalf("unsafe replay: %+v", fresh)
+	}
+	if _, _, err := h.taskBeginInputs(r, key, child, nil); err == nil {
+		t.Fatal("superseded consumer retained access")
+	}
 }

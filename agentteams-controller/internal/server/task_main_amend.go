@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
@@ -71,7 +72,7 @@ func (h *ProjectHandler) amendMainTask(w http.ResponseWriter, r *http.Request, k
 				return
 			}
 			if !appendMainTaskCorrection(main, id, status, correctionID, input, amendments) {
-				writeError(w, 400, "correction exceeds execution node limit")
+				writeError(w, 400, "correction exceeds execution node limit or references an unaccepted input")
 				return
 			}
 			if run := r.Header.Get("X-AgentTeams-Run-ID"); run != "" {
@@ -128,12 +129,17 @@ func appendMainTaskCorrection(main map[string]any, id, status, round string, inp
 		return false
 	}
 	for _, node := range input.ReplacementNodes {
-		var dependencies []string
-		if len(node.DependsOn) == 0 {
-			dependencies = append([]string{}, accepted...)
-		} else {
-			for _, dependency := range node.DependsOn {
-				dependencies = append(dependencies, reworkExecutionID(round, dependency))
+		dependencies := make([]string, 0, len(node.DependsOn))
+		for _, dependency := range node.DependsOn {
+			dependencies = append(dependencies, reworkExecutionID(round, dependency))
+		}
+		inputs := node.AcceptedInputIDs
+		if inputs == nil && len(dependencies) == 0 {
+			inputs = accepted
+		}
+		for _, source := range inputs {
+			if !slices.Contains(accepted, source) {
+				return false
 			}
 		}
 		executionID := reworkExecutionID(round, node.ID)
@@ -143,6 +149,9 @@ func appendMainTaskCorrection(main map[string]any, id, status, round string, inp
 			"spec": "# Original request\n" + coordinationString(main, "spec") + "\n\n# Correction\n" + input.Spec + "\n\n# Your assignment\n" + node.Spec}
 		if len(node.DependsOn) == 0 {
 			assignment["continuation_id"] = round
+		}
+		if len(inputs) > 0 {
+			assignment["accepted_input_ids"] = []string(inputs)
 		}
 		if node.RequireHumanApproval {
 			assignment["decision_class"] = "r1"

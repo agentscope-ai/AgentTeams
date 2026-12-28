@@ -2,7 +2,7 @@ package server
 
 // A main-plan amendment may have created a separate continuation. Require
 // an explicit link from the owning Leader. Neither matching titles nor a
-// successful sibling alone establishes that it covers the blocked work.
+// successful sibling alone establishes that it covers the rejected work.
 func resolveBlockedAttempt(main, old, next map[string]any, note, actor string) bool {
 	id, to := coordinationString(old, "task_id"), coordinationString(next, "task_id")
 	plan := coordinationMap(main, "task_plan")
@@ -19,7 +19,12 @@ func resolveBlockedAttempt(main, old, next map[string]any, note, actor string) b
 		}
 	}
 	review := coordinationMap(old, "task_review")
-	if old["status"] != "blocked" || old["result_status"] != "BLOCKED" || review["status"] != "blocked" || review["accepted"] != false || coordinationString(review, "id") == "" || review["submissionId"] != old["submission_id"] || coordinationString(review, "replacementSpec") != "" || (next != nil && (!taskResultCompleted(next) || !taskReviewCanAcceptResult(coordinationString(next, "result_status")))) {
+	status := coordinationString(old, "status")
+	isBlocked := status == "blocked" && old["result_status"] == "BLOCKED"
+	isRevision := status == "revision" && old["result_status"] == "REVISION_NEEDED" &&
+		next != nil && coordinationString(old, "submission_id") != "" && coordinationString(next, "submission_id") != "" &&
+		review["replacementNodes"] == nil && coordinationString(review, "resumeInput") == ""
+	if (!isBlocked && !isRevision) || review["status"] != status || review["accepted"] != false || coordinationString(review, "id") == "" || review["submissionId"] != old["submission_id"] || coordinationString(review, "replacementSpec") != "" || (next != nil && (!taskResultCompleted(next) || !taskReviewCanAcceptResult(coordinationString(next, "result_status")))) {
 		return false
 	}
 	nodes, _ := main["tasks"].([]any)
@@ -36,7 +41,7 @@ func resolveBlockedAttempt(main, old, next map[string]any, note, actor string) b
 	for _, item := range nodes {
 		n, _ := item.(map[string]any)
 		if n["task_id"] == id {
-			if blocked != nil || n["status"] != "blocked" || n["review_id"] != review["id"] || n["submission_id"] != old["submission_id"] || !inputResumeAllowed(n) {
+			if blocked != nil || n["status"] != status || n["review_id"] != review["id"] || n["submission_id"] != old["submission_id"] || !inputResumeAllowed(n) {
 				return false
 			}
 			blocked = n
@@ -110,7 +115,7 @@ func resolveBlockedAttempt(main, old, next map[string]any, note, actor string) b
 	}
 	attempts[id] = blocked
 	main["tasks"], main["task_attempts"] = active, attempts
-	appendTaskOperationHistory(main, "in_progress", "in_progress", "resolve_blocked: "+id+" -> "+to, actor)
+	appendTaskOperationHistory(main, "in_progress", "in_progress", "resolve_"+status+": "+id+" -> "+to, actor)
 	if coordinationReady(main) {
 		recordReadyNotice(main, next, nil)
 	}

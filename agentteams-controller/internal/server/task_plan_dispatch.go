@@ -163,7 +163,12 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 	var lastCompletion time.Time
 	// Validate actual accepted dependency identities before creating work. Begin
 	// repeats this check and materializes their exact immutable file versions.
-	for _, name := range dependencies {
+	var inputs []string
+	raw, _ := json.Marshal(node["accepted_input_ids"])
+	if json.Unmarshal(raw, &inputs) != nil {
+		return fmt.Errorf("invalid accepted inputs")
+	}
+	for i, name := range append(dependencies, inputs...) {
 		if !isSafeTaskID(name) {
 			return fmt.Errorf("invalid prerequisite")
 		}
@@ -172,8 +177,11 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 		if err != nil || json.Unmarshal(body, &child) != nil {
 			return fmt.Errorf("accepted prerequisite unavailable")
 		}
-		if child["main_task_id"] != mainID || !taskResultCompleted(child) || !taskReviewMembership(main, child) {
+		if child["task_id"] != name || child["main_task_id"] != mainID || !taskResultCompleted(child) || !taskReviewMembership(main, child) {
 			return fmt.Errorf("prerequisite is not an accepted candidate of this main task")
+		}
+		if i >= len(dependencies) {
+			continue // Historical inputs never own the scheduling handoff.
 		}
 		// An inherited input predates the rejection. The Leader dispatches the
 		// first correction; subsequent corrections can hand off directly.

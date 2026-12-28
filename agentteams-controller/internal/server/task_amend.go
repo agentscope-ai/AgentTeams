@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
@@ -16,6 +19,7 @@ import (
 )
 
 type taskAmendRequest struct {
+	Title            *string        `json:"title,omitempty"`
 	ResolvedBy       string         `json:"resolvedBy,omitempty"`
 	Remove           bool           `json:"remove,omitempty"`
 	Spec             string         `json:"spec"`
@@ -31,8 +35,12 @@ func (h *ProjectHandler) AmendTask(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
 	decoder.DisallowUnknownFields()
 	var extra any
-	if !isSafeTaskID(id) || decoder.Decode(&input) != nil || decoder.Decode(&extra) != io.EOF || (!input.Remove && input.ResolvedBy == "" && strings.TrimSpace(input.Spec) == "") || strings.TrimSpace(input.Note) == "" {
+	if !isSafeTaskID(id) || decoder.Decode(&input) != nil || decoder.Decode(&extra) != io.EOF || (input.Title == nil && !input.Remove && input.ResolvedBy == "" && strings.TrimSpace(input.Spec) == "") || strings.TrimSpace(input.Note) == "" {
 		writeError(w, 400, "execution task id, spec and change note required")
+		return
+	}
+	if input.Title != nil && !input.validRename() {
+		writeError(w, 400, "use a short single-line title and change note only")
 		return
 	}
 	if input.ResolvedBy != "" && (!isSafeTaskID(input.ResolvedBy) || input.ResolvedBy == id || input.Remove || input.Spec != "" || input.ReplacementNodes != nil) {
@@ -45,7 +53,7 @@ func (h *ProjectHandler) AmendTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(input.ReplacementNodes) > 0 {
 		plan := taskPlanRequest{Nodes: input.ReplacementNodes}
-		if err := normalizeTaskPlan(&plan); err != nil {
+		if err := normalizePlanNodes(&plan, true); err != nil {
 			writeError(w, 400, err.Error())
 			return
 		}
@@ -72,9 +80,43 @@ func (h *ProjectHandler) AmendTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 503, "execution snapshot unavailable")
 			return
 		}
+		if input.Title != nil {
+			if task["task_kind"] != "main" || task["task_id"] != id {
+				writeError(w, 409, "rename requires a main task")
+				return
+			}
+			if !h.ownsMainTask(w, r, task) {
+				return
+			}
+			if taskDisplayTitle(task) != *input.Title {
+				changes, _ := task["task_title_history"].([]any)
+				changes = append(changes, map[string]any{"previous": taskDisplayTitle(task), "title": *input.Title, "actor": caller.Username, "note": input.Note, "at": time.Now().UTC()})
+				task["task_title_history"] = changes
+				task["task_display_title"] = *input.Title
+				next, err := json.Marshal(task)
+				if err != nil || len(next) > taskMetaCommitMaxBytes {
+					writeError(w, 413, "task metadata too large")
+					return
+				}
+				if err = strict.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(body)); errors.Is(err, oss.ErrPreconditionFailed) {
+					continue
+				} else if err != nil {
+					writeError(w, 503, "cannot update title")
+					return
+				}
+			}
+			httputil.WriteJSON(w, 200, map[string]any{"task": publicTaskResource(id, team, task), "effect": "committed"})
+			return
+		}
 		if task["task_kind"] == "main" && len(input.ReplacementNodes) > 0 {
 			h.amendMainTask(w, r, key, team, id, input, strict)
 			return
+		}
+		for _, node := range input.ReplacementNodes {
+			if node.AcceptedInputIDs != nil {
+				writeError(w, 400, "acceptedInputIds requires a main task amendment")
+				return
+			}
 		}
 		mainID := coordinationString(task, "main_task_id")
 		if task["task_kind"] != "execution" || !isSafeTaskID(mainID) {
@@ -115,7 +157,7 @@ func (h *ProjectHandler) AmendTask(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				if !resolveBlockedAttempt(main, task, next, input.Note, authzActor(caller)) {
-					writeError(w, 409, "expected an unprotected reviewed blocker and valid resolution in the same active plan")
+					writeError(w, 409, "expected an unprotected reviewed blocker or rejected revision and valid resolution in the same active plan")
 					return
 				}
 				coordinationMap(coordinationMap(main, "task_attempts"), id)["resolution"] = resolution
@@ -204,4 +246,12 @@ func (h *ProjectHandler) AmendTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeError(w, 409, "execution changed; reread and retry amendment")
+}
+
+func (input taskAmendRequest) validRename() bool {
+	if input.Title == nil || input.Spec != "" || input.Remove || input.ReplacementNodes != nil || input.ResolvedBy != "" || strings.TrimSpace(input.Note) == "" || len(input.Note) > 4096 {
+		return false
+	}
+	title := *input.Title
+	return title != "" && title == strings.TrimSpace(title) && utf8.RuneCountInString(title) <= 200 && strings.IndexFunc(title, unicode.IsControl) < 0 && !strings.ContainsAny(title, "\u2028\u2029")
 }

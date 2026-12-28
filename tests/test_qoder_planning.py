@@ -24,9 +24,9 @@ class PlanningTests(unittest.TestCase):
 
     def test_registered_tool_limits(self):
         self.get.return_value = {"name": "registered", "members": [
-            {"name": "editor", "role": "worker", "runtime": "qoder-subscription"},
+            {"name": "editor", "role": "worker", "runtime": "qoder", "subscription": "qoder"},
             {"name": "other", "role": "worker", "runtime": "codex", "phase": "Running"},
-            {"name": "leader", "role": "team_leader", "runtime": "qoder-subscription"}]}
+            {"name": "leader", "role": "team_leader", "runtime": "qoder", "subscription": "qoder"}]}
         result = task_context.prepare_event(self.event, None)
         self.get.assert_called_once_with("teams/registered", timeout=2)
         self.assertEqual(result["planning"], ["main"])

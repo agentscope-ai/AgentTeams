@@ -14,7 +14,7 @@ model mapping or automatic fallback. Each member has an independent sign-in.
    with the matching embedded and Dashboard images. Set
    `AGENTTEAMS_MANAGER_RUNTIME=antigravity` and disable Matrix E2EE.
 2. Create a Manager or Worker with runtime `antigravity` and omit gateway model fields.
-   For example, run `agt create worker --name reviewer --runtime antigravity`.
+   For example, run `agt create worker --name reviewer --runtime antigravity --subscription google-ai`.
    You can assign an existing Worker as Leader when creating a team.
 3. As an administrator, open **Model Connections** and select the member under
    **Google Antigravity**. Request the Google link, complete sign-in and enter

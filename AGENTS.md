@@ -119,6 +119,8 @@ manager/agent/
 - [bash <(curl -fsSL https://agentteams.cloud/install.sh)](https://agentteams.cloud/install.sh) — local installation script
 - [scripts/replay-task.sh](scripts/replay-task.sh) — send tasks to Manager via Matrix CLI
 
+For a local Dashboard deployment use [make build-dashboard](install/dev/README.md#dashboard-builds-for-a-local-controller) with the target instance's prefix or env file. The standalone Dashboard Dockerfile defaults to the root path. For unified entry, check the image label `io.agentteams.dashboard-base-path=/dashboard` before replacing a container and run `make wait-dashboard-ready` against the same instance after deployment.
+
 ### Local full build (from source)
 
 The image dependency chain is: `openclaw-base` → `manager` / `worker`. Hermes and DeepSeek Harness worker images and the controller image are additional build targets; see the `Makefile` for current image names.

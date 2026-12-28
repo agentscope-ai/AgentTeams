@@ -1,0 +1,108 @@
+{{- if .Values.dashboard.enabled }}
+{{- if or (not .Values.unifiedEntry.enabled) .Values.unifiedEntry.dashboardURL }}
+{{- fail "dashboard.enabled requires unifiedEntry.enabled and an empty unifiedEntry.dashboardURL" }}
+{{- end }}
+{{- $name := include "agentteams.dashboard.fullname" . }}
+{{- $ns := include "agentteams.namespace" . }}
+{{- $comp := dict "root" . "component" "dashboard" }}
+{{- $tag := .Values.dashboard.image.tag | default (printf "%s-unified" (include "agentteams.globalImageTag" .)) }}
+{{- if not (hasSuffix "-unified" $tag) }}
+{{- fail "dashboard.image.tag must use the -unified build compiled for /dashboard" }}
+{{- end }}
+{{- if not .Values.dashboard.existingSecret }}
+{{- $existing := lookup "v1" "Secret" $ns $name }}
+apiVersion: v1
+kind: Secret
+metadata:
+  namespace: {{ $ns }}
+  name: {{ $name }}
+  labels:
+    {{- include "agentteams.component.labels" $comp | nindent 4 }}
+type: Opaque
+data:
+  DASHBOARD_SESSION_SECRET: {{ dig "data" "DASHBOARD_SESSION_SECRET" "" ($existing | default dict) | default (randAlphaNum 64 | sha256sum | b64enc) | quote }}
+---
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: {{ $ns }}
+  name: {{ $name }}
+  labels:
+    {{- include "agentteams.component.labels" $comp | nindent 4 }}
+spec:
+  selector:
+    {{- include "agentteams.component.selectorLabels" $comp | nindent 4 }}
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: {{ $ns }}
+  name: {{ $name }}
+  labels:
+    {{- include "agentteams.component.labels" $comp | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "agentteams.component.selectorLabels" $comp | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "agentteams.component.selectorLabels" $comp | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: dashboard
+          image: {{ printf "%s:%s" .Values.dashboard.image.repository $tag | quote }}
+          imagePullPolicy: {{ .Values.dashboard.image.pullPolicy }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /dashboard/
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            {{- toYaml .Values.dashboard.resources | nindent 12 }}
+          env:
+            - name: DASHBOARD_SHARED_MODE
+              value: "1"
+            - name: DASHBOARD_SESSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.dashboard.existingSecret | default $name }}
+                  key: DASHBOARD_SESSION_SECRET
+            - name: AGENTTEAMS_CONTROLLER_URL
+              value: {{ include "agentteams.controller.internalURL" . | quote }}
+            - name: AGENTTEAMS_MATRIX_URL
+              value: {{ include "agentteams.matrix.internalURL" . | quote }}
+            - name: NEXT_PUBLIC_MATRIX_API_URL
+              value: {{ include "agentteams.gateway.publicURL" . | quote }}
+            - name: MATRIX_HOMESERVER_ALLOWLIST
+              value: {{ printf "%s,%s" (urlParse (include "agentteams.gateway.publicURL" .)).hostname (urlParse (include "agentteams.matrix.internalURL" .)).hostname | quote }}
+            - name: AGENTTEAMS_AI_GATEWAY_URL
+              value: {{ include "agentteams.gateway.internalURL" . | quote }}
+            {{- with include "agentteams.gateway.adminURL" . }}
+            - name: AGENTTEAMS_AI_GATEWAY_ADMIN_URL
+              value: {{ . | quote }}
+            - name: AGENTTEAMS_AI_GATEWAY_ADMIN_ALLOWED_HOSTS
+              value: {{ (urlParse .).hostname | quote }}
+            {{- end }}
+{{- end }}

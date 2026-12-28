@@ -28,6 +28,36 @@ echo "PASS: AgentTeams Helm release renders canonical resource names"
 grep -qF '# Source: agentteams/templates/matrix/tuwunel-statefulset.yaml' "${render}"
 grep -qF '# Source: agentteams/templates/matrix/tuwunel-service.yaml' "${render}"
 
+# Only the base-path build can serve the unified Dashboard.
+if grep -qF 'templates/dashboard/dashboard.yaml' "${render}"; then
+    echo "FAIL: Dashboard must be opt-in"
+    exit 1
+fi
+DASH_ARGS=("${COMMON_ARGS[@]}" --set dashboard.enabled=true)
+if helm template agentteams "${CHART}" "${DASH_ARGS[@]}" > /dev/null 2>"${drift_err}"; then
+    echo "FAIL: Dashboard without unified entry"
+    exit 1
+fi
+grep -q 'dashboard.enabled requires' "${drift_err}"
+DASH_ARGS+=(--set unifiedEntry.enabled=true)
+for invalid in dashboard.image.tag=v9.9.9 unifiedEntry.dashboardURL=http://external; do
+    if helm template agentteams "${CHART}" "${DASH_ARGS[@]}" --set "${invalid}" >/dev/null 2>"${drift_err}"; then
+        echo "FAIL: accepted ${invalid}"
+        exit 1
+    fi
+done
+helm template agentteams "${CHART}" "${DASH_ARGS[@]}" > "${upg_render}"
+grep -qF 'agentteams-dashboard:v9.9.9-unified"' "${upg_render}"
+grep -qF 'http://agentteams-dashboard.default.svc.cluster.local:3000' "${upg_render}"
+grep -qF 'DASHBOARD_SESSION_SECRET:' "${upg_render}"
+helm template agentteams "${CHART}" "${DASH_ARGS[@]}" --is-upgrade --set dashboard.existingSecret=my-session > "${upg_render}"
+grep -qF 'name: my-session' "${upg_render}"
+if grep -qF 'DASHBOARD_SESSION_SECRET:' "${upg_render}"; then
+    echo "FAIL: unexpected generated session secret"
+    exit 1
+fi
+echo "PASS: Dashboard and unified gateway share the release tag, route and session configuration"
+
 MATRIX_ARGS=("${COMMON_ARGS[@]}" --set matrix.mode=existing --set matrix.appservice.enabled=false)
 MATRIX_CONNECTION_ARGS=(
     --set matrix.internalURL=https://matrix-api.example.test

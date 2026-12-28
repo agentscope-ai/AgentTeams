@@ -58,7 +58,7 @@ spec:
             - name: AGENTTEAMS_ENTRY_EXTERNAL_URL
               value: {{ . | quote }}
             {{- end }}
-            {{- with .Values.unifiedEntry.dashboardURL }}
+            {{- with include "agentteams.dashboard.url" . }}
             - name: AGENTTEAMS_DASHBOARD_URL
               value: {{ . | quote }}
             {{- end }}

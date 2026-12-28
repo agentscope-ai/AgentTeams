@@ -49,3 +49,16 @@ test29_wait_worker_ready() {
     TEST29_LAST_ROOM="${prev_room}"
     return 1
 }
+
+# QwenPaw keeps the migrated credential store local. Require a successful
+# listing of this worker with the migration marker as positive evidence.
+# A failed or empty listing is not proof that credentials stayed private.
+test29_remote_secrets_absent() {
+    local listing
+    listing="$(exec_in_manager mc ls --recursive --json "$1" 2>/dev/null)" || return 1
+    printf '%s\n' "${listing}" | jq -es '
+        all(.[]; .status == "success" and (.key | type == "string")) and
+        any(.[]; .key == ".qwenpaw/.copaw-migrated") and
+        all(.[]; .key | startswith(".qwenpaw.secret/") | not)
+    ' >/dev/null 2>&1
+}

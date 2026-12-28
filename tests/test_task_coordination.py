@@ -14,7 +14,9 @@ spec.loader.exec_module(protocol)
 
 
 @pytest.fixture
-def packet(monkeypatch):
+def packet(monkeypatch, tmp_path):
+    # Cases reuse the same receipt ID. Keep a 404 in one test from masking the next lookup.
+    monkeypatch.setattr(protocol, "_TOMBSTONE_FILE", str(tmp_path / "tombstones.json"))
     monkeypatch.setenv("AGENTTEAMS_AGENT_ROLE", "leader")
     event = {"id": "a" * 32, "kind": "task_assigned", "task_id": "leaf", "main_task_id": "main",
         "project_id": "", "delivery_id": "delivery", "submission_id": ""}
@@ -227,9 +229,8 @@ def test_task_room_discovery_keeps_foreign_rooms_out_and_retries_unavailable_aut
     assert not rooms
 
 
-def test_receipt_404_is_tombstoned_and_not_reprobed(packet, tmp_path, monkeypatch):
+def test_receipt_404_is_tombstoned_and_not_reprobed(packet, tmp_path):
     content, _, _, _, _ = packet
-    monkeypatch.setattr(protocol, "_TOMBSTONE_FILE", str(tmp_path / "tombstones.json"))
     calls = {"n": 0}
     def fetch_404(path):
         calls["n"] += 1
@@ -245,9 +246,8 @@ def test_receipt_404_is_tombstoned_and_not_reprobed(packet, tmp_path, monkeypatc
         receive((content, None, None, None, fetch_loud))
 
 
-def test_only_the_receipt_404_is_tombstoned(packet, tmp_path, monkeypatch):
+def test_only_the_receipt_404_is_tombstoned(packet, tmp_path):
     content, receipt, task, plan, _ = packet
-    monkeypatch.setattr(protocol, "_TOMBSTONE_FILE", str(tmp_path / "tombstones.json"))
     def http(code):
         def fetch(path):
             raise urllib.error.HTTPError("http://x/api/v1/" + path, code, "x", {}, None)

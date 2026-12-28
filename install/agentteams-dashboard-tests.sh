@@ -211,10 +211,13 @@ else
             fail "Makefile missing ${target} target"
         fi
     done
-    if grep -q '^DASHBOARD_VERSION ?= v1\.4\.1$' "${MAKEFILE}"; then
-        pass "Makefile dashboard default version = v1.4.3"
+    # The Core Make targets require the image base-path label, absent in v1.4.1.
+    # Keep this release check independent from the older website installer fixture.
+    expected_dashboard_version=v1.4.6
+    if grep -Fxq "DASHBOARD_VERSION ?= ${expected_dashboard_version}" "${MAKEFILE}"; then
+        pass "Makefile dashboard default version = ${expected_dashboard_version}"
     else
-        fail "Makefile dashboard default version is not v1.4.1"
+        fail "Makefile dashboard default version is not ${expected_dashboard_version}"
     fi
 fi
 

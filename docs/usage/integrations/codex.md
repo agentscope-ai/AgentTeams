@@ -2,9 +2,9 @@
 
 ## ChatGPT account subscription (development)
 
-For Docker, use a subscription-capable build of the existing Codex Harness as
-`AGENTTEAMS_CODEX_WORKER_IMAGE`. Choose `codex-chatgpt` for the account path
-or `codex` for the existing Responses gateway. Do not supply a gateway model,
+Docker and Kubernetes use the same Codex Harness image for both login modes.
+Set `runtime: codex` and `subscription: chatgpt` to sign in with ChatGPT.
+Leave `subscription` unset to use the Responses gateway. Do not supply a gateway model,
 provider, API key or personal login file for the account path.
 
 1. Choose ChatGPT subscription when creating a Worker. No model connection
@@ -31,8 +31,8 @@ is provided. Signed-out members cannot fall back to gateway inference.
 ### Kubernetes subscriptions
 
 Account login is off by default. Upgrade the controller and **both** Worker and
-Manager CRDs before opting in. Use a trusted, subscription-capable image for
-each enabled profile. Set the following Helm values for a new Codex Manager.
+Manager CRDs before opting in. Use a trusted Codex release with the login helper.
+Helm uses the usual `worker.defaultImage.codex` settings for both roles. Set the following Helm values for a new Codex Manager.
 Omit the `manager` block for Worker-only use. Existing Managers are never
 overwritten by chart initialization. Use the member settings to switch an
 existing Manager after checking active work.
@@ -40,7 +40,6 @@ existing Manager after checking active work.
 ```yaml
 controller:
   env:
-    AGENTTEAMS_K8S_CODEX_ACCOUNT_IMAGE: "registry.example.org/codex@sha256:<digest>"
     AGENTTEAMS_K8S_ACCOUNT_STORAGE_CLASS: "private-encrypted-rwo"
     AGENTTEAMS_K8S_ACCOUNT_SIZE: "1Gi"
 manager:
@@ -54,13 +53,14 @@ Sign in separately through the private card for each member.
 
 | Runtime | Subscription | Roles | Controller image variable |
 | --- | --- | --- | --- |
-| codex | chatgpt | Manager, Worker | AGENTTEAMS_K8S_CODEX_ACCOUNT_IMAGE |
-| antigravity | google-ai | Manager, Worker | AGENTTEAMS_K8S_ANTIGRAVITY_IMAGE |
-| qwenpaw | chatgpt | Worker | AGENTTEAMS_K8S_QWENPAW_CHATGPT_IMAGE |
-| deepseek-harness | chatgpt | Worker | AGENTTEAMS_K8S_DEEPSEEK_CHATGPT_IMAGE |
-| qoder | qoder | Worker | AGENTTEAMS_K8S_QODER_SUBSCRIPTION_IMAGE |
+| codex | chatgpt | Manager, Worker | AGENTTEAMS_CODEX_WORKER_IMAGE |
+| antigravity | google-ai | Manager, Worker | AGENTTEAMS_ANTIGRAVITY_IMAGE |
+| qwenpaw | chatgpt | Worker | AGENTTEAMS_QWENPAW_CHATGPT_IMAGE |
+| deepseek-harness | chatgpt | Worker | AGENTTEAMS_DEEPSEEK_CHATGPT_IMAGE |
+| qoder | qoder | Worker | AGENTTEAMS_QODER_SUBSCRIPTION_IMAGE |
 
-Use the same provider-specific flow as Docker. Browser callback profiles
+QwenPaw and DeepSeek Harness use the existing [browser login wrappers](../../../shared/chatgpt/README.md) from Docker.
+Browser callback profiles
 (QwenPaw and DeepSeek Harness) require a local Dashboard port, for example
 through a loopback-only port forward. Follow the Qoder device link or the
 Antigravity private card for those services. A generic gateway image without

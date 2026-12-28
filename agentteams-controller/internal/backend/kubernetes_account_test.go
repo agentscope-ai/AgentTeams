@@ -42,11 +42,11 @@ func (a *testAccounts) accountAction(_ context.Context, p *corev1.Pod, action, t
 	case "start":
 		a.signedIn[id] = true
 		switch p.Labels[v1beta1.LabelRuntime] {
-		case RuntimeQwenChatGPT, RuntimeDSHChatGPT:
+		case RuntimeQwenPaw, RuntimeDeepSeekHarness:
 			return []byte(`{"url":"https://auth.openai.com/api/accounts/authorize"}`), nil
 		case RuntimeAntigravity:
 			return []byte(`{"url":"https://accounts.google.com/o/oauth2/auth"}`), nil
-		case RuntimeQoderSubscription:
+		case RuntimeQoder:
 			return []byte(`{"url":"https://qoder.com/device/selectAccounts?challenge=a&challenge_method=S256&nonce=c&machine_id=d&client_id=e"}`), nil
 		}
 		return []byte(`{"url":"https://auth.openai.com/codex/device","deviceCode":"AAAA-BBBB","reason":"private"}`), nil
@@ -62,10 +62,10 @@ func (a *testAccounts) accountAction(_ context.Context, p *corev1.Pod, action, t
 func TestK8sCodexWorkerIsolation(t *testing.T) {
 	ctx := context.Background()
 	k, f, a := accountFixture(t)
-	k.config.AccountImages[RuntimeChatGPT] = "trusted"
+
 	request := func(name, uid string) CreateRequest {
 		w := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test", UID: types.UID(uid), Labels: map[string]string{v1beta1.LabelController: "ctl"}}, Spec: v1beta1.WorkerSpec{Runtime: "codex", Subscription: "chatgpt"}}
-		return CreateRequest{Name: name, Owner: w, Runtime: w.Spec.DeploymentRuntime(), Env: map[string]string{"OPENAI_API_KEY": "forbidden", "AGENTTEAMS_WORKER_NAME": name}}
+		return CreateRequest{Name: name, Owner: w, Runtime: w.Spec.Runtime, Subscription: w.Spec.Subscription, Env: map[string]string{"OPENAI_API_KEY": "forbidden", "AGENTTEAMS_WORKER_NAME": name}}
 	}
 	for _, override := range []func(*CreateRequest){
 		func(r *CreateRequest) { r.Image = "other" }, func(r *CreateRequest) { r.ServiceAccountName = "other" }, func(r *CreateRequest) { r.Owner = nil }, func(r *CreateRequest) { r.Env["AGENTTEAMS_AGENT_ROLE"] = "manager" },
@@ -162,12 +162,12 @@ func TestK8sCodexWorkerIsolation(t *testing.T) {
 
 func TestK8sCodexAdmission(t *testing.T) {
 	ctx := context.Background()
-	k := &K8sBackend{}
+	k := &K8sBackend{config: K8sConfig{CodexWorkerImage: "trusted"}}
 	r := NewRegistry([]WorkerBackend{k})
 	if r.ValidateSubscriptionImage(ctx, RuntimeChatGPT, "") == nil {
 		t.Fatal("enabled by default")
 	}
-	k.config = K8sConfig{AccountImages: map[string]string{RuntimeChatGPT: "trusted"}, AccountStorageClass: "private", AccountSize: "20Gi"}
+	k.config = K8sConfig{CodexWorkerImage: "trusted", AccountStorageClass: "private", AccountSize: "20Gi"}
 	if err := r.ValidateSubscriptionImage(ctx, RuntimeChatGPT, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func accountFixture(t *testing.T) (*K8sBackend, *fakeK8sCoreClient, *testAccount
 		t.Fatal(err)
 	}
 	f := newFakeK8sCoreClient()
-	k := NewK8sBackendWithClient(f, K8sConfig{Namespace: "test", ControllerName: "ctl", AccountImages: map[string]string{}, AccountStorageClass: "private", AccountSize: "1Gi", CodexWorkerImage: "gateway"}, DefaultContainerPrefix, s)
+	k := NewK8sBackendWithClient(f, K8sConfig{Namespace: "test", ControllerName: "ctl", AccountStorageClass: "private", AccountSize: "1Gi", CodexWorkerImage: "gateway"}, DefaultContainerPrefix, s)
 	a := &testAccounts{claims: map[string]*corev1.PersistentVolumeClaim{}, signedIn: map[string]bool{}}
 	k.accounts = a
 	return k, f, a
@@ -192,7 +192,7 @@ func accountFixture(t *testing.T) (*K8sBackend, *fakeK8sCoreClient, *testAccount
 func accountRequest(profile string, manager bool) CreateRequest {
 	harness, service := v1beta1.RuntimeFields(profile)
 	meta := metav1.ObjectMeta{Namespace: "test", Name: "default", UID: "worker-id", Labels: map[string]string{v1beta1.LabelController: "ctl"}}
-	r := CreateRequest{Name: meta.Name, Runtime: profile, Env: map[string]string{"AGENTTEAMS_WORKER_MATRIX_TOKEN": "member", "OPENAI_API_KEY": "forbidden"}}
+	r := CreateRequest{Name: meta.Name, Runtime: harness, Subscription: service, Env: map[string]string{"AGENTTEAMS_WORKER_MATRIX_TOKEN": "member", "OPENAI_API_KEY": "forbidden"}}
 	if manager {
 		meta.UID = "manager-id"
 		r.Owner = &v1beta1.Manager{ObjectMeta: meta, Spec: v1beta1.ManagerSpec{Runtime: harness, Subscription: service}}
@@ -206,7 +206,7 @@ func accountRequest(profile string, manager bool) CreateRequest {
 
 func TestK8sAccountTemplates(t *testing.T) {
 	k, f, a := accountFixture(t)
-	k.config.AccountImages[RuntimeChatGPT] = "trusted"
+
 	template := func(raw string) {
 		f.injectConfigMap(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "ctl"}, Data: map[string]string{AgentPodTemplateConfigMapKey: raw}})
 	}
@@ -291,7 +291,7 @@ func TestK8sAccountAdapters(t *testing.T) {
 	for _, profile := range []string{RuntimeChatGPT, RuntimeAntigravity, RuntimeQoderSubscription, RuntimeQwenChatGPT, RuntimeDSHChatGPT} {
 		t.Run(profile, func(t *testing.T) {
 			k, f, a := accountFixture(t)
-			k.config.AccountImages[profile] = "trusted"
+			k.config.AntigravityImage, k.config.QoderSubscriptionImage, k.config.QwenChatGPTImage, k.config.DSHChatGPTImage = "anti", "qoder", "qwen", "deepseek"
 			ctx := context.Background()
 			for _, manager := range []bool{false, true} {
 				r := accountRequest(profile, manager)
@@ -307,6 +307,9 @@ func TestK8sAccountAdapters(t *testing.T) {
 				}
 				name, sa, kind, _ := k.accountIdentity(manager, r.Name)
 				p := f.pods["test"][name]
+				if p.Labels[v1beta1.LabelRuntime] != r.Runtime || p.Labels[labelSubscription] != r.Subscription {
+					t.Fatal("expected separate Harness and subscription labels")
+				}
 				p.UID = types.UID(name)
 				p.Status.Phase = corev1.PodRunning
 				uid := string(r.Owner.GetUID())
@@ -352,5 +355,39 @@ func TestK8sAccountAdapters(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestK8sCodexAuthenticationSwitch(t *testing.T) {
+	ctx := context.Background()
+	k, f, a := accountFixture(t)
+	for _, runtime := range []string{RuntimeCodex, RuntimeChatGPT} {
+		r := accountRequest(runtime, false)
+		r.Labels = map[string]string{labelSubscription: "spoofed"}
+		created, err := k.Create(ctx, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, err := k.Status(ctx, r.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, result := range []*WorkerResult{created, status} {
+			if result.Runtime != RuntimeCodex || result.Subscription != r.Subscription || !result.MatchesRuntime(runtime) || result.MatchesRuntime(RuntimeCodex) == result.MatchesRuntime(RuntimeChatGPT) {
+				t.Fatalf("incorrect identity %+v", result)
+			}
+		}
+		pod := f.pods["test"][k.workerPodName(r.Name)]
+		if pod.Spec.Containers[0].Image != k.config.CodexWorkerImage || (len(a.claims) > 0) != (r.Subscription != "") {
+			t.Fatal("authentication must only affect account storage and login")
+		}
+		delete(f.pods["test"], pod.Name)
+	}
+	for _, pair := range [][2]string{{RuntimeCodex, ""}, {RuntimeChatGPT, ""}, {RuntimeCodex, "unknown"}, {RuntimeQwenPaw, "chatgpt"}} {
+		r := accountRequest(RuntimeChatGPT, false)
+		r.Runtime, r.Subscription = pair[0], pair[1]
+		if _, err := k.Create(ctx, r); err == nil {
+			t.Fatalf("accepted invalid or mismatched identity %v", pair)
+		}
 	}
 }

@@ -48,6 +48,7 @@ func TestAccountLifecycle(t *testing.T) {
 	}
 	switch mode {
 	case "docker":
+		r.Runtime, r.Subscription = RuntimeChatGPT, ""
 		d := NewDockerBackend(DockerConfig{SocketPath: "/var/run/docker.sock", CodexWorkerImage: image}, prefix)
 		b = d
 		login = func(action string) (LoginResult, error) {
@@ -63,7 +64,7 @@ func TestAccountLifecycle(t *testing.T) {
 		if err := v1.AddToScheme(scheme); err != nil {
 			t.Fatal(err)
 		}
-		k, err := NewK8sBackend(K8sConfig{Namespace: "default", ControllerName: "ctl", AccountImages: map[string]string{RuntimeChatGPT: image}, AccountStorageClass: "standard", AccountSize: "1Gi", WorkerCPU: "100m", WorkerMemory: "256Mi"}, prefix, scheme)
+		k, err := NewK8sBackend(K8sConfig{Namespace: "default", ControllerName: "ctl", CodexWorkerImage: image, AccountStorageClass: "standard", AccountSize: "1Gi", WorkerCPU: "100m", WorkerMemory: "256Mi"}, prefix, scheme)
 		if err != nil {
 			t.Fatal(err)
 		}

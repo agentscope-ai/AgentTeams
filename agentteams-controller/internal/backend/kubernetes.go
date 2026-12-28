@@ -27,9 +27,12 @@ const defaultK8sNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/n
 
 // K8sConfig holds Kubernetes backend configuration.
 type K8sConfig struct {
-	AccountImages       map[string]string
-	AccountStorageClass string
-	AccountSize         string
+	QwenChatGPTImage       string
+	DSHChatGPTImage        string
+	QoderSubscriptionImage string
+	AntigravityImage       string
+	AccountStorageClass    string
+	AccountSize            string
 
 	Namespace                  string
 	WorkerImage                string
@@ -234,11 +237,30 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 	// reconciler picks per-resource: AGENTTEAMS_MANAGER_RUNTIME for managers,
 	// AGENTTEAMS_DEFAULT_WORKER_RUNTIME for workers).
 	req.Runtime = ResolveRuntime(req.Runtime, req.RuntimeFallback)
-	if req.Runtime == RuntimeQoder {
+	if req.Runtime == RuntimeQoder && req.Subscription == "" {
 		return nil, fmt.Errorf("Qoder requires qoder-subscription and individual account login")
 	}
-	if IsSubscription(req.Runtime) {
-		if err := k.prepareAccountMember(&req); err != nil {
+	if req.Subscription == "" {
+		// A missing service must never switch a subscribed owner to the gateway.
+		switch owner := req.Owner.(type) {
+		case *v1beta1.Worker:
+			if owner != nil && owner.Spec.Subscription != "" {
+				return nil, errAccountUnavailable
+			}
+		case *v1beta1.Manager:
+			if owner != nil && owner.Spec.Subscription != "" {
+				return nil, errAccountUnavailable
+			}
+		}
+	}
+	// Preserve the Harness on the request. Only the existing login helpers
+	// and their on-disk paths depend on the adapter ID.
+	adapter, err := v1beta1.ResolveProfile(req.Runtime, req.Subscription)
+	if err != nil {
+		return nil, err
+	}
+	if req.Subscription != "" {
+		if err := k.prepareAccountMember(&req, adapter); err != nil {
 			return nil, err
 		}
 	}
@@ -312,8 +334,8 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 		return nil, fmt.Errorf("no worker image configured for kubernetes backend")
 	}
 
-	if IsSubscription(req.Runtime) {
-		if err := prepareAccountEnvironment(&req); err != nil {
+	if req.Subscription != "" {
+		if err := prepareAccountEnvironment(&req, adapter); err != nil {
 			return nil, err
 		}
 		req.Env["AGENTTEAMS_AUTH_TOKEN_FILE"] = "/var/run/secrets/agentteams/token"
@@ -425,7 +447,12 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 		}
 	}
 
-	if err := k.attachAccount(ctx, pod, req.Runtime); err != nil {
+	delete(pod.Labels, labelSubscription)
+	if req.Subscription != "" {
+		pod.Labels[v1beta1.LabelRuntime] = req.Runtime
+		pod.Labels[labelSubscription] = req.Subscription
+	}
+	if err := k.attachAccount(ctx, pod, adapter); err != nil {
 		return nil, err
 	}
 	created, err := targetClient.Pods(targetNS).Create(ctx, pod, metav1.CreateOptions{})
@@ -437,10 +464,12 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 	}
 
 	return &WorkerResult{
-		Name:      req.Name,
-		Backend:   "k8s",
-		Status:    StatusStarting,
-		RawStatus: rawK8sPhase(created.Status.Phase),
+		Name:         req.Name,
+		Backend:      "k8s",
+		Status:       StatusStarting,
+		Runtime:      created.Labels[v1beta1.LabelRuntime],
+		Subscription: created.Labels[labelSubscription],
+		RawStatus:    rawK8sPhase(created.Status.Phase),
 	}, nil
 }
 
@@ -529,6 +558,7 @@ func (k *K8sBackend) Status(ctx context.Context, name string) (*WorkerResult, er
 		Status:          status,
 		InstanceID:      podInstanceID(pod),
 		Runtime:         pod.Labels[v1beta1.LabelRuntime],
+		Subscription:    pod.Labels[labelSubscription],
 		HandoffLabel:    pod.Labels[RuntimeHandoffLabel],
 		HandoffSpecHash: pod.Labels[RuntimeHandoffSpecLabel],
 		Message:         message,

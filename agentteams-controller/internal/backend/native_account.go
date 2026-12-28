@@ -101,7 +101,7 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 		return err
 	}
 	req.Image = image
-	if err := prepareAccountEnvironment(req); err != nil {
+	if err := prepareAccountEnvironment(req, req.Runtime); err != nil {
 		return err
 	}
 	root := "/var/lib/" + req.Runtime
@@ -114,7 +114,7 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 	return nil
 }
 
-func prepareAccountEnvironment(req *CreateRequest) error {
+func prepareAccountEnvironment(req *CreateRequest, adapter string) error {
 	// Never pass generic launch overrides into a process that holds login state.
 	if req.Env["AGENTTEAMS_AGENT_ROLE"] == "manager" {
 		req.Env["AGENTTEAMS_MANAGER_MATRIX_TOKEN"] = req.Env["AGENTTEAMS_WORKER_MATRIX_TOKEN"]
@@ -143,34 +143,34 @@ func prepareAccountEnvironment(req *CreateRequest) error {
 		}
 	}
 	// Only opt in runtimes whose login launcher consumes the private namespace.
-	if req.Runtime == RuntimeAntigravity {
+	if adapter == RuntimeAntigravity {
 		if err := projectLoginProxy(req, "AGENTTEAMS_ANTIGRAVITY_"); err != nil {
 			return err
 		}
 	}
-	if WorkerSubscription(req.Runtime) {
+	if WorkerSubscription(adapter) {
 		if req.Env == nil {
 			req.Env = make(map[string]string)
 		}
 		if req.Env["AGENTTEAMS_AGENT_ROLE"] == "manager" {
 			return fmt.Errorf("subscription requires Worker")
 		}
-		if req.Runtime == RuntimeQoderSubscription {
+		if adapter == RuntimeQoderSubscription {
 			req.Env["AGENTTEAMS_QODER_SUBSCRIPTION"] = "1"
 		} else {
-			req.Env["AGENTTEAMS_BROWSER_SUBSCRIPTION"] = req.Runtime
+			req.Env["AGENTTEAMS_BROWSER_SUBSCRIPTION"] = adapter
 		}
 	}
-	if req.Runtime == RuntimeChatGPT {
+	if adapter == RuntimeChatGPT {
 		if req.Env == nil {
 			req.Env = make(map[string]string)
 		}
 		req.Env["AGENTTEAMS_CODEX_SUBSCRIPTION"] = "1"
 	}
-	root := "/var/lib/" + req.Runtime
+	root := "/var/lib/" + adapter
 	for _, mount := range req.Volumes {
 		target := path.Clean(mount.ContainerPath)
-		if (req.Runtime == RuntimeChatGPT || WorkerSubscription(req.Runtime)) && target != "/root/manager-workspace" && target != "/host-share" {
+		if (adapter == RuntimeChatGPT || WorkerSubscription(adapter)) && target != "/root/manager-workspace" && target != "/host-share" {
 			return fmt.Errorf("unexpected mount on subscription member")
 		}
 		if target == "/" || target == "/var" || target == "/var/lib" || target == root ||

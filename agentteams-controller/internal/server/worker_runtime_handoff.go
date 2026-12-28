@@ -199,7 +199,7 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 	if absent {
 		runtime = worker.Spec.DeploymentRuntime()
 	}
-	if !absent && (actual.InstanceID == "" || runtime == "" || !backend.ValidRuntime(runtime)) {
+	if !absent && (actual.InstanceID == "" || runtime == "" || !backend.ValidProcessRuntime(runtime)) {
 		writeError(w, 409, "current Worker backend identity unavailable")
 		return
 	}
@@ -211,7 +211,7 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 		}
 		start = service.WorkerStart{InstanceID: wb.Name() + "/" + actual.InstanceID, Runtime: service.WorkerHarnessRuntime(runtime)}
 	}
-	if op := current.Handoff; op != nil && op.Phase != "completed" && (absent || actual.HandoffLabel != op.TargetLabel() || actual.Runtime != op.TargetRuntime || (actual.Status != backend.StatusStopped && actual.Status != backend.StatusFailed)) {
+	if op := current.Handoff; op != nil && op.Phase != "completed" && (absent || actual.HandoffLabel != op.TargetLabel() || !actual.MatchesRuntime(op.TargetRuntime) || (actual.Status != backend.StatusStopped && actual.Status != backend.StatusFailed)) {
 		writeError(w, 409, "handoff target changed before replacement")
 		return
 	}
@@ -274,7 +274,7 @@ func (h *WorkerMatrixHandler) handoffTargetFailure(ctx context.Context, name str
 		return ""
 	}
 	status, err := wb.Status(ctx, name)
-	if err != nil || status == nil || status.HandoffLabel != op.TargetLabel() || status.Runtime != op.TargetRuntime {
+	if err != nil || status == nil || status.HandoffLabel != op.TargetLabel() || !status.MatchesRuntime(op.TargetRuntime) {
 		return ""
 	}
 	switch status.Status {

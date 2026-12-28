@@ -25,6 +25,7 @@ import (
 
 const (
 	accountVolume      = "codex-account"
+	labelSubscription  = "agentteams.io/subscription"
 	accountClaimLabel  = "agentteams.io/native-account"
 	claimUIDAnnotation = "agentteams.io/codex-claim-uid"
 )
@@ -42,10 +43,27 @@ type podAccountClient struct {
 	config *rest.Config
 }
 
+func (k *K8sBackend) accountImage(harness string) string {
+	switch harness {
+	case RuntimeCodex:
+		return k.config.CodexWorkerImage
+	case RuntimeQwenPaw:
+		return k.config.QwenChatGPTImage
+	case RuntimeDeepSeekHarness:
+		return k.config.DSHChatGPTImage
+	case RuntimeQoder:
+		return k.config.QoderSubscriptionImage
+	case RuntimeAntigravity:
+		return k.config.AntigravityImage
+	}
+	return ""
+}
+
 func (k *K8sBackend) validateAccountImage(profile, image string) error {
-	trusted := k.config.AccountImages[profile]
+	harness, _ := v1beta1.RuntimeFields(profile)
+	trusted := k.accountImage(harness)
 	if !IsSubscription(profile) || strings.TrimSpace(trusted) == "" || k.config.AccountStorageClass == "" {
-		return fmt.Errorf("Kubernetes %s requires an operator-configured account image and storage class", profile)
+		return fmt.Errorf("Kubernetes %s requires a configured Harness image and storage class", harness)
 	}
 	if image != "" && image != trusted {
 		return errors.New("native account requires the operator-configured harness image")
@@ -64,29 +82,29 @@ func (k *K8sBackend) accountIdentity(manager bool, name string) (pod, sa, kind, 
 	return k.workerPodName(name), k.workerNamePrefix() + name, "Worker", v1beta1.LabelWorker
 }
 
-func (k *K8sBackend) prepareAccountMember(req *CreateRequest) error {
-	if err := k.validateAccountImage(req.Runtime, req.Image); err != nil {
+func (k *K8sBackend) prepareAccountMember(req *CreateRequest, profile string) error {
+	if err := k.validateAccountImage(profile, req.Image); err != nil {
 		return err
 	}
-	var profile, image string
+	var harness, service, image string
 	manager := false
 	switch o := req.Owner.(type) {
 	case *v1beta1.Worker:
 		if o == nil {
 			return errAccountUnavailable
 		}
-		profile, image = o.Spec.DeploymentRuntime(), o.Spec.Image
+		harness, service, image = o.Spec.Runtime, o.Spec.Subscription, o.Spec.Image
 	case *v1beta1.Manager:
-		if o == nil || WorkerSubscription(req.Runtime) {
+		if o == nil || WorkerSubscription(profile) {
 			return errAccountUnavailable
 		}
 		manager = true
-		profile, image = o.Spec.DeploymentRuntime(), o.Spec.Image
+		harness, service, image = o.Spec.Runtime, o.Spec.Subscription, o.Spec.Image
 	default:
 		return errAccountUnavailable
 	}
 	o := req.Owner
-	if o.GetUID() == "" || req.Name == "" || o.GetName() != req.Name || o.GetNamespace() != k.namespace || o.GetDeletionTimestamp() != nil || profile != req.Runtime || k.config.ControllerName == "" || o.GetLabels()[v1beta1.LabelController] != k.config.ControllerName {
+	if o.GetUID() == "" || req.Name == "" || o.GetName() != req.Name || o.GetNamespace() != k.namespace || o.GetDeletionTimestamp() != nil || harness != req.Runtime || service != req.Subscription || k.config.ControllerName == "" || o.GetLabels()[v1beta1.LabelController] != k.config.ControllerName {
 		return errAccountUnavailable
 	}
 	pod, sa, _, _ := k.accountIdentity(manager, req.Name)
@@ -97,7 +115,7 @@ func (k *K8sBackend) prepareAccountMember(req *CreateRequest) error {
 	if err := k.validateAccountImage(profile, image); err != nil {
 		return err
 	}
-	req.Image = k.config.AccountImages[profile]
+	req.Image = k.accountImage(harness)
 	req.ServiceAccountName = sa
 	return nil
 }
@@ -134,7 +152,7 @@ func (k *K8sBackend) attachAccount(ctx context.Context, pod *corev1.Pod, profile
 	}
 	_, _, _, label := k.accountIdentity(ref.Kind == "Manager", ref.Name)
 	pod.Spec.EnableServiceLinks = new(bool)
-	pod.Labels[v1beta1.LabelRuntime] = profile
+
 	pod.Labels[label] = ref.Name
 	pod.Labels[v1beta1.LabelController] = k.config.ControllerName
 	name := nativeVolume(profile, string(ref.UID))
@@ -289,9 +307,10 @@ func (k *K8sBackend) SubscriptionLogin(ctx context.Context, profile string, mana
 	defer cancel()
 	pods := k.client.Pods(k.namespace)
 	p, err := pods.Get(ctx, podName, metav1.GetOptions{})
+	harness, service := v1beta1.RuntimeFields(profile)
 	if err != nil || p.UID == "" || p.DeletionTimestamp != nil || p.Status.Phase != corev1.PodRunning || !isolatedAccountPod(p, profile, true) ||
-		p.Labels[v1beta1.LabelController] != k.config.ControllerName || p.Labels[v1beta1.LabelRuntime] != profile || p.Labels[label] != name ||
-		p.Spec.ServiceAccountName != sa || accountContainer(p).Image != k.config.AccountImages[profile] {
+		p.Labels[v1beta1.LabelController] != k.config.ControllerName || p.Labels[v1beta1.LabelRuntime] != harness || p.Labels[labelSubscription] != service || p.Labels[label] != name ||
+		p.Spec.ServiceAccountName != sa || accountContainer(p).Image != k.accountImage(harness) {
 		return LoginResult{}, errAccountUnavailable
 	}
 	ref := metav1.GetControllerOf(p)
@@ -333,7 +352,7 @@ func (k *K8sBackend) SubscriptionLogin(ctx context.Context, profile string, mana
 // before dispatch so a replacement cannot receive a stale logout or login.
 func (c *podAccountClient) accountAction(ctx context.Context, p *corev1.Pod, action, ticket, code string) ([]byte, error) {
 	python := "/opt/venv/bin/python"
-	if BrowserSubscription(p.Labels[v1beta1.LabelRuntime]) {
+	if harness := p.Labels[v1beta1.LabelRuntime]; harness == RuntimeQwenPaw || harness == RuntimeDeepSeekHarness {
 		python = "/opt/at/venv/bin/python"
 	}
 	cmd := []string{"/bin/sh", "-c", `[ "$AGENTTEAMS_ACCOUNT_POD_UID" = "$1" ] && exec "$4" -I /opt/at/account.py "$2" "$3"`, "native-account", string(p.UID), action, ticket, python}

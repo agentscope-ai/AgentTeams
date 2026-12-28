@@ -661,14 +661,11 @@ func (c *Config) usesMinIOStorage() bool {
 
 func (c *Config) K8sConfig() backend.K8sConfig {
 	return backend.K8sConfig{
-		Namespace: c.K8sNamespace,
-		AccountImages: map[string]string{
-			backend.RuntimeChatGPT:           os.Getenv("AGENTTEAMS_K8S_CODEX_ACCOUNT_IMAGE"),
-			backend.RuntimeQwenChatGPT:       os.Getenv("AGENTTEAMS_K8S_QWENPAW_CHATGPT_IMAGE"),
-			backend.RuntimeDSHChatGPT:        os.Getenv("AGENTTEAMS_K8S_DEEPSEEK_CHATGPT_IMAGE"),
-			backend.RuntimeQoderSubscription: os.Getenv("AGENTTEAMS_K8S_QODER_SUBSCRIPTION_IMAGE"),
-			backend.RuntimeAntigravity:       os.Getenv("AGENTTEAMS_K8S_ANTIGRAVITY_IMAGE"),
-		},
+		Namespace:                  c.K8sNamespace,
+		QwenChatGPTImage:           os.Getenv("AGENTTEAMS_QWENPAW_CHATGPT_IMAGE"),
+		DSHChatGPTImage:            os.Getenv("AGENTTEAMS_DEEPSEEK_CHATGPT_IMAGE"),
+		QoderSubscriptionImage:     os.Getenv("AGENTTEAMS_QODER_SUBSCRIPTION_IMAGE"),
+		AntigravityImage:           os.Getenv("AGENTTEAMS_ANTIGRAVITY_IMAGE"),
 		AccountStorageClass:        envOrDefault("AGENTTEAMS_K8S_ACCOUNT_STORAGE_CLASS", os.Getenv("AGENTTEAMS_K8S_CODEX_ACCOUNT_STORAGE_CLASS")),
 		AccountSize:                envOrDefault("AGENTTEAMS_K8S_ACCOUNT_SIZE", envOrDefault("AGENTTEAMS_K8S_CODEX_ACCOUNT_SIZE", "1Gi")),
 		WorkerImage:                envOrDefault("AGENTTEAMS_WORKER_IMAGE", "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-openclaw:v1.2.8"),

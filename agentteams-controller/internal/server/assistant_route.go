@@ -22,10 +22,7 @@ type assistantRoute struct {
 }
 
 func (h *AssistantHandler) reader() client.Reader {
-	if h.deps.APIReader != nil {
-		return h.deps.APIReader
-	}
-	return h.deps.Client
+	return depsServiceFirstReader(h.deps)
 }
 
 func (h *AssistantHandler) route(r *http.Request) (assistantRoute, error) {

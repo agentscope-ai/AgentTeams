@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -82,7 +83,16 @@ func (h *Handler) listLoops(w http.ResponseWriter, r *http.Request) {
 			callerTeam, callerID = c.TeamUID, c.ActorID
 		}
 	}
-	list, err := h.Store.ListLoops(r.Context(), r.URL.Query().Get("project_uid"), r.URL.Query().Get("team_uid"), r.URL.Query().Get("status"), callerTeam, callerID, limit)
+	// A project filter may be a uid, legacy key, or alias; resolve it to the
+	// canonical uid so key-addressed loop queries (TeamHarness loopflow) see
+	// the loop rows created under the project's ULID. An ambiguous key/alias
+	// is a typed 409, never a first-row guess.
+	projectRef, perr := h.resolveProjectRef(r.Context(), r, r.URL.Query().Get("project_uid"))
+	if perr != nil {
+		writeTaskError(w, perr)
+		return
+	}
+	list, err := h.Store.ListLoops(r.Context(), projectRef, r.URL.Query().Get("team_uid"), r.URL.Query().Get("status"), callerTeam, callerID, limit)
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -203,7 +213,12 @@ func (h *Handler) listEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	projectRef := r.URL.Query().Get("project_uid")
 	if projectRef != "" {
-		if p, perr := h.Store.GetProjectByRef(r.Context(), projectRef); perr == nil && p != nil {
+		p, perr := h.Store.GetProjectByRef(r.Context(), projectRef, CallerProjectRefScope(CallerFromRequest(r)))
+		if perr != nil && !errors.Is(perr, ErrProjectNotFound) {
+			writeTaskError(w, perr)
+			return
+		}
+		if perr == nil && p != nil {
 			projectRef = p.UID
 		}
 	}

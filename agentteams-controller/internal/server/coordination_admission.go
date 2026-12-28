@@ -40,6 +40,9 @@ func (h *CoordinationHandler) enqueue(ctx context.Context, event coordinationEve
 	event.External, event.EligibleAssignees = false, nil
 	resolved, err := h.resolve(ctx, event, caller)
 	if err != nil {
+		if errors.Is(err, ErrProjectRefAmbiguous) {
+			return fail(409, "project reference is ambiguous")
+		}
 		if errors.Is(err, errCoordinationRejected) {
 			return fail(403, "coordination event rejected")
 		}
@@ -76,6 +79,9 @@ func (h *CoordinationHandler) enqueue(ctx context.Context, event coordinationEve
 		return receipt, err
 	}
 	if err := h.registerHandoffTasks(ctx, resolved); err != nil {
+		if errors.Is(err, ErrProjectRefUnresolved) {
+			return fail(400, "project id does not resolve to a project")
+		}
 		if errors.Is(err, errCoordinationRejected) {
 			return fail(400, "invalid main task requests")
 		}

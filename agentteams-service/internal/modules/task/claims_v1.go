@@ -27,11 +27,18 @@ type ClaimsV1 struct {
 	// OwnerHuman is the signed owner identity of an assistant external agent
 	// (see Claims).
 	OwnerHuman string
-	ProjectUID string
-	RequestID  string
-	TraceID    string
-	TokenJTI   string
-	IssuedAt   int64
+	// ExternalAgentRole is the canonical worker|secretary role (see Claims).
+	ExternalAgentRole string
+	// PrincipalUID is the service-issued worker_uid the controller signs for
+	// a worker actor (X-Atf-Principal-UID, see Claims). Appended after the
+	// ea-role line, matching the controller's canonical order; empty keeps
+	// non-worker claims byte-identical.
+	PrincipalUID string
+	ProjectUID   string
+	RequestID    string
+	TraceID      string
+	TokenJTI     string
+	IssuedAt     int64
 	// Human mirrors the controller's X-Atf-Human attestation (privileged
 	// human caller: Human CR permissionLevel 1). Signed in the v2
 	// canonical; false keeps the legacy canonical byte-identical so
@@ -57,6 +64,12 @@ func (c ClaimsV1) Canonical() string {
 	}
 	if c.OwnerHuman != "" {
 		base += "\nowner:" + c.OwnerHuman
+	}
+	if c.ExternalAgentRole != "" {
+		base += "\nea-role:" + c.ExternalAgentRole
+	}
+	if c.PrincipalUID != "" {
+		base += "\nprincipal:" + c.PrincipalUID
 	}
 	return base
 }
@@ -165,14 +178,19 @@ func (v *ClaimsVerifier) Verify(r *http.Request) error {
 		c := ClaimsV1{
 			Audience: audience, ActorType: r.Header.Get("X-Atf-Actor-Type"), ActorID: r.Header.Get("X-Atf-Actor"),
 			OnBehalfOf: r.Header.Get("X-Atf-On-Behalf-Of"), TeamID: r.Header.Get("X-Atf-Team"),
-			Teams:      splitTeamsHeader(r.Header.Get("X-Atf-Teams")),
-			OwnerHuman: r.Header.Get("X-Atf-Owner-Human"),
-			ProjectUID: r.Header.Get("X-Atf-Project"), RequestID: r.Header.Get("X-Request-Id"),
+			Teams:             splitTeamsHeader(r.Header.Get("X-Atf-Teams")),
+			OwnerHuman:        r.Header.Get("X-Atf-Owner-Human"),
+			ExternalAgentRole: r.Header.Get("X-Atf-External-Agent-Role"),
+			PrincipalUID:      r.Header.Get("X-Atf-Principal-UID"),
+			ProjectUID:        r.Header.Get("X-Atf-Project"), RequestID: r.Header.Get("X-Request-Id"),
 			TraceID: r.Header.Get("X-Trace-Id"), TokenJTI: r.Header.Get("X-Atf-Token-Jti"), IssuedAt: issued,
 			Human: r.Header.Get("X-Atf-Human") == "1",
 		}
 		if c.ActorID == "" {
 			return ErrClaims
+		}
+		if err := validateExternalAgentRoleClaims(c.ExternalAgentRole, c.OwnerHuman); err != nil {
+			return err
 		}
 		ok := false
 		for _, s := range secrets {
@@ -212,7 +230,7 @@ type verifiedHeadersKey struct{}
 var canonicalIdentityHeaders = []string{
 	"X-Atf-Audience", "X-Atf-Actor-Type", "X-Atf-Actor", "X-Atf-On-Behalf-Of",
 	"X-Atf-Team", "X-Atf-Teams", "X-Atf-Project", "X-Request-Id", "X-Trace-Id", "X-Atf-Token-Jti", "X-Atf-Issued-At",
-	"X-Atf-Human", "X-Atf-Owner-Human",
+	"X-Atf-Human", "X-Atf-Owner-Human", "X-Atf-External-Agent-Role", "X-Atf-Principal-UID",
 }
 
 func withVerifiedHeaders(r *http.Request) *http.Request {

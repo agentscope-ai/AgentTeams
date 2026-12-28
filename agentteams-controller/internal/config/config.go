@@ -25,6 +25,11 @@ import (
 type Config struct {
 	// Controller core
 	KubeMode        string // "embedded" or "incluster"
+	// KineEnabled selects whether the embedded kine/etcd + kube-apiserver
+	// stack is started (AGENTTEAMS_KINE, default on). R3-2 P1 adds the
+	// switch; the off path is guarded fail-fast until P7 completes the
+	// no-kine startup. Unrecognized values keep kine enabled (fail-safe).
+	KineEnabled bool
 	DataDir         string
 	HTTPAddr        string
 	MetricsBindAddr string
@@ -65,6 +70,46 @@ type Config struct {
 	// Internal API: shared bearer for service→controller calls.
 	// Empty disables the /internal/v1 surface entirely.
 	InternalToken string
+	// ExternalAgentBackend selects the ExternalAgent persistence authority:
+	//
+	//	"cr"      (default) legacy ExternalAgent CRDs, the rollback path;
+	//	"service" res.external_agents through the service internal API. R3
+	//	          sets this. If the service is unreachable every EA read/write
+	//	          and bt- authentication fails closed; there is no CR fallback.
+	//	"auto"    service when AGENTTEAMS_SERVICE_URL and
+	//	          AGENTTEAMS_INTERNAL_TOKEN are both set, otherwise cr.
+	//
+	// The public /api/v1/agents contract (authz, Matrix registration/rooms,
+	// join-code minting) stays in the controller in every mode.
+	ExternalAgentBackend string
+	// AuthBackend selects how the controller authenticates bearer tokens
+	// (R3-2 P3 / 0.5b). Parsed from AGENTTEAMS_AUTH_BACKEND:
+	//
+	//	"auto"    (default) k8s TokenReview when a REST config exists,
+	//	          otherwise the service subject-token backend when
+	//	          AGENTTEAMS_SERVICE_URL is set. If neither is available
+	//	          startup fails (fail-closed); authentication is never
+	//	          silently disabled.
+	//	"k8s"     K8s SA TokenReview + Matrix + EA binding tokens.
+	//	          Requires a REST config.
+	//	"service" at1. subject tokens verified by the service
+	//	          /internal/v1/identity face (AGENTTEAMS_SERVICE_AUTH_SECRET).
+	//	          Requires AGENTTEAMS_SERVICE_URL + AGENTTEAMS_INTERNAL_TOKEN.
+	AuthBackend string
+	// ReconcileDriverEnabled selects the R3-2 P4 ServiceReconcileDriver:
+	// poll GET /internal/v1/reconcile/snapshot and dispatch intents
+	// instead of relying on CR watches. Default off (CR watch path);
+	// with AGENTTEAMS_KINE=off the driver is the only reconcile event
+	// source, so enabling it is required for KINE=off.
+	ReconcileDriverEnabled bool
+	// ReconcilePollInterval is the driver poll period
+	// (AGENTTEAMS_RECONCILE_POLL_INTERVAL, default 15s).
+	ReconcilePollInterval time.Duration
+	// ResourceProjectorEnabled gates the CR→service ResourceProjector
+	// (R3-2 P6). Default true (current behavior); AGENTTEAMS_KINE=off
+	// disables it unconditionally — the projector is a CR read source
+	// that must not run without an apiserver.
+	ResourceProjectorEnabled bool
 	// ServiceURL is the agentteams-service root used for observation
 	// writeback. Empty disables the status pusher. When unified entry is
 	// enabled it also selects the service as the /api backend (see the
@@ -108,7 +153,11 @@ type Config struct {
 	// service write API. Scoped Worker PUT stays on the controller.
 	ServiceWorkerWriteCutover bool
 	// ServiceModelAccessTableCutover routes ModelAccessTable CRUD/read to the
-	// service API. Off keeps the legacy CRD path.
+	// service API. R3-1 default: ON — the grant tables live in
+	// res.model_access_tables and the controller's indirect grant resolution
+	// reads them through the service too. Set
+	// AGENTTEAMS_SERVICE_MODEL_ACCESS_TABLE_CUTOVER=false only for rollback
+	// to the legacy ModelAccessTable CRD path.
 	ServiceModelAccessTableCutover bool
 
 	// UnifiedEntryEnabled turns on the single-entry front door: the
@@ -259,6 +308,13 @@ type Config struct {
 	ManagerWorkspaceDir string // e.g. ~/agentteams-manager — mounted as /root/manager-workspace
 	HostShareDir        string // e.g. ~/ — mounted as /host-share
 	ManagerConsolePort  string // host port for manager console (default: 18888)
+
+	// Docker worker console host ports (embedded mode). The controller picks a
+	// random host port in this inclusive range for each worker console binding
+	// (AGENTTEAMS_CONSOLE_PORT). Defaults: 10000..20000. Sourced from
+	// AGENTTEAMS_CONSOLE_HOST_PORT_MIN / AGENTTEAMS_CONSOLE_HOST_PORT_MAX.
+	ConsoleHostPortMin int
+	ConsoleHostPortMax int
 
 	// Pre-generated Manager secrets (from install script env)
 	ManagerPassword   string // Matrix password for manager user
@@ -440,6 +496,11 @@ func LoadConfig() *Config {
 	storageBucket := envOrDefault("AGENTTEAMS_FS_BUCKET", "agentteams-storage")
 	defaultStoragePrefix := "agentteams/" + storageBucket
 
+	consoleHostPortMin, consoleHostPortMax, rangeErr := consoleHostPortRange()
+	if rangeErr != nil {
+		panic(fmt.Sprintf("invalid worker console host port range: %v", rangeErr))
+	}
+
 	taskForgeURL := strings.TrimRight(strings.TrimSpace(os.Getenv("AGENTTEAMS_TASKFORGE_URL")), "/")
 	taskForgeSecret := os.Getenv("AGENTTEAMS_TASKFORGE_CLAIMS_SECRET")
 	taskForgeAudience := "agentteams-service"
@@ -466,6 +527,7 @@ func LoadConfig() *Config {
 
 	cfg := &Config{
 		KubeMode:        kubeMode,
+		KineEnabled:     parseKineEnabled(os.Getenv("AGENTTEAMS_KINE")),
 		DataDir:         dataDir,
 		HTTPAddr:        envOrDefault("AGENTTEAMS_HTTP_ADDR", ":8090"),
 		MetricsBindAddr: metricsBindAddr,
@@ -476,8 +538,10 @@ func LoadConfig() *Config {
 		ResourcePrefix:     resourcePrefix,
 		ResourceAutoPrefix: resourceAutoPrefix,
 
-		SocketPath:      envOrDefault("AGENTTEAMS_PROXY_SOCKET", "/var/run/docker.sock"),
-		ContainerPrefix: containerPrefix,
+		SocketPath:         envOrDefault("AGENTTEAMS_PROXY_SOCKET", "/var/run/docker.sock"),
+		ContainerPrefix:    containerPrefix,
+		ConsoleHostPortMin: consoleHostPortMin,
+		ConsoleHostPortMax: consoleHostPortMax,
 
 		AuthAudience: firstNonEmpty(
 			os.Getenv("AGENTTEAMS_AUTH_AUDIENCE"),
@@ -486,9 +550,18 @@ func LoadConfig() *Config {
 		AuthTokenExpirationSeconds: int64(envOrDefaultInt("AGENTTEAMS_AUTH_TOKEN_EXPIRATION_SECONDS", int(backend.DefaultAuthTokenExpirationSeconds))),
 		PromptOriginPublicKey:      os.Getenv("AGENTTEAMS_PROMPT_ORIGIN_PUBLIC_KEY"),
 
-		InternalToken:  os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
-		ServiceURL:     os.Getenv("AGENTTEAMS_SERVICE_URL"),
-		ReMeServiceURL: os.Getenv("AGENTTEAMS_CONTROLLER_REME_SERVICE_URL"),
+		InternalToken:        os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
+		ExternalAgentBackend: strings.ToLower(strings.TrimSpace(os.Getenv("AGENTTEAMS_EXTERNAL_AGENT_BACKEND"))),
+		AuthBackend:          parseAuthBackend(os.Getenv("AGENTTEAMS_AUTH_BACKEND")),
+		ServiceURL:           os.Getenv("AGENTTEAMS_SERVICE_URL"),
+		ReMeServiceURL:       os.Getenv("AGENTTEAMS_CONTROLLER_REME_SERVICE_URL"),
+
+		// With AGENTTEAMS_KINE=off the reconcile driver is the only
+		// reconcile event source (R3-2 P4/P7); default it on in that
+		// mode unless explicitly set.
+		ReconcileDriverEnabled: envBoolDefault("AGENTTEAMS_RECONCILE_DRIVER_ENABLED", kineOffDefault()),
+		ReconcilePollInterval:  parseReconcilePollInterval(os.Getenv("AGENTTEAMS_RECONCILE_POLL_INTERVAL")),
+		ResourceProjectorEnabled: envBoolDefault("AGENTTEAMS_RESOURCE_PROJECTOR_ENABLED", true),
 
 		ReMeAutoProvision:              envBoolDefault("AGENTTEAMS_CONTROLLER_REME_AUTO_PROVISION", false),
 		ServiceManagerCutover:          envBoolDefault("AGENTTEAMS_SERVICE_MANAGER_CUTOVER", false),
@@ -498,7 +571,7 @@ func LoadConfig() *Config {
 		ServiceHumanWriteCutover:       envBoolDefault("AGENTTEAMS_SERVICE_HUMAN_WRITE_CUTOVER", false),
 		ServiceTeamWriteCutover:        envBoolDefault("AGENTTEAMS_SERVICE_TEAM_WRITE_CUTOVER", false),
 		ServiceWorkerWriteCutover:      envBoolDefault("AGENTTEAMS_SERVICE_WORKER_WRITE_CUTOVER", false),
-		ServiceModelAccessTableCutover: envBoolDefault("AGENTTEAMS_SERVICE_MODEL_ACCESS_TABLE_CUTOVER", false),
+		ServiceModelAccessTableCutover: envBoolDefault("AGENTTEAMS_SERVICE_MODEL_ACCESS_TABLE_CUTOVER", true),
 
 		UnifiedEntryEnabled: envBool("AGENTTEAMS_UNIFIED_ENTRY_ENABLED"),
 		EntryInternalURL:    os.Getenv("AGENTTEAMS_ENTRY_INTERNAL_URL"),
@@ -797,6 +870,8 @@ func (c *Config) DockerConfig() backend.DockerConfig {
 		OpenCodeWorkerImage:        envOrDefault("AGENTTEAMS_OPENCODE_WORKER_IMAGE", ""),
 		ClaudeCodeWorkerImage:      os.Getenv("AGENTTEAMS_CLAUDECODE_WORKER_IMAGE"),
 		DefaultNetwork:             envOrDefault("AGENTTEAMS_DOCKER_NETWORK", "agentteams-net"),
+		ConsoleHostPortMin:         c.ConsoleHostPortMin,
+		ConsoleHostPortMax:         c.ConsoleHostPortMax,
 	}
 }
 
@@ -912,6 +987,74 @@ func envOrDefaultInt(key string, defaultVal int) int {
 		}
 	}
 	return defaultVal
+}
+
+// consoleHostPortRange reads and validates the deployment-level Docker worker
+// console host-port range. Missing values keep the historical 10000..20000
+// range; malformed or out-of-range values fail Controller startup instead of
+// silently returning to the defaults.
+func consoleHostPortRange() (int, int, error) {
+	minPort, err := consoleHostPortEnv("AGENTTEAMS_CONSOLE_HOST_PORT_MIN", backend.DefaultConsoleHostPortMin)
+	if err != nil {
+		return 0, 0, err
+	}
+	maxPort, err := consoleHostPortEnv("AGENTTEAMS_CONSOLE_HOST_PORT_MAX", backend.DefaultConsoleHostPortMax)
+	if err != nil {
+		return 0, 0, err
+	}
+	if minPort > maxPort {
+		return 0, 0, fmt.Errorf("AGENTTEAMS_CONSOLE_HOST_PORT_MIN (%d) must be <= AGENTTEAMS_CONSOLE_HOST_PORT_MAX (%d)", minPort, maxPort)
+	}
+	return minPort, maxPort, nil
+}
+
+func consoleHostPortEnv(key string, defaultVal int) (int, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return defaultVal, nil
+	}
+	port, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be an integer, got %q", key, raw)
+	}
+	if port < 1 || port > 65535 {
+		return 0, fmt.Errorf("%s must be within 1..65535, got %d", key, port)
+	}
+	return port, nil
+}
+
+// parseKineEnabled parses AGENTTEAMS_KINE. Only an explicit off token
+// disables kine; empty or unrecognized values keep it enabled so a typo
+// cannot silently drop the embedded apiserver.
+func parseKineEnabled(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "off", "0", "false", "no":
+		return false
+	default:
+		return true
+	}
+}
+
+// parseAuthBackend parses AGENTTEAMS_AUTH_BACKEND. Empty or unrecognized
+// values fall back to "auto" (the k8s-first selection); initAuth rejects
+// an unknown backend explicitly so a typo cannot silently change the
+// authentication authority.
+func parseAuthBackend(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "k8s", "service", "auto":
+		return strings.ToLower(strings.TrimSpace(v))
+	default:
+		return "auto"
+	}
+}
+
+// parseReconcilePollInterval parses AGENTTEAMS_RECONCILE_POLL_INTERVAL.
+// Empty or invalid values keep the 15s default.
+func parseReconcilePollInterval(v string) time.Duration {
+	if d, err := time.ParseDuration(strings.TrimSpace(v)); err == nil && d > 0 {
+		return d
+	}
+	return 15 * time.Second
 }
 
 func envBool(key string) bool {
@@ -1179,5 +1322,16 @@ func (c *Config) AgentConfig() agentconfig.Config {
 		CMSProject:         c.CMSProject,
 		CMSWorkspace:       c.CMSWorkspace,
 		CMSServiceName:     c.CMSServiceName,
+	}
+}
+
+// kineOffDefault reports whether AGENTTEAMS_KINE is explicitly set to an
+// off token (off/0/false/no); empty or unrecognized values keep kine on.
+func kineOffDefault() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AGENTTEAMS_KINE"))) {
+	case "off", "0", "false", "no":
+		return true
+	default:
+		return false
 	}
 }

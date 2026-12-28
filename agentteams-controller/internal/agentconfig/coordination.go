@@ -34,18 +34,29 @@ const (
 
 // InjectCoordinationContext inserts the team-context block into AGENTS.md content.
 // It replaces any existing team-context block, or appends after the builtin-end marker.
+//
+// The output is canonical: re-injecting the same context produces the same
+// bytes. Governance files are re-rendered on every reconcile, so re-adding the
+// block must not accumulate blank lines around it.
 func InjectCoordinationContext(agentsContent string, ctx CoordinationContext) string {
-	block := buildCoordinationBlock(ctx)
+	block := strings.Trim(buildCoordinationBlock(ctx), "\n")
 	cleaned := removeCoordinationBlock(agentsContent)
 
-	if strings.Contains(cleaned, BuiltinEnd) {
-		idx := strings.LastIndex(cleaned, BuiltinEnd)
-		before := cleaned[:idx+len(BuiltinEnd)]
-		after := cleaned[idx+len(BuiltinEnd):]
-		return before + "\n" + block + after
+	if idx := strings.LastIndex(cleaned, BuiltinEnd); idx >= 0 {
+		before := strings.TrimRight(cleaned[:idx+len(BuiltinEnd)], "\n")
+		after := strings.Trim(cleaned[idx+len(BuiltinEnd):], "\n")
+		out := before + "\n\n" + block + "\n"
+		if after != "" {
+			out += "\n" + after + "\n"
+		}
+		return out
 	}
 
-	return strings.TrimRight(cleaned, "\n") + "\n" + block
+	before := strings.TrimRight(cleaned, "\n")
+	if before == "" {
+		return block + "\n"
+	}
+	return before + "\n\n" + block + "\n"
 }
 
 func buildCoordinationBlock(ctx CoordinationContext) string {

@@ -180,6 +180,43 @@ func TestAuthorizer_TeamLeaderOwnTeam(t *testing.T) {
 	}
 }
 
+// TestAuthorizer_TeamLeaderHumanListOnly pins the Leader DM admission
+// boundary: a Team Leader may list the Human registry (the handler scopes
+// the rows to L1 humans, its own Team's admin/humanMembers and humans whose
+// accessibleTeams covers that Team), but reading one Human or writing any
+// Human stays admin/manager only. L2 humans remain outside the registry
+// read, exactly as before.
+func TestAuthorizer_TeamLeaderHumanListOnly(t *testing.T) {
+	az := NewAuthorizer()
+	leader := &CallerIdentity{Role: RoleTeamLeader, Username: "alpha-lead", Team: "alpha-team"}
+
+	if err := az.Authorize(leader, AuthzRequest{Action: ActionList, ResourceKind: "human"}); err != nil {
+		t.Errorf("team-leader list humans should be allowed: %v", err)
+	}
+	for _, action := range []Action{ActionGet, ActionCreate, ActionUpdate, ActionDelete} {
+		if err := az.Authorize(leader, AuthzRequest{Action: action, ResourceKind: "human", ResourceName: "alice"}); err == nil {
+			t.Errorf("team-leader %s human must be denied", action)
+		}
+	}
+
+	// Admin/Manager keep full registry access.
+	for _, role := range []string{RoleAdmin, RoleManager} {
+		caller := &CallerIdentity{Role: role, Username: "operator"}
+		if err := az.Authorize(caller, AuthzRequest{Action: ActionList, ResourceKind: "human"}); err != nil {
+			t.Errorf("%s list humans should stay allowed: %v", role, err)
+		}
+		if err := az.Authorize(caller, AuthzRequest{Action: ActionUpdate, ResourceKind: "human", ResourceName: "alice"}); err != nil {
+			t.Errorf("%s update humans should stay allowed: %v", role, err)
+		}
+	}
+
+	// L2 humans were and remain denied the Human registry read.
+	if err := az.Authorize(&CallerIdentity{Role: RoleHuman, Username: "alice", Teams: []string{"alpha-team"}},
+		AuthzRequest{Action: ActionList, ResourceKind: "human"}); err == nil {
+		t.Error("L2 human list humans should remain denied")
+	}
+}
+
 func TestAuthorizer_GatewayResourceL1Only(t *testing.T) {
 	az := NewAuthorizer()
 

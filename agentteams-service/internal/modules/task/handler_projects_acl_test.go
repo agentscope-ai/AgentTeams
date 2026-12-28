@@ -15,6 +15,17 @@ import (
 const projectRowQueryUID = "SELECT project_uid, project_key, owner_scope, COALESCE(owner_team_id, ''), name, status, created_by_type, created_by_id, pause_sources_json, version, created_at, updated_at, COALESCE(metadata_json, '{}'), COALESCE(origin_room_id, '') FROM projects WHERE project_uid = ?"
 const projectRowQueryKey = "SELECT project_uid, project_key, owner_scope, COALESCE(owner_team_id, ''), name, status, created_by_type, created_by_id, pause_sources_json, version, created_at, updated_at, COALESCE(metadata_json, '{}'), COALESCE(origin_room_id, '') FROM projects WHERE project_key = ?"
 
+// projectAliasQuery is the work.project_aliases fallback GetProjectByRef runs
+// after the uid and key passes both miss (legacy alias read path).
+const projectAliasQuery = "SELECT project_uid FROM project_aliases WHERE alias_key = ?"
+
+// expectProjectAliasMiss mocks the alias fallback answering "no alias".
+func expectProjectAliasMiss(mock sqlmock.Sqlmock, ref string) {
+	mock.ExpectQuery(regexp.QuoteMeta(projectAliasQuery)).
+		WithArgs(ref).
+		WillReturnRows(sqlmock.NewRows([]string{"project_uid"}))
+}
+
 var projectRowCols = []string{
 	"project_uid", "project_key", "owner_scope", "owner_team_id", "name", "status",
 	"created_by_type", "created_by_id", "pause_sources_json", "version", "created_at", "updated_at",
@@ -135,6 +146,7 @@ func TestGetProjectUnknownReturns404(t *testing.T) {
 			mock.ExpectQuery(regexp.QuoteMeta(projectRowQueryKey)).
 				WithArgs("zz-miss").
 				WillReturnRows(sqlmock.NewRows(projectRowCols))
+			expectProjectAliasMiss(mock, "zz-miss")
 			req := httptest.NewRequest(http.MethodGet, "/internal/v1/projects/zz-miss", nil)
 			req.Header.Set("X-Atf-Actor-Type", tc.ctype)
 			req.Header.Set("X-Atf-Actor", tc.cid)

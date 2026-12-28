@@ -33,6 +33,7 @@ func teamAvatarKey(name string) string { return teamAvatarStoragePrefix + name }
 // humans whose accessibleTeams include the Team (the same audience that may
 // update the Team's workers); reads follow the Team read scope.
 type teamAvatarHandler struct {
+	resourceReader  *ServiceResourceReader
 	client          client.Client
 	namespace       string
 	oss             oss.StorageClient
@@ -60,7 +61,7 @@ func (h *teamAvatarHandler) teamForRequest(r *http.Request) (*v1beta1.Team, int,
 		return nil, http.StatusServiceUnavailable, "Kubernetes client unavailable"
 	}
 	var team v1beta1.Team
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &team); err != nil {
+	if err := h.getTeamCR(r.Context(), name, &team); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, http.StatusNotFound, "team not found"
 		}

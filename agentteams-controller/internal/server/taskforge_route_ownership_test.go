@@ -77,15 +77,22 @@ func testRouteOwnership(t *testing.T, gwOn, routesOn, listOn, r1 bool) {
 	listOwner := gwOn && (routesOn || listOn)
 	createOwner := gwOn && routesOn && !r1
 	metaOwner := gwOn && routesOn
-	loopOwner := gwOn && routesOn
+	// R3-1: loop control is service-native whenever the gateway is
+	// configured, independent of the task-route cutover. With no gateway
+	// the family stays registered but fails closed (503) instead of falling
+	// back to the retired Loop CRD path.
+	loopOwner := gwOn
 
 	type routeCase struct {
-		name     string
-		method   string
-		path     string
-		body     string
-		gateway  bool
-		upstream string
+		name    string
+		method  string
+		path    string
+		body    string
+		gateway bool
+		// failClosed marks a service-only family that must answer 503 (not
+		// 404 and not a legacy handler) when no gateway is configured.
+		failClosed bool
+		upstream   string
 	}
 	cases := []routeCase{
 		{name: "get task", method: http.MethodGet, path: "/api/v1/tasks/t1", gateway: legacyOwnsSix, upstream: "/internal/v1/tasks/t1"},
@@ -97,8 +104,14 @@ func testRouteOwnership(t *testing.T, gwOn, routesOn, listOn, r1 bool) {
 		{name: "list", method: http.MethodGet, path: "/api/v1/tasks", gateway: listOwner, upstream: "/internal/v1/tasks"},
 		{name: "create", method: http.MethodPost, path: "/api/v1/tasks", body: `{}`, gateway: createOwner, upstream: "/internal/v1/tasks"},
 		{name: "task meta write", method: http.MethodPut, path: "/api/v1/tasks/t1/meta", body: `{}`, gateway: metaOwner, upstream: "/internal/v1/tasks/t1/meta"},
-		{name: "loop pause", method: http.MethodPost, path: "/api/v1/loops/l1/pause", body: `{}`, gateway: loopOwner, upstream: "/internal/v1/loops/l1/pause"},
-		{name: "loop resume", method: http.MethodPost, path: "/api/v1/loops/l1/resume", body: `{}`, gateway: loopOwner, upstream: "/internal/v1/loops/l1/resume"},
+		{name: "loop list", method: http.MethodGet, path: "/api/v1/loops", gateway: loopOwner, failClosed: true, upstream: "/internal/v1/loops"},
+		{name: "loop get", method: http.MethodGet, path: "/api/v1/loops/l1", gateway: loopOwner, failClosed: true, upstream: "/internal/v1/loops/l1"},
+		{name: "loop create", method: http.MethodPost, path: "/api/v1/loops", body: `{}`, gateway: loopOwner, failClosed: true, upstream: "/internal/v1/loops"},
+		{name: "loop pause", method: http.MethodPost, path: "/api/v1/loops/l1/pause", body: `{}`, gateway: loopOwner, failClosed: true, upstream: "/internal/v1/loops/l1/pause"},
+		{name: "loop resume", method: http.MethodPost, path: "/api/v1/loops/l1/resume", body: `{}`, gateway: loopOwner, failClosed: true, upstream: "/internal/v1/loops/l1/resume"},
+		{name: "loop trigger", method: http.MethodPost, path: "/api/v1/loops/l1/trigger", body: `{}`, gateway: loopOwner, failClosed: true, upstream: "/internal/v1/loops/l1/trigger"},
+		{name: "loop occurrences", method: http.MethodGet, path: "/api/v1/loops/l1/occurrences", gateway: loopOwner, failClosed: true, upstream: "/internal/v1/loops/l1/occurrences"},
+		{name: "loop iterations", method: http.MethodGet, path: "/api/v1/loops/l1/iterations", gateway: loopOwner, failClosed: true, upstream: "/internal/v1/loops/l1/iterations"},
 	}
 
 	for _, tc := range cases {
@@ -136,8 +149,13 @@ func testRouteOwnership(t *testing.T, gwOn, routesOn, listOn, r1 bool) {
 				if gotPath != tc.upstream || gotMethod != tc.method {
 					t.Fatalf("upstream = %s %s, want %s %s", gotMethod, gotPath, tc.method, tc.upstream)
 				}
-			} else if after != before {
-				t.Fatalf("legacy owner expected, but upstream was called (%d -> %d)", before, after)
+			} else {
+				if after != before {
+					t.Fatalf("legacy owner expected, but upstream was called (%d -> %d)", before, after)
+				}
+				if tc.failClosed && rec.Code != http.StatusServiceUnavailable {
+					t.Fatalf("fail-closed loop family = %d body=%s, want 503", rec.Code, rec.Body.String())
+				}
 			}
 		})
 	}

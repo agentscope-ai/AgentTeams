@@ -55,10 +55,7 @@ func (h *ProjectHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Reque
 	actor := "admin:" + authzActor(caller)
 	if caller.Role != authpkg.RoleAdmin {
 		// The task lookup checks team scope. Membership alone cannot authorize a retry.
-		reader := h.configReader
-		if reader == nil {
-			reader = h.client
-		}
+		reader := h.serviceFirstReader()
 		var teams v1beta1.TeamList
 		if err := reader.List(r.Context(), &teams, client.InNamespace(h.namespace)); err != nil {
 			writeError(w, 503, "cannot verify team ownership")

@@ -44,7 +44,7 @@ from mcp.transport.route import _reply_route_from_requester
 _write_json = refs.proxy("_write_json")
 
 
-def _roomflow_room_meta(room_kind: str = "task_room", project_id: str = "") -> dict[str, Any]:
+def _roomflow_room_meta(room_kind: str = "task_room", project_id: str = "", project_key: str = "") -> dict[str, Any]:
     config = _load_runtime_config()
     team = _section(config, "team")
     meta: dict[str, Any] = {
@@ -55,6 +55,8 @@ def _roomflow_room_meta(room_kind: str = "task_room", project_id: str = "") -> d
     }
     if room_kind == "project_room" and project_id:
         meta["projectId"] = project_id
+        if project_key:
+            meta["projectKey"] = project_key
     team_name = str(team.get("name") or "").strip()
     if team_name:
         meta["teamName"] = team_name
@@ -120,6 +122,82 @@ def _write_matrix_room_meta(room_id: str, content: dict[str, Any]) -> None:
         response.read()
 
 
+def _read_matrix_room_meta(room_id: str) -> dict[str, Any] | None:
+    """Read room.meta; None when it is absent or unreadable."""
+    homeserver, token = _matrix_env("roomflow")
+    encoded_room = urllib.parse.quote(room_id, safe="")
+    request = urllib.request.Request(
+        f"{homeserver}/_matrix/client/v3/rooms/{encoded_room}/state/room.meta/",
+        headers={"Authorization": f"Bearer {token}"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            data = json.loads(response.read().decode("utf-8") or "{}")
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _set_room_project(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    """Point room.meta at the canonical project identity after project create.
+
+    The project room is created before the project row exists (the room id is
+    part of the create request), so create_task_room can only write the
+    caller's readable key. After the service mints the 26-char project_uid,
+    projectflow calls this action to make room.meta match the row:
+    projectId=project_uid and projectKey=the readable key. Existing meta
+    fields (team/member projection) are preserved; a no-op re-sync writes
+    nothing.
+    """
+    room_id = str(payload.get("roomId") or payload.get("room_id") or "").strip()
+    project_uid = str(payload.get("projectUid") or payload.get("project_uid") or "").strip()
+    project_key = str(payload.get("projectKey") or payload.get("project_key") or "").strip()
+    if not room_id.startswith("!"):
+        return {"ok": False, "tool": "roomflow", "action": "set_room_project", "error": "roomId must be a Matrix room id"}
+    if not project_uid:
+        return {"ok": False, "tool": "roomflow", "action": "set_room_project", "error": "projectUid is required"}
+    existing = _read_matrix_room_meta(room_id)
+    if existing is None:
+        meta = _roomflow_room_meta("project_room", project_uid, project_key)
+    else:
+        meta = existing
+        kind = str(meta.get("roomKind") or "").strip()
+        if kind and kind != "project_room":
+            return {"ok": False, "tool": "roomflow", "action": "set_room_project", "error": f"room.meta roomKind={kind} is not a project room"}
+        current_uid = str(meta.get("projectId") or "").strip()
+        current_key = str(meta.get("projectKey") or "").strip()
+        if current_uid == project_uid and (not project_key or current_key == project_key):
+            return {
+                "ok": True, "tool": "roomflow", "action": "set_room_project",
+                "roomId": room_id, "projectId": project_uid, "projectKey": project_key, "updated": False,
+            }
+        meta["projectId"] = project_uid
+        # The readable key travels alongside the uid so consumers that need
+        # the shared/projects/<key> path still have it. When the caller does
+        # not know the key, keep an existing projectKey; a stale projectId
+        # value (the old key) is never kept as projectKey.
+        if project_key:
+            meta["projectKey"] = project_key
+        elif current_key and current_key != current_uid:
+            meta["projectKey"] = current_key
+        elif current_uid and current_uid != project_uid:
+            meta["projectKey"] = current_uid
+        meta["roomKind"] = "project_room"
+        meta["lifecycle"] = "persistent"
+    try:
+        _write_matrix_room_meta(room_id, meta)
+    except urllib.error.HTTPError as exc:
+        error = exc.read().decode("utf-8", errors="replace")[:200]
+        return {"ok": False, "tool": "roomflow", "action": "set_room_project", "error": f"Matrix API error: HTTP {exc.code}: {error}"}
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return {"ok": False, "tool": "roomflow", "action": "set_room_project", "error": f"Matrix API error: {exc}"}
+    return {
+        "ok": True, "tool": "roomflow", "action": "set_room_project",
+        "roomId": room_id, "projectId": project_uid, "projectKey": project_key, "updated": True,
+    }
+
+
 def _roomflow(arguments: dict[str, Any]) -> dict[str, Any]:
     action = str(arguments.get("action") or "create_task_room")
     payload = _payload(arguments)
@@ -139,6 +217,8 @@ def _roomflow(arguments: dict[str, Any]) -> dict[str, Any]:
         )
     if action == "archive_room":
         return _archive_room(arguments, payload)
+    if action == "set_room_project":
+        return _set_room_project(arguments, payload)
     return {"ok": False, "tool": "roomflow", "action": action, "error": f"unsupported action: {action}"}
 
 

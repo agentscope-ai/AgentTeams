@@ -42,7 +42,7 @@ func (h avatarHandler) updateAgent(deps ServerDeps) http.HandlerFunc {
 		name := r.PathValue("name")
 		r.SetPathValue("kind", "agent")
 		var worker v1.Worker
-		if err := deps.Client.Get(r.Context(), client.ObjectKey{Namespace: deps.Namespace, Name: name}, &worker); err != nil {
+		if err := depsServiceFirstReader(deps).Get(r.Context(), client.ObjectKey{Namespace: deps.Namespace, Name: name}, &worker); err != nil {
 			writeK8sError(w, "get worker", err)
 			return
 		}

@@ -19,7 +19,6 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // Team-level attention inbox (#1394 S1).
@@ -136,7 +135,7 @@ func (h *ProjectHandler) GetTeamAttention(w http.ResponseWriter, r *http.Request
 	}
 
 	var tm v1beta1.Team
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &tm); err != nil {
+	if err := h.getTeamCR(r.Context(), name, &tm); err != nil {
 		if apierrors.IsNotFound(err) {
 			httputil.WriteError(w, http.StatusNotFound, "team not found")
 			return

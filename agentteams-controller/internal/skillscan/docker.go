@@ -91,7 +91,11 @@ func (b *dockerBackend) selectScanTarget(ctx context.Context) (*scanTarget, erro
 		return nil, errors.New("no k8s client: cannot resolve the scan container")
 	}
 	var managers v1beta1.ManagerList
-	if err := b.k8s.List(ctx, &managers, client.InNamespace(b.cfg.Namespace)); err != nil {
+	if b.cfg.ResourceReader != nil && b.cfg.ResourceReader.Configured() {
+		if err := b.cfg.ResourceReader.ListManagers(ctx, &managers); err != nil {
+			return nil, fmt.Errorf("list managers: %w", err)
+		}
+	} else if err := b.k8s.List(ctx, &managers, client.InNamespace(b.cfg.Namespace)); err != nil {
 		return nil, fmt.Errorf("list managers: %w", err)
 	}
 	var manager *v1beta1.Manager

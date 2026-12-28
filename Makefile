@@ -179,6 +179,17 @@ stage-agent-assets: ## Assemble shared role prompts and skills for Controller im
 		for skill in communication file-sharing task-execution; do cp -r ./plugins/teamharness/skills/team/$$skill ./agentteams-controller/agent/$$template/skills/; done; \
 		for skill in mcporter find-skills; do cp -r ./plugins/teamharness/skills/agent/$$skill ./agentteams-controller/agent/$$template/skills/; done; \
 	done
+	# DSH/Pi workers are FileSync runtimes: the controller seeds SOUL.md,
+	# AGENTS.md and HEARTBEAT.md from these templates and the entrypoint pulls
+	# them when missing (T-54 C3). They get the worker prompt plus a worker
+	# heartbeat; the generic worker-agent above stays HEARTBEAT-free so the
+	# OpenClaw/subscription runtimes keep their existing governance set.
+	@for template in deepseek-harness-worker-agent pi-worker-agent; do \
+		cp ./plugins/teamharness/prompts/agent/worker.md ./agentteams-controller/agent/$$template/AGENTS.md; \
+		cp ./plugins/teamharness/prompts/agent/worker-heartbeat.md ./agentteams-controller/agent/$$template/HEARTBEAT.md; \
+		for skill in communication file-sharing task-execution; do cp -r ./plugins/teamharness/skills/team/$$skill ./agentteams-controller/agent/$$template/skills/; done; \
+		for skill in mcporter find-skills; do cp -r ./plugins/teamharness/skills/agent/$$skill ./agentteams-controller/agent/$$template/skills/; done; \
+	done
 
 build-agentteams-controller: stage-agent-assets ## Build agentteams-controller image (prerequisite for Manager)
 	@echo "==> Building agentteams-controller image: $(LOCAL_CONTROLLER)"

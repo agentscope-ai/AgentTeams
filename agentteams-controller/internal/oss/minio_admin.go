@@ -120,7 +120,12 @@ func (c *MinIOAdminClient) EnsurePolicy(ctx context.Context, req PolicyRequest) 
 		bucket = c.config.Bucket
 	}
 
-	policy := c.buildWorkerPolicy(req.WorkerName, bucket, req.TeamName, req.IsManager)
+	for _, uid := range req.ProjectUIDs {
+		if !validProjectUID(uid) {
+			return fmt.Errorf("invalid project uid %q in policy request", uid)
+		}
+	}
+	policy := c.buildWorkerPolicy(req.WorkerName, bucket, req.TeamName, req.IsManager, req.IsLeader, req.ProjectUIDs...)
 	promptNames := req.ProtectedPromptNames
 	if req.ProtectWorkspacePrompt {
 		promptNames = append(append([]string(nil), promptNames...), req.WorkerName)
@@ -245,7 +250,32 @@ type s3PolicyStatement struct {
 	Condition map[string]interface{} `json:"Condition,omitempty"`
 }
 
-func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string, isManager bool) s3Policy {
+// ValidProjectUID reports whether uid is in the plain-token form used
+// for project uids (see validProjectUID).
+func ValidProjectUID(uid string) bool { return validProjectUID(uid) }
+
+// validProjectUID accepts the plain-token form used for project uids
+// (project_handler.isPlainToken): first character alphanumeric, remainder
+// alphanumeric or '._-'. Anything else (empty, separators, wildcards,
+// "..") would widen a projects/<uid>/ grant into a broader prefix, so it
+// is rejected before a policy is built.
+func validProjectUID(uid string) bool {
+	if uid == "" || uid == "." || uid == ".." || strings.Contains(uid, "..") {
+		return false
+	}
+	for i, r := range uid {
+		alphaNumeric := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+		if i == 0 && !alphaNumeric {
+			return false
+		}
+		if !alphaNumeric && r != '.' && r != '_' && r != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string, isManager, isLeader bool, projectUIDs ...string) s3Policy {
 	listPrefixes := []string{
 		"agents",
 		"agents/",
@@ -261,15 +291,40 @@ func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string
 		fmt.Sprintf("agents/%s/config/*", workerName),
 		"shared",
 		"shared/",
-		"shared/*",
+		"shared/tasks",
+		"shared/tasks/",
+		"shared/tasks/*",
+		"shared/events",
+		"shared/events/",
+		"shared/events/*",
+		"shared/reports",
+		"shared/reports/",
+		"shared/reports/*",
+		"shared/knowledge",
+		"shared/knowledge/",
+		"shared/knowledge/*",
 	}
 	rwResources := []string{
 		fmt.Sprintf("arn:aws:s3:::%s/agents/%s", bucket, workerName),
 		fmt.Sprintf("arn:aws:s3:::%s/agents/%s/", bucket, workerName),
 		fmt.Sprintf("arn:aws:s3:::%s/agents/%s/*", bucket, workerName),
-		fmt.Sprintf("arn:aws:s3:::%s/shared", bucket),
-		fmt.Sprintf("arn:aws:s3:::%s/shared/", bucket),
-		fmt.Sprintf("arn:aws:s3:::%s/shared/*", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/tasks", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/tasks/", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/tasks/*", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/events", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/events/", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/events/*", bucket),
+	}
+	// T-55 removed the blanket shared/* write, but long-message reports and
+	// team knowledge stay readable (mirrors and report pointers); project
+	// bytes under shared/projects/ remain Leader-only.
+	readOnlyResources := []string{
+		fmt.Sprintf("arn:aws:s3:::%s/shared/reports", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/reports/", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/reports/*", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/knowledge", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/knowledge/", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/knowledge/*", bucket),
 	}
 
 	if isManager {
@@ -278,12 +333,18 @@ func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string
 			"manager",
 			"manager/",
 			"manager/*",
+			"shared/*",
 		)
 		rwResources = append(rwResources,
 			fmt.Sprintf("arn:aws:s3:::%s/agents/*", bucket),
 			fmt.Sprintf("arn:aws:s3:::%s/manager", bucket),
 			fmt.Sprintf("arn:aws:s3:::%s/manager/", bucket),
 			fmt.Sprintf("arn:aws:s3:::%s/manager/*", bucket),
+			// The Manager's shared tree is the global one; design 13 §3 keeps
+			// the Manager policy unchanged (T-55 option A narrows workers).
+			fmt.Sprintf("arn:aws:s3:::%s/shared", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/shared/", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/shared/*", bucket),
 		)
 	} else {
 		listPrefixes = append(listPrefixes,
@@ -295,19 +356,90 @@ func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string
 		)
 	}
 
-	if teamName != "" {
+	if isLeader {
+		// Team Leaders write project reports (shared/projects/<key>/result.md);
+		// ordinary workers keep no access to shared/projects/ (project bytes).
 		listPrefixes = append(listPrefixes,
-			"teams",
-			"teams/",
-			fmt.Sprintf("teams/%s", teamName),
-			fmt.Sprintf("teams/%s/", teamName),
-			fmt.Sprintf("teams/%s/*", teamName),
+			"shared/projects",
+			"shared/projects/",
+			"shared/projects/*",
 		)
 		rwResources = append(rwResources,
-			fmt.Sprintf("arn:aws:s3:::%s/teams/%s", bucket, teamName),
-			fmt.Sprintf("arn:aws:s3:::%s/teams/%s/", bucket, teamName),
-			fmt.Sprintf("arn:aws:s3:::%s/teams/%s/*", bucket, teamName),
+			fmt.Sprintf("arn:aws:s3:::%s/shared/projects", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/shared/projects/", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/shared/projects/*", bucket),
 		)
+	}
+	if teamName != "" {
+		// T-55 (2026-12-27): the blanket teams/<team>/* RW grant is narrowed
+		// to enumerated subprefixes. Workers write only their own task
+		// artifacts (shared/tasks/*), the shared event archive
+		// (shared/events/*) and their own memory-digest contribution
+		// (memory-digest/<worker>/). Skills, facts, team reports/knowledge
+		// and the legacy shared/projects tree are read-only; anything else
+		// under teams/<team>/ (roles, unknown subtrees) gets no grant.
+		// Writes to the legacy teams/*/shared/projects/* tree are denied
+		// explicitly below; new project bytes go to projects/<uid>/.
+		teamPrefix := func(sub string) string { return fmt.Sprintf("teams/%s/%s", teamName, sub) }
+		for _, sub := range []string{"shared/tasks", "shared/events"} {
+			listPrefixes = append(listPrefixes,
+				teamPrefix(sub), teamPrefix(sub)+"/", teamPrefix(sub)+"/*")
+			rwResources = append(rwResources,
+				fmt.Sprintf("arn:aws:s3:::%s/%s", bucket, teamPrefix(sub)),
+				fmt.Sprintf("arn:aws:s3:::%s/%s/", bucket, teamPrefix(sub)),
+				fmt.Sprintf("arn:aws:s3:::%s/%s/*", bucket, teamPrefix(sub)))
+		}
+		ownDigest := teamPrefix("memory-digest/" + workerName)
+		listPrefixes = append(listPrefixes, ownDigest, ownDigest+"/", ownDigest+"/*")
+		rwResources = append(rwResources,
+			fmt.Sprintf("arn:aws:s3:::%s/%s", bucket, ownDigest),
+			fmt.Sprintf("arn:aws:s3:::%s/%s/", bucket, ownDigest),
+			fmt.Sprintf("arn:aws:s3:::%s/%s/*", bucket, ownDigest))
+		// The worker entrypoint mirrors the whole teams/<team>/shared/
+		// tree (mc mirror); read-only access to the shared root itself is
+		// required for that stat/list (T-33 FAIL-2: narrowing dropped it
+		// and every team worker crashed at startup). No write grant.
+		sharedRoot := teamPrefix("shared")
+		listPrefixes = append(listPrefixes, sharedRoot, sharedRoot+"/", sharedRoot+"/*")
+		readOnlyResources = append(readOnlyResources,
+			fmt.Sprintf("arn:aws:s3:::%s/%s", bucket, sharedRoot),
+			fmt.Sprintf("arn:aws:s3:::%s/%s/", bucket, sharedRoot),
+			fmt.Sprintf("arn:aws:s3:::%s/%s/*", bucket, sharedRoot))
+		for _, sub := range []string{
+			"skills", "memory-digest", "facts",
+			"shared/reports", "shared/knowledge", "shared/projects",
+		} {
+			listPrefixes = append(listPrefixes,
+				teamPrefix(sub), teamPrefix(sub)+"/", teamPrefix(sub)+"/*")
+			readOnlyResources = append(readOnlyResources,
+				fmt.Sprintf("arn:aws:s3:::%s/%s", bucket, teamPrefix(sub)),
+				fmt.Sprintf("arn:aws:s3:::%s/%s/", bucket, teamPrefix(sub)),
+				fmt.Sprintf("arn:aws:s3:::%s/%s/*", bucket, teamPrefix(sub)))
+		}
+		listPrefixes = append(listPrefixes,
+			"teams", "teams/",
+			fmt.Sprintf("teams/%s", teamName),
+			fmt.Sprintf("teams/%s/", teamName),
+		)
+	}
+	// New project bytes live under projects/<uid>/, granted only for
+	// explicitly enumerated uids (PolicyRequest.ProjectUIDs). No wildcard
+	// projects/* grant: a worker must never be able to write another
+	// project's bytes by guessing a uid (00-平面接口 §66). Empty list =
+	// no direct project write; project writes stay controller-mediated.
+	seenUID := map[string]bool{}
+	for _, uid := range projectUIDs {
+		if uid == "" || seenUID[uid] || !validProjectUID(uid) {
+			continue
+		}
+		seenUID[uid] = true
+		listPrefixes = append(listPrefixes,
+			"projects", "projects/",
+			"projects/"+uid, "projects/"+uid+"/", "projects/"+uid+"/*")
+		rwResources = append(rwResources,
+			fmt.Sprintf("arn:aws:s3:::%s/projects/%s", bucket, uid),
+			fmt.Sprintf("arn:aws:s3:::%s/projects/%s/", bucket, uid),
+			fmt.Sprintf("arn:aws:s3:::%s/projects/%s/*", bucket, uid))
 	}
 
 	statements := []s3PolicyStatement{
@@ -331,6 +463,11 @@ func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string
 			Action:   []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject"},
 			Resource: rwResources,
 		},
+		{
+			Effect:   "Allow",
+			Action:   []string{"s3:GetObject"},
+			Resource: readOnlyResources,
+		},
 	}
 	if !isManager {
 		statements = append(statements,
@@ -347,22 +484,34 @@ func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string
 	}
 	// Native sync must not bypass Task CAS or overwrite Worker configuration.
 	// The Controller writes these control objects with its own storage identity.
+	denyResources := []string{
+		fmt.Sprintf("arn:aws:s3:::%s/teams/*/roles/*", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/manager/roles/*", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/runtime.yaml", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/compat-config.json*", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/state.json", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/matrix/state.json", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/matrix/history-sweep.json", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/matrix/events/*", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/sessions/*", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/tasks/*/meta.json", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/teams/*/shared/tasks/*/meta.json", bucket),
+	}
+	if !isManager {
+		// Legacy team project bytes are read-only: workers (including
+		// Leaders) must not write teams/*/shared/projects/* — new project
+		// bytes go to the enumerated projects/<uid>/ prefixes above.
+		// Manager keeps its pre-T-55 shared/* surface unchanged.
+		denyResources = append(denyResources,
+			fmt.Sprintf("arn:aws:s3:::%s/teams/*/shared/projects", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/teams/*/shared/projects/", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/teams/*/shared/projects/*", bucket),
+		)
+	}
 	statements = append(statements, s3PolicyStatement{
-		Effect: "Deny",
-		Action: []string{"s3:PutObject", "s3:DeleteObject"},
-		Resource: []string{
-			fmt.Sprintf("arn:aws:s3:::%s/teams/*/roles/*", bucket),
-			fmt.Sprintf("arn:aws:s3:::%s/manager/roles/*", bucket),
-			fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/runtime.yaml", bucket),
-			fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/compat-config.json*", bucket),
-			fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/state.json", bucket),
-			fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/matrix/state.json", bucket),
-			fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/matrix/history-sweep.json", bucket),
-			fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/matrix/events/*", bucket),
-			fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/sessions/*", bucket),
-			fmt.Sprintf("arn:aws:s3:::%s/shared/tasks/*/meta.json", bucket),
-			fmt.Sprintf("arn:aws:s3:::%s/teams/*/shared/tasks/*/meta.json", bucket),
-		},
+		Effect:   "Deny",
+		Action:   []string{"s3:PutObject", "s3:DeleteObject"},
+		Resource: denyResources,
 	})
 	return s3Policy{
 		Version:   "2012-10-17",

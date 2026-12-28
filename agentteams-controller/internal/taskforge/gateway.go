@@ -28,7 +28,12 @@ func ClaimsFromContext(ctx context.Context) (Claims, bool) {
 type Gateway struct {
 	Client *Client
 	Health *HealthCache
-	Now    func() time.Time
+	// Audience is the configured v1 claims audience for the service
+	// (cfg.TaskForgeClaimsAudience). Set once at construction; the health
+	// probe mints its claims against it so the probe stays valid when the
+	// service disables legacy (v0) claims. Empty keeps the legacy probe.
+	Audience string
+	Now      func() time.Time
 }
 
 func NewGateway(client *Client) *Gateway {
@@ -54,6 +59,8 @@ var queryWhitelist = map[string]bool{
 	"roots_only": true, "task_id": true, "team_uid": true, "recursive": true,
 	"group": true, "depth": true, "kinds": true, "path": true, "q": true, "mode": true,
 	"tasks": true, "caller_team_uid": true, "cursor": true,
+	// R3 artifact registry project read: offset paging alongside limit.
+	"offset": true,
 	// 1412 §4.4 outbox cursor face: since resumes the memory
 	// event stream at the caller's last consumed seq.
 	"since": true,
@@ -72,7 +79,13 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/tasks", g.forward("GET", "/internal/v1/tasks"))
 	mux.HandleFunc("GET /api/v1/tasks/{id}", g.forward("GET", "/internal/v1/tasks/%s"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/claim", g.forward("POST", "/internal/v1/tasks/%s/claim"))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/submit", g.forward("POST", "/internal/v1/tasks/%s/submit"))
+	// The public submit body is the CLI contract (camelCase): summary/status/
+	// report/artifacts. The service transition wire spells them result_status/
+	// result/report/artifacts. The gateway forwards the caller body verbatim,
+	// so an un-adapted submit lost `status` (the service defaulted an empty
+	// result_status to SUCCESS) and `summary` (no service column). Normalize at
+	// this compatibility boundary, like accept/reject.
+	mux.HandleFunc("POST /api/v1/tasks/{id}/submit", g.forwardBody("POST", "/internal/v1/tasks/%s/submit", publicSubmitBody))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/complete", g.forward("POST", "/internal/v1/tasks/%s/complete"))
 	// Accept/reject carry the review identity. The public CLI protocol spells it
 	// camelCase (submissionId/note) while the TaskForge service transition wire is
@@ -193,6 +206,9 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/project-org", g.forward("GET", "/internal/v1/project-org"))
 	mux.HandleFunc("PUT /api/v1/project-org", g.forward("PUT", "/internal/v1/project-org"))
 	mux.HandleFunc("GET /api/v1/projects/{id}/nodes", g.forward("GET", "/internal/v1/projects/%s/nodes"))
+	// R3 artifact registry: project-scope + task-scope declarations, newest
+	// first, limit/offset paged (read-only; service-enabled on cutover stacks).
+	mux.HandleFunc("GET /api/v1/projects/{id}/artifacts", g.forward("GET", "/internal/v1/projects/%s/artifacts"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/nodes", g.forward("POST", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("DELETE /api/v1/projects/{id}/nodes/{nodeId}", g.forward("DELETE", "/internal/v1/projects/%s/nodes/%s"))
 	mux.HandleFunc("GET /api/v1/projects/{id}/acl", g.forward("GET", "/internal/v1/projects/%s/acl"))
@@ -520,6 +536,47 @@ func (g *Gateway) forwardBody(method, pattern string, normalize func([]byte) []b
 	}
 }
 
+// publicSubmitBody adapts the public task-submit body (camelCase, the CLI
+// contract: summary/status/report/artifacts) to the TaskForge service
+// transition body (result_status/result/report/artifacts). `status` is the
+// service result_status. `summary` has no service column, so when `result` is
+// absent it is carried as {"summary": <summary>} (result_json) instead of being
+// dropped. report and artifacts already share names. The original public
+// fields are kept so already-normalized bodies pass through byte-for-byte; the
+// service decoder ignores unknown fields.
+func publicSubmitBody(body []byte) []byte {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return body
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil || fields == nil {
+		return body
+	}
+	changed := false
+	if _, ok := fields["result_status"]; !ok {
+		if value, ok := fields["status"]; ok {
+			fields["result_status"] = value
+			changed = true
+		}
+	}
+	if _, ok := fields["result"]; !ok {
+		if value, ok := fields["summary"]; ok {
+			if result, err := json.Marshal(map[string]json.RawMessage{"summary": value}); err == nil {
+				fields["result"] = result
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return body
+	}
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return body
+	}
+	return encoded
+}
+
 // publicTransitionBody adapts the public task-review body (camelCase, the CLI
 // contract) to the TaskForge service transition body (snake_case). Both
 // spellings are kept when present so an already-normalized body passes through
@@ -651,7 +708,11 @@ func (g *Gateway) Healthy(ctx context.Context, claims Claims) error {
 	if g.Health == nil {
 		return fmt.Errorf("taskforge: health cache is not configured")
 	}
-	healthClaims := Claims{ActorType: ActorSystem, ActorID: "controller", IssuedAt: g.now().Unix()}
+	// Scope the probe to the configured service audience (v1) so it keeps
+	// validating when legacy claims are disabled. The actor stays the
+	// system/controller identity and TokenJTI is left empty: the client
+	// mints it when the claims are v1.
+	healthClaims := Claims{ActorType: ActorSystem, ActorID: "controller", Audience: g.Audience, IssuedAt: g.now().Unix()}
 	status, err := g.Health.Check(ctx, healthClaims)
 	if err != nil {
 		return err

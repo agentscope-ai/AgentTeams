@@ -15,7 +15,6 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/secureenv"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // Only keep a fingerprint of the resolved target in the pending ticket.
@@ -64,7 +63,7 @@ func (h *gatewayAssets) inputDestination(ctx context.Context, spec secureInputSp
 			return inputBinding{}, nil, assetError(503, "worker registry unavailable")
 		}
 		var w v1.Worker
-		if err := h.resources.client.Get(ctx, client.ObjectKey{Namespace: h.resources.namespace, Name: spec.Name}, &w); err != nil || w.UID == "" || !w.DeletionTimestamp.IsZero() {
+		if err := h.resources.getWorkerCR(ctx, spec.Name, &w); err != nil || w.UID == "" || !w.DeletionTimestamp.IsZero() {
 			return inputBinding{}, nil, assetError(404, "existing Worker required")
 		}
 		if _, exists := w.Spec.Env[spec.Field]; exists {

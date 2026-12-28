@@ -44,7 +44,7 @@ func (h *CoordinationHandler) JoinTaskRoomHumans(w http.ResponseWriter, r *http.
 		}
 	} else {
 		team = &v1beta1.Team{}
-		if h.deps.Client.Get(r.Context(), client.ObjectKey{Namespace: h.deps.Namespace, Name: name}, team) != nil {
+		if depsServiceFirstReader(h.deps).Get(r.Context(), client.ObjectKey{Namespace: h.deps.Namespace, Name: name}, team) != nil {
 			writeError(w, 404, "team not found")
 			return
 		}
@@ -112,10 +112,7 @@ func (h *CoordinationHandler) JoinTaskRoomHumans(w http.ResponseWriter, r *http.
 
 func (h *CoordinationHandler) acceptTaskRoomHumanInvites(ctx context.Context, team *v1beta1.Team, room string, invited, joinedTeam map[string]bool, requester string) ([]string, []string, error) {
 	var humans v1beta1.HumanList
-	var reader client.Reader = h.deps.Client
-	if h.deps.APIReader != nil {
-		reader = h.deps.APIReader
-	}
+	reader := depsServiceFirstReader(h.deps)
 	if err := reader.List(ctx, &humans, client.InNamespace(h.deps.Namespace)); err != nil {
 		return nil, nil, err
 	}

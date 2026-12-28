@@ -81,10 +81,7 @@ func taskRoomPath(room, action string) string {
 }
 
 func (h *TaskRoomArchiveHandler) teams(ctx context.Context) ([]v1beta1.Team, error) {
-	reader := h.deps.APIReader
-	if reader == nil {
-		reader = h.deps.Client
-	}
+	reader := depsServiceFirstReader(h.deps)
 	if reader == nil {
 		return nil, nil
 	}

@@ -26,6 +26,16 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
     -o /out/project-acl-migrate ./cmd/project-acl-migrate
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
     -o /out/agentteams-import ./cmd/agentteams-import
+# R3 native ExternalAgent import: external-agents.json -> res.external_agents
+# (dry-run by default, idempotent upsert with -apply).
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
+    -o /out/agentteams-ea-import ./cmd/agentteams-ea-import
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
+    -o /out/agentteams-export ./cmd/agentteams-export
+# Read-only reconciliation gate for the CRD-to-DB migration: compares an
+# agentteams-export directory with the active resource tables.
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
+    -o /out/agentteams-verify ./cmd/agentteams-verify
 
 # Runtime stage: CPython 3.12 + the pinned PowerContext wheel. PowerContext
 # is the default memory service (D8), so the default service image must ship
@@ -75,6 +85,9 @@ COPY --from=build /out/legacy-corpus-merge /usr/local/bin/legacy-corpus-merge
 COPY --from=build /out/project-room-migrate /usr/local/bin/project-room-migrate
 COPY --from=build /out/project-acl-migrate /usr/local/bin/project-acl-migrate
 COPY --from=build /out/agentteams-import /usr/local/bin/agentteams-import
+COPY --from=build /out/agentteams-ea-import /usr/local/bin/agentteams-ea-import
+COPY --from=build /out/agentteams-export /usr/local/bin/agentteams-export
+COPY --from=build /out/agentteams-verify /usr/local/bin/agentteams-verify
 COPY --chown=app:app modules/powercontext/adapter.py modules/powercontext/manifest.json modules/powercontext/allowlist.json modules/powercontext/powercontext.lock /opt/agentteams/powercontext/
 # POWERCONTEXT_HOME holds the local cursor-signing key and plugin state (D7:
 # local disk/PVC). POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase refuses PC's

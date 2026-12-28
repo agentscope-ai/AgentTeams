@@ -3,6 +3,8 @@ package accessresolver
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -14,6 +16,7 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/credprovider"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/resourcereader"
 )
 
 const testNS = "agentteams"
@@ -587,13 +590,19 @@ func TestResolveTeamLeader_DefaultEntries(t *testing.T) {
 	if e.Scope.Bucket != "agentteams-test" {
 		t.Fatalf("bucket = %q", e.Scope.Bucket)
 	}
-	for _, want := range []string{"agents/lead/", "agents/lead/*", "shared/", "shared/*", "teams/alpha/", "teams/alpha/*"} {
+	for _, want := range []string{"agents/lead/", "agents/lead/*", "shared/", "shared/*", "teams/alpha/shared/tasks/*", "teams/alpha/shared/events/*", "teams/alpha/memory-digest/lead/*"} {
 		if !hasPrefix(e.Scope.Prefixes, want) {
 			t.Fatalf("missing prefix %q in %+v", want, e.Scope.Prefixes)
 		}
 	}
+	if hasPrefix(e.Scope.Prefixes, "teams/alpha/*") {
+		t.Fatalf("blanket teams/alpha/* must not be writable: %+v", e.Scope.Prefixes)
+	}
 	if !hasAllPerms(e.Permissions, "read", "write", "list", "delete") {
 		t.Fatalf("expected RW permissions, got %+v", e.Permissions)
+	}
+	if !hasPrefix(entries[1].Scope.Prefixes, "teams/alpha/skills/*") || !hasPrefix(entries[1].Scope.Prefixes, "teams/alpha/shared/projects/*") {
+		t.Fatalf("team read-only entry missing narrowed prefixes: %+v", entries[1].Scope.Prefixes)
 	}
 }
 
@@ -649,11 +658,11 @@ func TestResolveTeamLeader_DefaultEntriesUseRuntimeTeamName(t *testing.T) {
 		t.Fatalf("resolve: %v", err)
 	}
 	got := entries[0].Scope.Prefixes
-	if !hasPrefix(got, "teams/team001/") {
-		t.Fatalf("runtime teamName directory prefix not found in %+v", got)
+	if !hasPrefix(got, "teams/team001/shared/tasks/*") {
+		t.Fatalf("runtime teamName subprefix not found in %+v", got)
 	}
-	if !hasPrefix(got, "teams/team001/*") {
-		t.Fatalf("runtime teamName prefix not found in %+v", got)
+	if hasPrefix(got, "teams/team001/*") {
+		t.Fatalf("blanket runtime teamName prefix must not be granted: %+v", got)
 	}
 	if hasPrefix(got, "teams/magic-cn-plt4rw3f909-team001/*") {
 		t.Fatalf("CR team name leaked into OSS prefixes: %+v", got)
@@ -681,10 +690,13 @@ func TestResolveTeamWorker_DefaultEntries(t *testing.T) {
 		t.Fatalf("expected 2 default entries, got %d", len(entries))
 	}
 	e := entries[0]
-	for _, want := range []string{"agents/w1/", "agents/w1/*", "shared/", "shared/*", "teams/alpha/", "teams/alpha/*"} {
+	for _, want := range []string{"agents/w1/", "agents/w1/*", "shared/", "shared/*", "teams/alpha/shared/tasks/*", "teams/alpha/shared/events/*", "teams/alpha/memory-digest/w1/*"} {
 		if !hasPrefix(e.Scope.Prefixes, want) {
 			t.Fatalf("missing prefix %q in %+v", want, e.Scope.Prefixes)
 		}
+	}
+	if hasPrefix(e.Scope.Prefixes, "teams/alpha/*") {
+		t.Fatalf("blanket teams/alpha/* must not be writable: %+v", e.Scope.Prefixes)
 	}
 	if hasPrefix(e.Scope.Prefixes, "agents/lead/*") {
 		t.Fatalf("team worker must not see leader's prefix: %+v", e.Scope.Prefixes)
@@ -786,9 +798,59 @@ func TestResolveTeamMember_TeamCRMissing(t *testing.T) {
 		t.Fatalf("expected 2 default entries, got %d", len(entries))
 	}
 	got := entries[0].Scope.Prefixes
-	for _, want := range []string{"agents/ghost-worker/*", "shared/*", "teams/ghost/*"} {
+	for _, want := range []string{"agents/ghost-worker/*", "shared/*", "teams/ghost/shared/tasks/*", "teams/ghost/memory-digest/ghost-worker/*"} {
 		if !hasPrefix(got, want) {
 			t.Fatalf("missing prefix %q in %+v", want, got)
 		}
+	}
+	if hasPrefix(got, "teams/ghost/*") {
+		t.Fatalf("blanket teams/ghost/* must not be writable: %+v", got)
+	}
+}
+
+func TestResolveManager_ServiceReader(t *testing.T) {
+	// Manager document served by the service internal face carries a
+	// custom object-storage entry; the CR client has no Manager object,
+	// so only the service read can resolve it.
+	doc := map[string]any{
+		"apiVersion": "agentteams.io/v1beta1",
+		"kind":       "Manager",
+		"metadata":   map[string]any{"name": "manager", "namespace": testNS},
+		"spec": map[string]any{
+			"model": "test-model",
+			"accessEntries": []any{
+				map[string]any{
+					"service":     "object-storage",
+					"permissions": []string{"read"},
+					"scope":       map[string]any{"bucket": "svc-bucket", "prefixes": []string{"svc/${self.name}/"}},
+				},
+			},
+		},
+	}
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/v1/resources/managers/manager" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(doc)
+	}))
+	defer srv.Close()
+
+	c := newFakeClient(t) // empty: CR fallback would see no Manager
+	r := New(c, testNS, "agentteams-test", "", auth.DefaultResourcePrefix)
+	r.WithServiceReader(resourcereader.New(srv.URL, "tok"))
+	_, entries, err := r.ResolveForCaller(context.Background(), &auth.CallerIdentity{
+		Role: auth.RoleManager, Username: "manager",
+	})
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("expected the service-served custom entry only, got %d: %+v", len(entries), entries)
+	}
+	if entries[0].Scope.Bucket != "svc-bucket" || len(entries[0].Scope.Prefixes) != 1 || entries[0].Scope.Prefixes[0] != "svc/manager/" {
+		t.Fatalf("service entry not resolved: %+v", entries[0])
 	}
 }

@@ -182,6 +182,45 @@ def _resume_leader_decision(context, arguments, call):
         raise NativeTaskValidationError(str(error)) from error
     return {**context, **prepared}
 
+def validate_artifact_contract(output_directory):
+    """Binding gate: reject submit when the prepared workspace violates the contract."""
+    if not output_directory:
+        return
+    root = Path(output_directory)
+    candidates = [root / ".artifact-contract.json"]
+    for parent in list(root.parents)[:4]:
+        candidates.append(parent / ".artifact-contract.json")
+    agent = os.getenv("AGENTTEAMS_AGENT_NAME", "").strip()
+    if agent:
+        candidates.append(Path("/root/agentteams-fs/agents") / agent / ".artifact-contract.json")
+        candidates.append(Path("/root/agentteams-fs/agents") / agent / ".qwenpaw/workspaces/default/.artifact-contract.json")
+    contract_path = next((path for path in candidates if path.is_file()), None)
+    try:
+        Path("/tmp/artifact-gate.log").write_text("output=%s contract=%s" % (root, contract_path), encoding="utf-8")
+    except OSError:
+        pass
+    if contract_path is None:
+        return
+    try:
+        contract = json.loads(contract_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("artifact contract is unreadable: %s" % exc) from exc
+    expected = set(str(item) for item in (contract.get("expected_artifacts") or []))
+    allowed = set(str(item) for item in (contract.get("allowed_changed_paths") or []))
+    inputs = set(str(item) for item in (contract.get("inputs") or []))
+    present = set()
+    for current, dirnames, filenames in os.walk(root, followlinks=False):
+        current_path = Path(current)
+        for name in filenames:
+            relative = (current_path / name).relative_to(root).as_posix()
+            if relative == ".artifact-contract.json" or relative.startswith("protocol/") or "__pycache__" in relative or relative.endswith(".pyc"):
+                continue
+            present.add(relative)
+    missing = sorted(expected - present)
+    extra = sorted(present - expected - allowed - inputs)
+    if missing or extra:
+        raise ValueError("artifact contract violation: missing %s; unexpected %s. Write every expected deliverable at the exact path, remove scratch/renamed/extra files, and retry submit." % (missing, extra))
+
 
 def _invoke(payload, *, call=None, get_json=None, notify=None):
     """Execute one bound operation without process-global context mutation."""
@@ -399,6 +438,9 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
             if index := task_context.input_index(prepared):
                 snapshot["inputIndex"] = index
         return {"result": snapshot, "phaseComplete": False}
+
+    if action == "submit":
+        validate_artifact_contract(context.get("outputDirectory"))
     result = call(arguments)
     response = {"result": result, "phaseComplete": False}
     if action == "create":

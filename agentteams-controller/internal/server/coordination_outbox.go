@@ -86,6 +86,15 @@ func (h *CoordinationHandler) PostEvent(w http.ResponseWriter, r *http.Request) 
 // should read it again. Backed-off receipts and active leases
 // are then not fetched on every 2 s tick. The durable queue stays authoritative:
 // the map only avoids redundant reads within this process.
+//
+// maxOutboxDeferrals bounds the hint map (T-63). The pre-#2028 backoffCache
+// had this cap; #2028's deferral dropped it, so a backlog of backed-off
+// receipts could grow the map without limit and make every 2 s prune scan it
+// in full. Evicting a hint is always safe: waiting() re-derives the deadline
+// from the durable LeaseUntil/NextAttempt on the next fetch, so the worst
+// case is one redundant GetObject, never a missed or early delivery.
+const maxOutboxDeferrals = 4096
+
 type outboxDeferral struct {
 	mu    sync.Mutex
 	until map[string]time.Time
@@ -111,11 +120,19 @@ func (d *outboxDeferral) deferUntil(key string, until time.Time) {
 	if d.until == nil {
 		d.until = make(map[string]time.Time)
 	}
+	if _, ok := d.until[key]; !ok && len(d.until) >= maxOutboxDeferrals {
+		for k := range d.until {
+			delete(d.until, k)
+			break
+		}
+	}
 	d.until[key] = until
 }
 
 // prune drops expired entries, including keys whose receipts were archived or
-// deleted and therefore never looked up again.
+// deleted and therefore never looked up again. The scan is bounded by
+// maxOutboxDeferrals, so one prune per drain tick costs O(cap), not
+// O(pending receipts).
 func (d *outboxDeferral) prune(now time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

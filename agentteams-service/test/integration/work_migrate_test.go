@@ -96,6 +96,30 @@ func TestMigrateWorkSchema(t *testing.T) {
 		t.Fatalf("projects.owner_team_key generated column missing")
 	}
 
+	// 0065 artifact registry extension: the six added columns, the nullable
+	// task_id (project/room-scope rows) and the scope lookup index.
+	var registryCols int
+	if err := wdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'work' AND table_name = 'task_artifacts' AND column_name IN ('scope_kind','scope_id','kind','state','provenance_json','declared_flag')`).Scan(&registryCols); err != nil {
+		t.Fatalf("check task_artifacts registry columns: %v", err)
+	}
+	if registryCols != 6 {
+		t.Fatalf("task_artifacts registry columns = %d, want 6", registryCols)
+	}
+	var taskIDNullable string
+	if err := wdb.QueryRowContext(ctx, `SELECT is_nullable FROM information_schema.columns WHERE table_schema = 'work' AND table_name = 'task_artifacts' AND column_name = 'task_id'`).Scan(&taskIDNullable); err != nil {
+		t.Fatalf("check task_artifacts.task_id nullability: %v", err)
+	}
+	if taskIDNullable != "YES" {
+		t.Fatalf("task_artifacts.task_id is_nullable = %q, want YES (project/room-scope rows)", taskIDNullable)
+	}
+	var scopeIndex int
+	if err := wdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = 'work' AND table_name = 'task_artifacts' AND index_name = 'idx_task_artifacts_scope'`).Scan(&scopeIndex); err != nil {
+		t.Fatalf("check task_artifacts scope index: %v", err)
+	}
+	if scopeIndex == 0 {
+		t.Fatalf("task_artifacts scope index missing")
+	}
+
 	var recorded int
 	if err := wdb.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&recorded); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
@@ -108,5 +132,19 @@ func TestMigrateWorkSchema(t *testing.T) {
 	}
 	if recorded != len(want) {
 		t.Fatalf("schema_migrations rows = %d, want %d", recorded, len(want))
+	}
+
+	// 0065 crash window: the ALTER committed but the bookkeeping row was
+	// lost. Re-applying must hit the tolerated duplicate-column error, run
+	// the idempotent scope_id backfill again and restore the ledger row.
+	if _, err := wdb.ExecContext(ctx, "DELETE FROM schema_migrations WHERE version = '0065'"); err != nil {
+		t.Fatalf("delete 0065 record: %v", err)
+	}
+	if err := db.MigrateAll(ctx, resDSN, opsDSN, workDSN, "", "it-work", lg); err != nil {
+		t.Fatalf("re-apply 0065 after lost record: %v", err)
+	}
+	var restored int
+	if err := wdb.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE version = '0065'").Scan(&restored); err != nil || restored != 1 {
+		t.Fatalf("0065 record after re-apply = %d err=%v, want 1", restored, err)
 	}
 }

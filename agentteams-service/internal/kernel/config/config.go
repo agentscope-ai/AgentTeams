@@ -46,6 +46,11 @@ const (
 	EnvClaimsSecretPrevious = EnvPrefix + "_CLAIMS_SECRET_PREVIOUS"
 	EnvClaimsAudience       = EnvPrefix + "_CLAIMS_AUDIENCE"
 	EnvClaimsV0Disabled     = EnvPrefix + "_CLAIMS_V0_DISABLED"
+	// EnvAuthSecret signs/verifies R3-2 P3 (0.5b) subject tokens on the
+	// /internal/v1/identity face. Empty disables the identity face
+	// (verify/issue return 503); the controller then cannot use
+	// AGENTTEAMS_AUTH_BACKEND=service.
+	EnvAuthSecret = EnvPrefix + "_AUTH_SECRET"
 	// Session plane (sess schema): the feature flag keeps the first slice
 	// rollback-safe; enabling it requires SESS_DSN (same DB instance, new
 	// schema, separate pool/migration line).
@@ -166,6 +171,11 @@ type Config struct {
 	// ClaimsSecret verifies the controller's X-Atf-Signature claims on the
 	// internal task routes. Required when WorkDSN is set.
 	ClaimsSecret string
+	// AuthSecret signs and verifies at1. subject tokens for the
+	// /internal/v1/identity face (R3-2 P3). Optional: empty leaves the
+	// identity face disabled (503) and the controller's service auth
+	// backend unavailable; k8s auth is unaffected.
+	AuthSecret string
 	// ClaimsSecretPrevious is the overlapping key during rotation (optional).
 	ClaimsSecretPrevious string
 	// ClaimsAudience is the v1 audience this service accepts (default
@@ -196,8 +206,12 @@ type Config struct {
 	// DefaultModel mirrors the controller's defaultWorkerModel (applied
 	// when the create request omits model). Empty = no service-side default.
 	DefaultModel string
-	// ReadThrough refreshes teams/humans from the controller on GET/list
-	// (the controller is authoritative; projections can lag reconcile).
+	// ReadThrough is a dormant transition escape hatch: reads are served from
+	// the service DB (the business read authority under R2/R3), and this is
+	// false by default. Setting it true only asks the GET/list paths to
+	// refresh teams/humans from the controller first; it has no effect unless
+	// cmd/agentteams-service explicitly wires the refresh hooks (it currently
+	// does not, to avoid a controller loop after the read cutover).
 	ReadThrough bool
 	// OutboxInterval is the outbox dispatcher poll period.
 	OutboxInterval time.Duration
@@ -297,7 +311,7 @@ func Load(args []string) (*Config, error) {
 		ListenAddr:               DefaultListenAddr,
 		LogLevel:                 DefaultLogLevel,
 		ShutdownTimeout:          DefaultShutdownTimeout,
-		ReadThrough:              true,
+		ReadThrough:              false,
 		PowerContextEnabled:      true,
 		PowerContextProxyEnabled: true,
 		PowerContextDir:          DefaultPowerContextDir,
@@ -330,6 +344,7 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&cfg.CfgDSN, "cfg-dsn", cfg.CfgDSN, "MySQL DSN for the cfg schema (config module), optional (env "+EnvCfgDSN+")")
 	fs.StringVar(&cfg.ClaimsSecret, "claims-secret", cfg.ClaimsSecret, "HMAC secret for controller task claims, required with work-dsn (env "+EnvClaimsSecret+")")
 	fs.StringVar(&cfg.ClaimsSecretPrevious, "claims-secret-previous", cfg.ClaimsSecretPrevious, "previous HMAC secret during rotation (env "+EnvClaimsSecretPrevious+")")
+	fs.StringVar(&cfg.AuthSecret, "auth-secret", cfg.AuthSecret, "HMAC secret for at1. subject tokens (env "+EnvAuthSecret+")")
 	fs.StringVar(&cfg.ClaimsAudience, "claims-audience", cfg.ClaimsAudience, "v1 claims audience, default agentteams-service (env "+EnvClaimsAudience+")")
 	fs.BoolVar(&cfg.ClaimsV0Disabled, "claims-v0-disabled", cfg.ClaimsV0Disabled, "reject legacy v0 claims fallback (env "+EnvClaimsV0Disabled+")")
 	fs.BoolVar(&cfg.SessEnabled, "sess-enabled", cfg.SessEnabled, "enable the session plane sess schema (env "+EnvSessEnabled+")")
@@ -338,7 +353,7 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&cfg.InternalToken, "internal-token", cfg.InternalToken, "service<->controller shared secret, required when enabled (env "+EnvInternalToken+")")
 	fs.StringVar(&cfg.DefaultWorkerRuntime, "default-worker-runtime", cfg.DefaultWorkerRuntime, "runtime applied when a create request omits it (env "+EnvDefaultWorkerRuntime+")")
 	fs.StringVar(&cfg.DefaultModel, "default-model", cfg.DefaultModel, "model applied when a create request omits it (env "+EnvDefaultModel+")")
-	fs.BoolVar(&cfg.ReadThrough, "read-through", cfg.ReadThrough, "refresh teams/humans from controller on reads (env "+EnvReadThrough+")")
+	fs.BoolVar(&cfg.ReadThrough, "read-through", cfg.ReadThrough, "dormant transition escape hatch: refresh teams/humans from controller on reads; reads are DB-only by default (env "+EnvReadThrough+")")
 	fs.DurationVar(&cfg.OutboxInterval, "outbox-interval", cfg.OutboxInterval, "outbox dispatcher poll period (env "+EnvOutboxInterval+")")
 	fs.BoolVar(&cfg.SchedulerEnabled, "scheduler-enabled", cfg.SchedulerEnabled, "start the task scheduler/scanner (env "+EnvSchedulerEnabled+")")
 	fs.DurationVar(&cfg.SchedulerInterval, "scheduler-interval", cfg.SchedulerInterval, "scheduler tick period (env "+EnvSchedulerInterval+")")
@@ -414,6 +429,9 @@ func Load(args []string) (*Config, error) {
 	}
 	if v, ok := envIfNotSet(explicit, "claims-secret", EnvClaimsSecret); ok {
 		cfg.ClaimsSecret = v
+	}
+	if v, ok := envIfNotSet(explicit, "auth-secret", EnvAuthSecret); ok {
+		cfg.AuthSecret = v
 	}
 	if v, ok := envIfNotSet(explicit, "claims-secret-previous", EnvClaimsSecretPrevious); ok {
 		cfg.ClaimsSecretPrevious = v

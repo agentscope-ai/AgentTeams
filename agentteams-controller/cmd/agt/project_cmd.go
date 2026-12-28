@@ -121,9 +121,10 @@ func projectCreateCmd() *cobra.Command {
 				delete(body, "owner_team_id")
 				delete(body, "project_room_id")
 			}
-			if len(key) <= 26 {
-				body["project_uid"] = key
-			}
+			// Never mint project_uid client-side: the service mints the
+			// 26-char ULID and the caller's --id is the readable project_key.
+			// (Sending project_uid=key was how non-ULID project ids entered
+			// the DB when the key was short enough to fit CHAR(26).)
 			if source != "" {
 				body["source"] = source
 			}
@@ -143,7 +144,7 @@ func projectCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&source, "source", "", "source label (matrix/dingtalk/wechat/...)")
 	cmd.Flags().StringVar(&requester, "requester", "", "human-readable requester id")
 	cmd.Flags().StringVar(&teamID, "team", "", "owning team id (required for L2 humans / team leaders)")
-	cmd.Flags().StringVar(&projectID, "id", "", "optional custom project id (plain token)")
+	cmd.Flags().StringVar(&projectID, "id", "", "optional custom project key (plain token); the server mints project_uid")
 	cmd.Flags().StringVar(&projectRoom, "project-room", "", "project-owned Matrix room id (created with room.meta roomKind=project_room)")
 	cmd.Flags().StringVar(&sourceRoomID, "room", "", "source/intake Matrix room id (provenance only)")
 	cmd.Flags().BoolVar(&standalone, "standalone", false, "create an explicit standalone project (owner_scope=global, no room)")

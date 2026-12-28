@@ -282,7 +282,7 @@ func TestProjectStorageFault_PutProjectMeta_StrictPutFault(t *testing.T) {
 func TestProjectStorageFault_CreateProject_PutFault(t *testing.T) {
 	store := ossfake.NewMemory()
 	h := newProjectTestHandler(t, store, team("alpha-team"))
-	h.oss = newProjectFaultOSS(t, store, "teams/alpha-team/shared/projects/", "PutObject")
+	h.oss = newProjectFaultOSS(t, store, "projects/", "PutObject")
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader(`{"title":"New","team_id":"alpha-team"}`))
 	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})

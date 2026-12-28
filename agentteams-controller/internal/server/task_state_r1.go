@@ -21,6 +21,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -34,6 +35,19 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 )
+
+// ErrProjectRefUnresolved marks a protocol task document whose project_id
+// does not resolve to a service project_uid (uid, project key, or alias). It
+// is a caller error (400), never a silent cross-namespace write: writing the
+// raw key as project_uid would land the task in a different identity space
+// than the project row and its ACL.
+var ErrProjectRefUnresolved = errors.New("taskstate: project reference does not resolve")
+
+// ErrProjectRefAmbiguous marks a project reference that resolves to more than
+// one project in the scopes the caller may address (for example the same
+// project_key in the global and a team namespace). The bridge fails closed
+// with a typed 409 instead of guessing which row the task belongs to.
+var ErrProjectRefAmbiguous = errors.New("taskstate: project reference is ambiguous")
 
 // R1Dependencies carries the task-service REST dependencies the r1 backend
 // needs beyond object storage . Wired once in app.go where the taskforge
@@ -474,8 +488,37 @@ func (b *r1TaskStateBackend) CreateTaskMeta(ctx context.Context, key string, dat
 	// same project, and a task-room origin (planned execution) does not infer
 	// the project from the room binding. Without these the planned execution
 	// create fails with 400 parent_not_found (dispatch stuck pending).
-	if v, ok := doc["project_id"].(string); ok && v != "" {
-		req["project_uid"] = v
+	//
+	// The document's project_id is a legacy address (project key or old id),
+	// not necessarily the service project_uid (R3: project_uid is a 26-char
+	// ULID, project_key is the readable key). Resolve it to the canonical uid
+	// BEFORE writing project_uid so the task row, ACL and admission all share
+	// one namespace; an unresolved ref fails closed (ErrProjectRefUnresolved,
+	// mapped to 400) instead of silently landing as project_uid=<key>. The
+	// caller's original address is kept in the residual as legacy_project_key.
+	c := b.client()
+	projectRef := ""
+	if v, ok := doc["project_id"].(string); ok {
+		projectRef = strings.TrimSpace(v)
+	}
+	rawDoc := data
+	if projectRef != "" {
+		projectUID, rerr := c.ResolveProjectRef(ctx, b.claims(), projectRef)
+		if rerr != nil {
+			if taskforge.HTTPStatus(rerr) == http.StatusConflict {
+				return "", fmt.Errorf("%w: project %q: %v", ErrProjectRefAmbiguous, projectRef, rerr)
+			}
+			return "", fmt.Errorf("%w: project %q: %v", ErrProjectRefUnresolved, projectRef, rerr)
+		}
+		req["project_uid"] = projectUID
+		if projectUID != projectRef {
+			doc["legacy_project_key"] = projectRef
+			encoded, merr := json.Marshal(doc)
+			if merr != nil {
+				return "", fmt.Errorf("taskstate: r1 create %s: residual: %w", id, merr)
+			}
+			rawDoc = encoded
+		}
 	}
 	// Explicit standalone is the only way a project-less task is accepted by
 	// the service now; preserve the protocol flag on the typed create request.
@@ -502,8 +545,7 @@ func (b *r1TaskStateBackend) CreateTaskMeta(ctx context.Context, key string, dat
 	// json.RawMessage (not []byte) keeps the document as embedded JSON;
 	// a bare []byte would marshal as a base64 string and corrupt the
 	// service-side residual.
-	req["metadata_json"] = json.RawMessage(data)
-	c := b.client()
+	req["metadata_json"] = json.RawMessage(rawDoc)
 	resp, err := c.Do(ctx, b.claims(), http.MethodPost, "/internal/v1/tasks", nil, jsonBody(req))
 	if err != nil {
 		return "", fmt.Errorf("taskstate: r1 create %s: %w", id, err)

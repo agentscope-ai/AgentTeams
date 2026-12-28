@@ -150,10 +150,11 @@ type codingCliExecer interface {
 
 // CodingCliHandler manages worker coding CLIs via container exec.
 type CodingCliHandler struct {
-	client    client.Client
-	namespace string
-	kubeMode  string
-	audit     *audit.Client
+	resourceReader *ServiceResourceReader
+	client         client.Client
+	namespace      string
+	kubeMode       string
+	audit          *audit.Client
 
 	// execBackend resolves the worker's exec-capable backend. Injectable
 	// for tests; default reads from the backend registry.
@@ -167,6 +168,10 @@ type CodingCliHandler struct {
 	lastPrune time.Time
 	// Protected by tasksMu; each entry covers the whole settings read/merge/write.
 	settingsBusy map[string]bool
+
+	// modelAccessTables resolves a caller's table-scoped model grant from the
+	// service-owned rows (R3-1); nil keeps the ModelAccessTable CRD fallback.
+	modelAccessTables authpkg.ModelAccessTableLookup
 }
 
 type codingCliInstallTask struct {
@@ -230,7 +235,7 @@ func (h *CodingCliHandler) codingCliScope(w http.ResponseWriter, r *http.Request
 		return nil, false
 	}
 	var worker v1beta1.Worker
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+	if err := h.getWorkerCR(r.Context(), name, &worker); err != nil {
 		if apierrors.IsNotFound(err) {
 			httputil.WriteError(w, http.StatusNotFound, "worker not found")
 			return nil, false
@@ -980,13 +985,13 @@ func (h *CodingCliHandler) checkHumanCLIModel(r *http.Request, cliID, workerName
 		role = teamMemberRole(teamObj, workerName)
 	}
 	var worker v1beta1.Worker
-	if err := h.client.Get(ctx, client.ObjectKey{Name: workerName, Namespace: h.namespace}, &worker); err != nil {
+	if err := h.getWorkerCR(ctx, workerName, &worker); err != nil {
 		if apierrors.IsNotFound(err) {
 			return http.StatusNotFound, "worker: not found"
 		}
 		return http.StatusInternalServerError, "get worker: " + err.Error()
 	}
-	set, err := resolveCallerGrant(ctx, h.client, h.namespace, caller, &worker, teamName, role)
+	set, err := resolveCallerGrant(ctx, h.serviceFirstReader(), h.namespace, h.modelAccessTables, caller, &worker, teamName, role)
 	if err != nil {
 		// An over-cap implicit annotation is worker state to fix (409),
 		// not a server bug: the count stays in the message.

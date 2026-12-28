@@ -48,6 +48,14 @@ func (c *Client) DoWithHeaders(ctx context.Context, cl Claims, method, path stri
 	if c == nil || c.BaseURL == nil {
 		return nil, fmt.Errorf("taskforge: client is not configured")
 	}
+	// R4b grants G1 / B+: resolve a worker actor's service-issued
+	// worker_uid before signing. The lookup uses a system claim, so it
+	// never recurses into this resolution.
+	if cl.ActorType == ActorWorker && cl.PrincipalUID == "" && cl.ActorID != "" {
+		if uid, err := c.GetWorkerUID(ctx, Claims{ActorType: ActorSystem, ActorID: "controller-principal-resolve", Audience: cl.Audience, IssuedAt: cl.IssuedAt}, cl.ActorID); err == nil && uid != "" {
+			cl.PrincipalUID = uid
+		}
+	}
 	if err := cl.Validate(); err != nil {
 		return nil, err
 	}
@@ -84,8 +92,14 @@ func (c *Client) DoWithHeaders(ctx context.Context, cl Claims, method, path stri
 	if len(cl.Teams) > 0 {
 		req.Header.Set("X-Atf-Teams", strings.Join(cl.Teams, ","))
 	}
+	if cl.PrincipalUID != "" {
+		req.Header.Set("X-Atf-Principal-UID", cl.PrincipalUID)
+	}
 	if cl.OwnerHuman != "" {
 		req.Header.Set("X-Atf-Owner-Human", cl.OwnerHuman)
+	}
+	if cl.ExternalAgentRole != "" {
+		req.Header.Set("X-Atf-External-Agent-Role", cl.ExternalAgentRole)
 	}
 	if cl.Human {
 		req.Header.Set("X-Atf-Human", "1")
@@ -278,6 +292,33 @@ func (c *Client) readJSON(ctx context.Context, cl Claims, path string, query url
 	return io.ReadAll(io.LimitReader(resp.Body, metaReadLimit))
 }
 
+// ResolveProjectRef resolves a project reference to the service's canonical
+// project_uid. The service accepts a project_uid, a legacy project key, or a
+// work.project_aliases alias on this read, so the controller never has to
+// guess which namespace a protocol document's project_id belongs to. An
+// unknown reference returns ErrNotFound (or ErrACLHidden when the service
+// hides it) — callers must fail closed, never write the raw ref as a uid.
+func (c *Client) ResolveProjectRef(ctx context.Context, cl Claims, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", fmt.Errorf("taskforge: resolve project ref requires a project uid, key or alias")
+	}
+	body, err := c.readJSON(ctx, cl, "/internal/v1/projects/"+url.PathEscape(ref), nil)
+	if err != nil {
+		return "", err
+	}
+	var p struct {
+		ProjectUID string `json:"project_uid"`
+	}
+	if jerr := json.Unmarshal(body, &p); jerr != nil {
+		return "", fmt.Errorf("taskforge: resolve project ref %q: decode: %w", ref, jerr)
+	}
+	if strings.TrimSpace(p.ProjectUID) == "" {
+		return "", fmt.Errorf("taskforge: resolve project ref %q: service returned no project_uid", ref)
+	}
+	return p.ProjectUID, nil
+}
+
 // GetProjectMeta reads the service project row (detail cutover). The
 // raw JSON is returned so the controller can pass the service view through
 // unchanged; X-Workflow-Source: service is set by the handler.
@@ -289,6 +330,22 @@ func (c *Client) GetProjectMeta(ctx context.Context, cl Claims, projectUID strin
 }
 
 // GetTaskMeta reads the service task row (detail cutover).
+// GetWorkerUID resolves a worker name to its service-issued worker_uid
+// (R4b grants G1 / B+). Returns "" when the worker has no UID yet.
+func (c *Client) GetWorkerUID(ctx context.Context, cl Claims, name string) (string, error) {
+	data, err := c.readJSON(ctx, cl, "/internal/v1/workers/"+url.PathEscape(name)+"/uid", nil)
+	if err != nil {
+		return "", err
+	}
+	var resp struct {
+		WorkerUID string `json:"worker_uid"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return "", err
+	}
+	return resp.WorkerUID, nil
+}
+
 func (c *Client) GetTaskMeta(ctx context.Context, cl Claims, taskID string) ([]byte, error) {
 	if strings.TrimSpace(taskID) == "" {
 		return nil, fmt.Errorf("taskforge: get task meta requires a task id")

@@ -92,6 +92,7 @@ type SkillListResponse struct {
 // no per-skill object fetches — shared SKILL.md metadata such as description,
 // version, and requires is a v2 candidate).
 type SkillsHandler struct {
+	resourceReader *ServiceResourceReader
 	workerAgentDir string
 	pluginDir      string
 	oss            oss.StorageClient
@@ -161,7 +162,7 @@ func (h *SkillsHandler) checkTeamScope(ctx context.Context, caller *auth.CallerI
 		return errScopeNotFound
 	}
 	var teamCR v1beta1.Team
-	if err := h.client.Get(ctx, client.ObjectKey{Name: team, Namespace: h.namespace}, &teamCR); err != nil {
+	if err := h.getTeamCR(ctx, team, &teamCR); err != nil {
 		return errScopeNotFound
 	}
 	return nil
@@ -524,7 +525,7 @@ func (h *SkillsHandler) UploadSkill(w http.ResponseWriter, r *http.Request) {
 // never grants a new assignment or changes the Worker spec.
 func (h *SkillsHandler) refreshAssignedSkill(ctx context.Context, name, previous string) []string {
 	var workers v1beta1.WorkerList
-	if err := h.client.List(ctx, &workers, client.InNamespace(h.namespace)); err != nil {
+	if err := h.listWorkersCR(ctx, &workers); err != nil {
 		return []string{"list assigned Workers: " + err.Error()}
 	}
 	var assigned []v1beta1.Worker
@@ -537,7 +538,7 @@ func (h *SkillsHandler) refreshAssignedSkill(ctx context.Context, name, previous
 		return nil
 	}
 	var teams v1beta1.TeamList
-	if err := h.client.List(ctx, &teams, client.InNamespace(h.namespace)); err != nil {
+	if err := h.listTeamsCR(ctx, &teams); err != nil {
 		return []string{"list Worker teams: " + err.Error()}
 	}
 	owners := map[string]string{}

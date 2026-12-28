@@ -43,6 +43,7 @@ type avatarTokenProvider interface {
 // media upload + profile update; Controller never needs appservice
 // impersonation to change another user's profile.
 type workerAvatarHandler struct {
+	resourceReader  *ServiceResourceReader
 	client          client.Client
 	namespace       string
 	oss             oss.StorageClient
@@ -118,7 +119,7 @@ func (h *workerAvatarHandler) workerForRequest(r *http.Request) (*v1beta1.Worker
 		return nil, http.StatusServiceUnavailable, "Kubernetes client unavailable"
 	}
 	var worker v1beta1.Worker
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+	if err := h.getWorkerCR(r.Context(), name, &worker); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, http.StatusNotFound, "worker not found"
 		}

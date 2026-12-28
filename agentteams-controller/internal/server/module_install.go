@@ -22,7 +22,6 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
@@ -508,7 +507,7 @@ func (h *ResourceHandler) InstallWorkerPlugin(kubeMode, containerPrefix, resourc
 			return
 		}
 		var worker v1beta1.Worker
-		if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+		if err := h.getWorkerCR(r.Context(), name, &worker); err != nil {
 			if apierrors.IsNotFound(err) {
 				httputil.WriteError(w, http.StatusNotFound, "worker not found")
 				return
@@ -575,7 +574,7 @@ func (h *ResourceHandler) InstallManagerPlugin(kubeMode, resourcePrefix string) 
 			return
 		}
 		var manager v1beta1.Manager
-		if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &manager); err != nil {
+		if err := h.getManagerCR(r.Context(), name, &manager); err != nil {
 			if apierrors.IsNotFound(err) {
 				httputil.WriteError(w, http.StatusNotFound, "manager not found")
 				return
@@ -626,7 +625,7 @@ func (h *ResourceHandler) InstallTeamModule(kubeMode, containerPrefix, resourceP
 			return
 		}
 		var team v1beta1.Team
-		if err := h.client.Get(r.Context(), client.ObjectKey{Name: teamName, Namespace: h.namespace}, &team); err != nil {
+		if err := h.getTeamCR(r.Context(), teamName, &team); err != nil {
 			if apierrors.IsNotFound(err) {
 				httputil.WriteError(w, http.StatusNotFound, "team not found")
 				return
@@ -685,7 +684,7 @@ func (m *moduleInstaller) installTeam(ctx context.Context, team *v1beta1.Team, m
 	}
 	for _, member := range team.Spec.WorkerMembers {
 		var worker v1beta1.Worker
-		if err := m.rh.client.Get(ctx, client.ObjectKey{Name: member.Name, Namespace: m.rh.namespace}, &worker); err != nil {
+		if err := m.rh.getWorkerCR(ctx, member.Name, &worker); err != nil {
 			return updated, map[string]string{"worker": member.Name, "error": "worker not found"}, version, pluginID, http.StatusBadGateway, "member worker not found"
 		}
 		if rt := worker.Spec.Runtime; rt != "" && rt != "qwenpaw" {

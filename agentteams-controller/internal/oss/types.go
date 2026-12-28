@@ -61,10 +61,17 @@ type MirrorOptions struct {
 
 // PolicyRequest describes a scoped access policy for a worker.
 type PolicyRequest struct {
-	WorkerName             string   // worker name (used as MinIO username and in path scoping)
-	Bucket                 string   // bucket name, e.g. "agentteams-storage"
-	TeamName               string   // optional: grants additional access to teams/<teamName>/ prefix
-	IsManager              bool     // when true, grants additional access to manager/ prefix for workspace sync
+	WorkerName string // worker name (used as MinIO username and in path scoping)
+	Bucket     string // bucket name, e.g. "agentteams-storage"
+	TeamName   string // optional: grants additional access to teams/<teamName>/ prefix
+	IsManager  bool   // when true, grants additional access to manager/ prefix for workspace sync
+	IsLeader   bool   // when true, grants shared/projects/ (Team Leaders write project reports)
+	// ProjectUIDs enumerates project uids this worker may write under
+	// projects/<uid>/ (T-55, 2026-12-27). Only explicitly listed uids are
+	// granted; an empty list grants no direct project write (fail-closed:
+	// project writes stay controller-mediated, 00-平面接口 §66). Never a
+	// wildcard projects/* grant.
+	ProjectUIDs            []string
 	ProtectWorkspacePrompt bool     // restrict writes to the canonical prompt object
 	ProtectedPromptNames   []string // storage identities whose canonical prompts this user may only read
 }

@@ -21,6 +21,9 @@ func signedHeaders(secret string, c Claims) http.Header {
 	h.Set("X-Trace-Id", c.TraceID)
 	h.Set("X-Atf-Token-Jti", c.TokenJTI)
 	h.Set("X-Atf-Issued-At", "1700000000")
+	if c.PrincipalUID != "" {
+		h.Set("X-Atf-Principal-UID", c.PrincipalUID)
+	}
 	if c.Human {
 		h.Set("X-Atf-Human", "1")
 	}

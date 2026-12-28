@@ -38,10 +38,7 @@ func (h *CoordinationHandler) scheduleAssistants(ctx context.Context) {
 	if h.deps.OSS == nil || h.assistant == nil {
 		return
 	}
-	reader := client.Reader(h.deps.Client)
-	if h.deps.APIReader != nil {
-		reader = h.deps.APIReader
-	}
+	reader := depsServiceFirstReader(h.deps)
 	queue := func(caller *authpkg.CallerIdentity, team, user string) {
 		route, err := h.assistant.routeForRecipient(ctx, caller, team, "", user)
 		if err != nil {

@@ -9,7 +9,6 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // managerPluginsHandler proxies the manager's qwenpaw plugin registry.
@@ -50,7 +49,7 @@ func (m *managerPluginsHandler) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var manager v1beta1.Manager
-	if err := m.rh.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: m.rh.namespace}, &manager); err != nil {
+	if err := m.rh.getManagerCR(r.Context(), name, &manager); err != nil {
 		if apierrors.IsNotFound(err) {
 			httputil.WriteError(w, http.StatusNotFound, "manager not found")
 			return

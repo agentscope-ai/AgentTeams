@@ -81,6 +81,7 @@ var skillNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // WorkerSkillsHandler proxies the worker skill runtime endpoints.
 type WorkerSkillsHandler struct {
+	resourceReader  *ServiceResourceReader
 	client          client.Client
 	namespace       string
 	kubeMode        string
@@ -133,7 +134,7 @@ func (h *WorkerSkillsHandler) skillScope(w http.ResponseWriter, r *http.Request,
 		return "", false
 	}
 	var worker v1beta1.Worker
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+	if err := h.getWorkerCR(r.Context(), name, &worker); err != nil {
 		if apierrors.IsNotFound(err) {
 			httputil.WriteError(w, http.StatusNotFound, "worker not found")
 			return "", false

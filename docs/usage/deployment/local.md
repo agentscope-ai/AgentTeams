@@ -70,6 +70,7 @@ Prepare:
 | `18088` | Direct Element Web access | `AGENTTEAMS_PORT_ELEMENT_WEB` |
 | `18888` | Manager Console, when exposed by the selected runtime and architecture | `AGENTTEAMS_PORT_MANAGER_CONSOLE` |
 | `13000` | AgentTeams Dashboard | `AGENTTEAMS_PORT_DASHBOARD` |
+| `10000–20000` | Docker Worker console host ports (a random port per console-enabled Worker) | `AGENTTEAMS_CONSOLE_HOST_PORT_MIN` / `AGENTTEAMS_CONSOLE_HOST_PORT_MAX` |
 
 Check for port conflicts before installing:
 
@@ -81,6 +82,24 @@ lsof -nP -iTCP:13000 -sTCP:LISTEN
 ```
 
 On Linux systems without `lsof`, use `ss -lnt`.
+
+### Worker console host ports
+
+When a Docker-managed Worker enables its console (`AGENTTEAMS_CONSOLE_PORT`),
+the Controller publishes a host port selected from an inclusive range. The
+default range is `10000`–`20000`; this is the range used for the Worker
+console binding, not a domain-based exposure. Occupied ports are
+retried within the range.
+
+To allow inbound access to Worker consoles without adding a new firewall rule
+for every Worker, narrow the range and allow only that range once. For
+example, set `AGENTTEAMS_CONSOLE_HOST_PORT_MIN=15000` and
+`AGENTTEAMS_CONSOLE_HOST_PORT_MAX=15099` on the Controller container
+environment and add `15000–15099` to the host firewall/inbound allowlist.
+Each value must be `1`–`65535` and the minimum must not exceed the maximum;
+malformed or invalid values fail Controller startup. These variables apply
+to the Controller's Docker backend in embedded deployments and do not affect
+Kubernetes Workers.
 
 ## Choose an installation method
 

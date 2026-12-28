@@ -117,6 +117,9 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("DELETE "+prefix+"/projects/{uid}/rooms/{roomId}", h.deleteProjectRoom)
 	// L1: service-side task event feed of one project (uid or key addressed).
 	add("GET "+prefix+"/projects/{uid}/events", h.getProjectEvents)
+	// R3 artifact registry: project-scope + task-scope declarations, newest
+	// first (read-only; no write/import path yet).
+	add("GET "+prefix+"/projects/{uid}/artifacts", h.getProjectArtifacts)
 	// C① new feature: project lifecycle history (service-plane snapshots).
 	add("GET "+prefix+"/projects/{uid}/history", h.getProjectHistory)
 	add("POST "+prefix+"/projects/{uid}/pause", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "pause") })
@@ -214,8 +217,14 @@ func workerTaskCreateAllowed(actorType string) bool {
 }
 
 type taskView struct {
-	ID                string          `json:"id"`
-	ProjectUID        string          `json:"project_uid"`
+	ID         string `json:"id"`
+	ProjectUID string `json:"project_uid"`
+	// ProjectKey is the readable owner-scoped key of the task's project
+	// (work.projects.project_key), carried alongside the canonical
+	// project_uid so view layers can tell key vs uid apart instead of
+	// collapsing one into the other. Empty when the task has no project or
+	// the project row is unavailable.
+	ProjectKey        string          `json:"project_key,omitempty"`
 	ParentTaskID      string          `json:"parent_task_id,omitempty"`
 	ExecutingTeamID   string          `json:"executing_team_id,omitempty"`
 	TaskKind          string          `json:"task_kind"`
@@ -291,6 +300,7 @@ func (h *Handler) attachProjectPauseState(ctx context.Context, t *Task, v *taskV
 	if err != nil || p == nil {
 		return
 	}
+	v.ProjectKey = p.Key
 	v.ProjectStatus = p.Status
 	if len(p.PauseSources) > 0 {
 		v.ProjectPauseSources = p.PauseSources
@@ -347,7 +357,12 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	projectFilter := r.URL.Query().Get("project_uid")
 	var filterProject *Project
 	if projectFilter != "" {
-		if p, err := h.Store.GetProjectByRef(r.Context(), projectFilter); err == nil && p != nil {
+		p, perr := h.Store.GetProjectByRef(r.Context(), projectFilter, CallerProjectRefScope(CallerFromRequest(r)))
+		if perr != nil && !errors.Is(perr, ErrProjectNotFound) {
+			writeTaskError(w, perr)
+			return
+		}
+		if perr == nil && p != nil {
 			projectFilter = p.UID
 			filterProject = p
 		}
@@ -470,7 +485,14 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]taskView, 0, len(list))
 	for _, t := range list {
-		out = append(out, toView(t))
+		v := toView(t)
+		// A project-filtered list already resolved the project row (above);
+		// carry its readable key alongside the canonical uid so view layers
+		// can map key vs uid without a second lookup.
+		if filterProject != nil && filterProject.UID == t.ProjectUID {
+			v.ProjectKey = filterProject.Key
+		}
+		out = append(out, v)
 	}
 	body := map[string]any{"tasks": out}
 	if rawCount == EffectiveListLimit(limit) {
@@ -1012,6 +1034,8 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "project_terminal"
 	case errors.Is(err, ErrProjectTasksNotTerminal):
 		status, code = http.StatusConflict, "project_tasks_not_terminal"
+	case errors.Is(err, ErrProjectAmbiguous):
+		status, code = http.StatusConflict, "ambiguous_project_ref"
 	case errors.Is(err, ErrAttentionKindInvalid):
 		status, code = http.StatusBadRequest, "attention_kind_invalid"
 	case errors.Is(err, ErrAttentionOptionsInvalid):

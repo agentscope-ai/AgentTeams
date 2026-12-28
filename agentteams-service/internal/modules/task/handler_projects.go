@@ -1,6 +1,7 @@
 package task
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -10,6 +11,32 @@ import (
 	"strings"
 	"time"
 )
+
+// resolveProjectRef resolves a project path reference (uid, legacy project
+// key, or work.project_aliases alias) to the canonical project_uid within the
+// caller's key/alias scope. An unknown reference is returned unchanged so each
+// handler keeps its existing 404 / hidden-denial behaviour; an ambiguous key
+// or alias returns ErrProjectAmbiguous so the handler answers 409 instead of
+// guessing a row. Handlers use this where the route addresses a project
+// (lifecycle actions, history, meta commit, ACL routes); read routes already
+// resolve through Store.GetProjectByRef.
+func (h *Handler) resolveProjectRef(ctx context.Context, r *http.Request, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || h == nil || h.Store == nil || h.Store.DB == nil {
+		return ref, nil
+	}
+	uid, err := h.Store.ResolveProjectUID(ctx, ref, CallerProjectRefScope(CallerFromRequest(r)))
+	if err == nil && uid != "" {
+		return uid, nil
+	}
+	if errors.Is(err, ErrProjectAmbiguous) {
+		return "", err
+	}
+	// Unknown or unavailable resolution keeps the historical fallback: the
+	// handler addresses the raw ref and its next gate (ACL load / store read)
+	// applies the real 404 or failure. Only ambiguity is a hard 409 here.
+	return ref, nil
+}
 
 type projectView struct {
 	UID          string   `json:"project_uid"`
@@ -114,6 +141,8 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, ErrForbidden)
 		return
 	}
+	c := CallerFromRequest(r)
+	refScope := CallerProjectRefScope(c)
 	// rooms: resolve the task origin room from the explicit field or
 	// the legacy protocol meta.json residual shapes.
 	roomID := resolveTaskOriginRoom(body.RoomID, body.MetadataJSON)
@@ -138,7 +167,7 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 			writeTaskError(w, invalidRequest("task: create: project_uid is required (or pass standalone=true for an explicit standalone task)"))
 			return
 		}
-		standaloneCaller := CallerFromRequest(r)
+		standaloneCaller := c
 		// Impersonation guard (the project-less path has always enforced
 		// this): a non-admin caller may only materialise a standalone task
 		// for its own team, never for a foreign one.
@@ -167,9 +196,36 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	// A1: the project is optional. Project tasks stay under the project ACL;
 	// project-less tasks scope to the caller's own team (or agent/principal
 	// when the caller has no team).
-	c := CallerFromRequest(r)
-	var ownerTeam string
+	var ownerTeam, projectKey string
 	if body.ProjectUID != "" {
+		// Accept a project reference (uid, legacy project key, or alias). An
+		// exact uid keeps its single lookup; a key/alias resolves through
+		// ResolveProjectUID in the caller's key/alias scope, and the task
+		// joins the canonical project. An ambiguous key/alias (same key in
+		// two addressable scopes) fails closed with a typed 409 rather than
+		// landing the task in whichever row was read first. The row load
+		// happens before the ACL check so the ACL is evaluated on the
+		// canonical uid a key-addressed create resolves to.
+		p, perr := h.Store.GetProject(r.Context(), body.ProjectUID)
+		if errors.Is(perr, ErrProjectNotFound) {
+			uid, rerr := h.Store.ResolveProjectUID(r.Context(), body.ProjectUID, refScope)
+			switch {
+			case rerr == nil && uid != "" && uid != body.ProjectUID:
+				got, gerr := h.Store.GetProject(r.Context(), uid)
+				if gerr != nil {
+					perr = gerr
+				} else {
+					p, perr = got, nil
+					body.ProjectUID = uid
+				}
+			case rerr != nil && !errors.Is(rerr, ErrProjectNotFound):
+				perr = rerr
+			}
+		}
+		if perr != nil {
+			writeTaskError(w, perr)
+			return
+		}
 		// The standalone project was materialised by this call, so the caller
 		// has no pre-existing ACL row yet; its creation is the authorization.
 		if !ensuredStandalone {
@@ -178,12 +234,8 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		p, err := h.Store.GetProject(r.Context(), body.ProjectUID)
-		if err != nil {
-			writeTaskError(w, err)
-			return
-		}
 		ownerTeam = p.OwnerTeamID
+		projectKey = p.Key
 	} else if body.TeamID != "" && !c.IsAdmin() && body.TeamID != c.TeamUID {
 		writeTaskError(w, ErrForbidden)
 		return
@@ -209,7 +261,9 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toView(created))
+	v := toView(created)
+	v.ProjectKey = projectKey
+	writeJSON(w, http.StatusCreated, v)
 }
 
 // resolveTaskOriginRoom picks the task origin room (rooms, 先项目再房间).
@@ -426,7 +480,7 @@ func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
 // an existing project keeps its 403 and unknown refs stay 404; a
 // UID-addressed request behaves exactly like before.
 func (h *Handler) getProject(w http.ResponseWriter, r *http.Request) {
-	p, err := h.Store.GetProjectByRef(r.Context(), r.PathValue("uid"))
+	p, err := h.Store.GetProjectByRef(r.Context(), r.PathValue("uid"), CallerProjectRefScope(CallerFromRequest(r)))
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -477,7 +531,7 @@ func (h *Handler) getProjectRooms(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, invalidRequest("task: rooms requires a project uid or key"))
 		return
 	}
-	p, err := h.Store.GetProjectByRef(r.Context(), ref)
+	p, err := h.Store.GetProjectByRef(r.Context(), ref, CallerProjectRefScope(CallerFromRequest(r)))
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -605,7 +659,7 @@ func (h *Handler) putProjectRoom(w http.ResponseWriter, r *http.Request) {
 	// Resolve the project first: the path segment may be the project UID or the
 	// project key, and the ACL is keyed by UID. Resolving first is what makes
 	// key-addressed room bindings work (they used to answer 404 for a key).
-	p, err := h.Store.GetProjectByRef(r.Context(), ref)
+	p, err := h.Store.GetProjectByRef(r.Context(), ref, CallerProjectRefScope(CallerFromRequest(r)))
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -636,7 +690,7 @@ func (h *Handler) deleteProjectRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	// Same ref-resolution ordering as putProjectRoom: authorize on the resolved
 	// project UID so a key-addressed unbind works too.
-	p, err := h.Store.GetProjectByRef(r.Context(), ref)
+	p, err := h.Store.GetProjectByRef(r.Context(), ref, CallerProjectRefScope(CallerFromRequest(r)))
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -672,7 +726,11 @@ func (h *Handler) projectAction(w http.ResponseWriter, r *http.Request, action s
 		writeTaskError(w, err)
 		return
 	}
-	uid := r.PathValue("uid")
+	uid, rerr := h.resolveProjectRef(r.Context(), r, r.PathValue("uid"))
+	if rerr != nil {
+		writeTaskError(w, rerr)
+		return
+	}
 	switch action {
 	case "pause", "resume", "complete", "cancel", "replan":
 		// Project-level lifecycle transitions are owner/admin only; generic
@@ -697,7 +755,11 @@ func (h *Handler) projectAction(w http.ResponseWriter, r *http.Request, action s
 // Returns the project lifecycle snapshot list (newest first). Pre-feature
 // projects have zero snapshots = honest empty list, not 404.
 func (h *Handler) getProjectHistory(w http.ResponseWriter, r *http.Request) {
-	uid := r.PathValue("uid")
+	uid, rerr := h.resolveProjectRef(r.Context(), r, r.PathValue("uid"))
+	if rerr != nil {
+		writeTaskError(w, rerr)
+		return
+	}
 	if uid == "" {
 		writeTaskError(w, invalidRequest("task: history: uid is required"))
 		return

@@ -13,7 +13,6 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // Personal and shared moves delete only the version actually copied.
@@ -28,7 +27,7 @@ func (h *humanFilesHandler) mutateTeamFile(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var team v1beta1.Team
-	if err := h.client.Get(ctx, client.ObjectKey{Name: r.PathValue("name"), Namespace: h.namespace}, &team); err != nil {
+	if err := h.getTeamCR(ctx, r.PathValue("name"), &team); err != nil {
 		httputil.WriteError(w, 404, "team not found")
 		return
 	}

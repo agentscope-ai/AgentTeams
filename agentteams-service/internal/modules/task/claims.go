@@ -31,10 +31,21 @@ type Claims struct {
 	// write. Worker external agents never carry it. Signed as an extra
 	// canonical line only when present.
 	OwnerHuman string
-	RequestID  string
-	TraceID    string
-	TokenJTI   string
-	IssuedAt   int64
+	// ExternalAgentRole is the canonical worker|secretary role of an
+	// external actor (signed as an extra canonical line only when present).
+	// Secretary claims must carry OwnerHuman; worker claims must not.
+	ExternalAgentRole string
+	// PrincipalUID is the service-issued worker_uid the controller signs for
+	// a worker actor (X-Atf-Principal-UID, T-55 R4b G1 B+). The controller
+	// appends "\nprincipal:<uid>" to its canonical for worker actors, so the
+	// verifier must mirror that suffix: without it every RoleWorker service
+	// call fails HMAC verification (401 invalid caller claims). Appended only
+	// when non-empty, so non-worker claims stay byte-identical.
+	PrincipalUID string
+	RequestID    string
+	TraceID      string
+	TokenJTI     string
+	IssuedAt     int64
 	// Human mirrors the controller's X-Atf-Human attestation (privileged
 	// human caller: Human CR permissionLevel 1). Signed in the v2
 	// canonical; false keeps the legacy canonical byte-identical so
@@ -58,6 +69,12 @@ func (c Claims) Canonical() string {
 	}
 	if c.OwnerHuman != "" {
 		base += "\nowner:" + c.OwnerHuman
+	}
+	if c.ExternalAgentRole != "" {
+		base += "\nea-role:" + c.ExternalAgentRole
+	}
+	if c.PrincipalUID != "" {
+		base += "\nprincipal:" + c.PrincipalUID
 	}
 	return base
 }
@@ -83,23 +100,28 @@ func ClaimsFromHeader(secret string, now time.Time, h http.Header) (Claims, erro
 		return Claims{}, fmt.Errorf("%w: bad issued-at", ErrClaims)
 	}
 	c := Claims{
-		ActorType:  h.Get("X-Atf-Actor-Type"),
-		ActorID:    h.Get("X-Atf-Actor"),
-		OnBehalfOf: h.Get("X-Atf-On-Behalf-Of"),
-		TeamID:     h.Get("X-Atf-Team"),
-		Teams:      splitTeamsHeader(h.Get("X-Atf-Teams")),
-		OwnerHuman: h.Get("X-Atf-Owner-Human"),
-		RequestID:  h.Get("X-Request-Id"),
-		TraceID:    h.Get("X-Trace-Id"),
-		TokenJTI:   h.Get("X-Atf-Token-Jti"),
-		IssuedAt:   issued,
-		Human:      h.Get("X-Atf-Human") == "1",
+		ActorType:         h.Get("X-Atf-Actor-Type"),
+		ActorID:           h.Get("X-Atf-Actor"),
+		OnBehalfOf:        h.Get("X-Atf-On-Behalf-Of"),
+		TeamID:            h.Get("X-Atf-Team"),
+		Teams:             splitTeamsHeader(h.Get("X-Atf-Teams")),
+		OwnerHuman:        h.Get("X-Atf-Owner-Human"),
+		ExternalAgentRole: h.Get("X-Atf-External-Agent-Role"),
+		PrincipalUID:      h.Get("X-Atf-Principal-UID"),
+		RequestID:         h.Get("X-Request-Id"),
+		TraceID:           h.Get("X-Trace-Id"),
+		TokenJTI:          h.Get("X-Atf-Token-Jti"),
+		IssuedAt:          issued,
+		Human:             h.Get("X-Atf-Human") == "1",
 	}
-	if strings.ContainsAny(c.ActorType+c.ActorID+c.OnBehalfOf+c.TeamID+c.RequestID+c.TraceID+c.TokenJTI+c.OwnerHuman, "\r\n") {
+	if strings.ContainsAny(c.ActorType+c.ActorID+c.OnBehalfOf+c.TeamID+c.RequestID+c.TraceID+c.TokenJTI+c.OwnerHuman+c.ExternalAgentRole+c.PrincipalUID, "\r\n") {
 		return Claims{}, fmt.Errorf("%w: newline in claims", ErrClaims)
 	}
 	if c.ActorID == "" {
 		return Claims{}, fmt.Errorf("%w: missing actor", ErrClaims)
+	}
+	if err := validateExternalAgentRoleClaims(c.ExternalAgentRole, c.OwnerHuman); err != nil {
+		return Claims{}, err
 	}
 	got := h.Get("X-Atf-Signature")
 	if !hmac.Equal([]byte(Sign(secret, c)), []byte(got)) {
@@ -168,4 +190,27 @@ func splitTeamsHeader(raw string) []string {
 		return nil
 	}
 	return out
+}
+
+// validateExternalAgentRoleClaims enforces the external role/ownership
+// consistency server-side: a secretary claim must carry its owner Human
+// (project access follows the owner, capped at write), a worker claim must
+// not (ownerHuman never grants a worker anything); unknown roles are rejected.
+// Empty role keeps legacy (pre-R3) claims valid.
+func validateExternalAgentRoleClaims(role, ownerHuman string) error {
+	switch role {
+	case "":
+		return nil
+	case "worker":
+		if ownerHuman != "" {
+			return fmt.Errorf("%w: worker external claims must not carry ownerHuman", ErrClaims)
+		}
+	case "secretary":
+		if ownerHuman == "" {
+			return fmt.Errorf("%w: secretary external claims require ownerHuman", ErrClaims)
+		}
+	default:
+		return fmt.Errorf("%w: unsupported external agent role %q", ErrClaims, role)
+	}
+	return nil
 }

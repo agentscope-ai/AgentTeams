@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -454,5 +455,112 @@ func TestGatewayRejectsInvalidMemoryAnchor(t *testing.T) {
 	g.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status=%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestGatewayForwardsProjectArtifactsPaging pins the R3 artifact registry
+// read face through the gateway: /api/v1/projects/{id}/artifacts forwards to
+// the service project aggregate, and both limit and offset reach it.
+func TestGatewayForwardsProjectArtifactsPaging(t *testing.T) {
+	g, upstream := newTestGateway(t, true)
+	defer upstream.Close()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/artifacts?limit=2&offset=2&evil=1", nil)
+	req = req.WithContext(WithClaims(req.Context(), Claims{ActorType: ActorHuman, ActorID: "h1", IssuedAt: time.Now().Unix()}))
+	rec := httptest.NewRecorder()
+	g.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
+	}
+	var out map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out["path"] != "/internal/v1/projects/p1/artifacts" {
+		t.Fatalf("upstream path = %q", out["path"])
+	}
+	uq, err := url.ParseQuery(out["query"])
+	if err != nil {
+		t.Fatalf("upstream query %q: %v", out["query"], err)
+	}
+	if uq.Get("limit") != "2" || uq.Get("offset") != "2" || uq.Get("evil") != "" {
+		t.Fatalf("upstream query = %q, want limit=2&offset=2 only", out["query"])
+	}
+}
+
+// TestGatewayHealthySetsConfiguredAudience is a regression test for the
+// #1811 report: with a v1 audience configured and legacy claims disabled
+// service-side, Healthy() minted audience-less (v0) health claims, the
+// healthz probe was rejected, and every proxied read 503'd with
+// healthy:false. The probe must carry the configured audience, keep the
+// system/controller actor, and let the client mint the JTI.
+func TestGatewayHealthySetsConfiguredAudience(t *testing.T) {
+	const secret = "0123456789abcdef"
+	var got http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/v1/healthz" {
+			got = r.Header.Clone()
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer upstream.Close()
+
+	client, err := NewClient(upstream.URL, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := NewGateway(client)
+	g.Audience = "agentteams-service"
+	if err := g.Healthy(context.Background(), Claims{}); err != nil {
+		t.Fatalf("Healthy: %v", err)
+	}
+	if got.Get("X-Atf-Audience") != "agentteams-service" {
+		t.Fatalf("X-Atf-Audience = %q, want agentteams-service", got.Get("X-Atf-Audience"))
+	}
+	if got.Get("X-Atf-Actor-Type") != "system" || got.Get("X-Atf-Actor") != "controller" {
+		t.Fatalf("actor = %q/%q, want system/controller", got.Get("X-Atf-Actor-Type"), got.Get("X-Atf-Actor"))
+	}
+	if got.Get("X-Atf-Token-Jti") == "" {
+		t.Fatal("health probe carried no client-minted JTI")
+	}
+	issuedAt, err := strconv.ParseInt(got.Get("X-Atf-Issued-At"), 10, 64)
+	if err != nil {
+		t.Fatalf("X-Atf-Issued-At: %v", err)
+	}
+	probe := Claims{
+		Audience:  got.Get("X-Atf-Audience"),
+		ActorType: ActorType(got.Get("X-Atf-Actor-Type")),
+		ActorID:   got.Get("X-Atf-Actor"),
+		TokenJTI:  got.Get("X-Atf-Token-Jti"),
+		IssuedAt:  issuedAt,
+	}
+	if !probe.IsV1() {
+		t.Fatal("health probe claims are not v1")
+	}
+	if err := Verify(secret, probe, got.Get("X-Atf-Signature"), time.Now()); err != nil {
+		t.Fatalf("health probe signature: %v", err)
+	}
+}
+
+// TestGatewayHealthyLegacyWithoutAudience pins the pre-fix behaviour when
+// no audience is configured: the probe stays legacy (v0) and sends no
+// X-Atf-Audience header.
+func TestGatewayHealthyLegacyWithoutAudience(t *testing.T) {
+	var got http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	}))
+	defer upstream.Close()
+
+	client, err := NewClient(upstream.URL, "0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := NewGateway(client)
+	if err := g.Healthy(context.Background(), Claims{}); err != nil {
+		t.Fatalf("Healthy: %v", err)
+	}
+	if _, present := got["X-Atf-Audience"]; present {
+		t.Fatalf("legacy health probe sent X-Atf-Audience: %v", got)
 	}
 }

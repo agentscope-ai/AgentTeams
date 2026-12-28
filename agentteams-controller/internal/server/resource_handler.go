@@ -82,6 +82,27 @@ type ResourceHandler struct {
 	// audit records sensitive-surface events (#1220 §8); nil disables the
 	// durable layer (tests).
 	audit *audit.Client
+
+	// externalAgents is the R3 ExternalAgent persistence/scope backend shared
+	// with the server (nil keeps the CR-backed lookup over apiReader/client).
+	externalAgents authpkg.ExternalAgentLookup
+
+	// modelAccessTables is the service-owned ModelAccessTable read face used
+	// by the controller's indirect grant resolution (R3-1). Non-nil while
+	// AGENTTEAMS_SERVICE_MODEL_ACCESS_TABLE_CUTOVER is on; nil keeps the
+	// legacy ModelAccessTable CRD read (rollback path).
+	modelAccessTables authpkg.ModelAccessTableLookup
+
+	// matReader is the R3-2 P5 service-first read face for the
+	// List/GetModelAccessTable handlers. Non-nil when ServiceURL +
+	// internal token are set (independent of the cutover flag); nil keeps
+	// the CRD read. Writes (Create/Update/Delete) stay on the CRD.
+	matReader authpkg.ModelAccessTableLookup
+
+	// serviceResourceReader reads res.* documents from the service
+	// internal face (R3-2 P5). Non-nil while AGENTTEAMS_SERVICE_URL +
+	// AGENTTEAMS_INTERNAL_TOKEN are set; nil keeps the CR read fallback.
+	serviceResourceReader *ServiceResourceReader
 }
 
 // NewResourceHandler creates a handler. backend may be nil, in which case
@@ -117,12 +138,24 @@ func (h *ResourceHandler) WithAPIReader(reader client.Reader) *ResourceHandler {
 
 // referenceReader is the read path for references validated while writing:
 // the API server (authoritative for a create the same request chain just
-// completed) rather than the lagging informer cache.
+// completed) rather than the lagging informer cache. It deliberately does
+// not go through the service internal read face (R3-2 P5): write-precondition
+// reads need API-server freshness plus the controller-label scope guard in
+// referenceOutOfScope, and the service Worker projection omits labels.
 func (h *ResourceHandler) referenceReader() client.Reader {
 	if h.apiReader != nil {
 		return h.apiReader
 	}
 	return h.client
+}
+
+// externalAgentLookup returns the configured EA lookup (service-backed in R3)
+// or a CR-backed lookup over this handler's reference reader.
+func (h *ResourceHandler) externalAgentLookup() authpkg.ExternalAgentLookup {
+	if h.externalAgents != nil {
+		return h.externalAgents
+	}
+	return authpkg.NewCRExternalAgentLookup(h.referenceReader(), h.namespace)
 }
 
 // referenceOutOfScope reports whether a reference read through the DIRECT
@@ -1083,7 +1116,7 @@ func (h *ResourceHandler) GetTeam(w http.ResponseWriter, r *http.Request) {
 	for _, member := range team.Spec.ExternalAgentMembers {
 		explicitRoles[member.Name] = member.Role
 	}
-	teamAgents, err := externalAgentsForTeam(r.Context(), h.referenceReader(), h.namespace, team.Name)
+	teamAgents, err := externalAgentsForTeam(r.Context(), h.externalAgentLookup(), team.Name)
 	if err != nil {
 		writeK8sError(w, "get team external members", err)
 		return
@@ -1825,6 +1858,19 @@ func (h *ResourceHandler) validateModelAccess(ctx context.Context, spec *v1beta1
 			return fmt.Errorf("%w: modelAccess.scopes[%d]: %w", errInvalidModelAccess, i, err)
 		}
 		if sc.Table != "" {
+			if h.modelAccessTables != nil {
+				// R3-1: validate against the service-owned rows. A dangling
+				// reference keeps the same 400 errDanglingReference shape;
+				// any other service failure propagates as a 500 (never a
+				// silent success).
+				if _, terr := h.modelAccessTables.GetModelAccessTableSpec(ctx, sc.Table); terr != nil {
+					if errors.Is(terr, authpkg.ErrModelAccessTableNotFound) {
+						return fmt.Errorf("%w: unknown model access table %q", errDanglingReference, sc.Table)
+					}
+					return fmt.Errorf("get model access table %s: %w", sc.Table, terr)
+				}
+				continue
+			}
 			var table v1beta1.ModelAccessTable
 			if err := h.referenceReader().Get(ctx, client.ObjectKey{Name: sc.Table, Namespace: h.namespace}, &table); err != nil {
 				if apierrors.IsNotFound(err) || h.referenceOutOfScope(table.Labels) {
@@ -1955,6 +2001,45 @@ func (h *ResourceHandler) auditModelAccessChange(ctx context.Context, name strin
 	})
 }
 
+// leaderHumanListAllowed reports whether a Team Leader may see a Human in
+// their scoped GET /api/v1/humans: deployment admins (L1), humans whose
+// accessibleTeams names the leader's Team (resource or display name), and
+// the Team's own admin/humanMembers. Roster entries match by name or Matrix
+// user id, mirroring the Team admin/member identity fields.
+func leaderHumanListAllowed(team *v1beta1.Team, human *v1beta1.Human) bool {
+	if human == nil {
+		return false
+	}
+	if human.Spec.PermissionLevel == 1 {
+		return true
+	}
+	if team == nil {
+		return false
+	}
+	teamName := team.Spec.EffectiveTeamName(team.Name)
+	for _, name := range human.Spec.AccessibleTeams {
+		if name == team.Name || name == teamName {
+			return true
+		}
+	}
+	humanID := human.Status.MatrixUserID
+	matches := func(name, matrixUserID string) bool {
+		if name != "" && name == human.Name {
+			return true
+		}
+		return matrixUserID != "" && humanID != "" && matrixUserID == humanID
+	}
+	if admin := team.Spec.Admin; admin != nil && matches(admin.Name, admin.MatrixUserID) {
+		return true
+	}
+	for _, member := range team.Spec.HumanMembers {
+		if matches(member.Name, member.MatrixUserID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *ResourceHandler) ListHumans(w http.ResponseWriter, r *http.Request) {
 	// fields selects a slim projection of each list row (issue #1475);
 	// parsed before any cluster access (fail-closed 400). Absent (or
@@ -1971,9 +2056,30 @@ func (h *ResourceHandler) ListHumans(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Team leaders list only the humans who can open a Leader DM in their
+	// own Team: L1 humans, humans whose accessibleTeams covers the Team,
+	// and the Team's admin/humanMembers. The Human registry is otherwise
+	// admin/manager-only, so a leader must never enumerate other Teams'
+	// people. Fail closed: an unresolved or unreadable Team yields an empty
+	// list rather than the full registry.
+	caller := authpkg.CallerFromContext(r.Context())
+	leaderScoped := caller != nil && caller.Role == authpkg.RoleTeamLeader
+	var leaderTeam *v1beta1.Team
+	if leaderScoped && caller.Team != "" {
+		team := &v1beta1.Team{}
+		if err := h.client.Get(r.Context(), client.ObjectKey{Namespace: h.namespace, Name: caller.Team}, team); err == nil {
+			leaderTeam = team
+		} else if !apierrors.IsNotFound(err) {
+			log.Printf("list humans: resolve leader team %q: %v", caller.Team, err)
+		}
+	}
+
 	humans := make([]HumanResponse, 0, len(list.Items))
 	for i := range list.Items {
 		human := &list.Items[i]
+		if leaderScoped && (leaderTeam == nil || !leaderHumanListAllowed(leaderTeam, human)) {
+			continue
+		}
 		response := humanListToResponse(human)
 		response.PasswordResetAvailable = h.passwordResetEnabled && h.passwordResetter != nil && canResetHumanPassword(human)
 		humans = append(humans, response)
@@ -2817,8 +2923,8 @@ func (h *ResourceHandler) validateTeamExternalAgentMembers(ctx context.Context, 
 		default:
 			return fmt.Errorf("ExternalAgent %s has invalid role %q", ref.Name, ref.Role)
 		}
-		var agent v1beta1.ExternalAgent
-		if err := h.referenceReader().Get(ctx, client.ObjectKey{Name: ref.Name, Namespace: h.namespace}, &agent); err != nil {
+		agent, err := h.externalAgentLookup().GetExternalAgent(ctx, ref.Name)
+		if err != nil {
 			if apierrors.IsNotFound(err) {
 				return fmt.Errorf("referenced ExternalAgent %s does not exist", ref.Name)
 			}
@@ -2847,7 +2953,7 @@ func (h *ResourceHandler) validateTeamExternalAgentMembers(ctx context.Context, 
 		// The assistant's roster entry is optional metadata; it is valid only
 		// when the owner Human currently belongs to this team (with
 		// delegatedTeams applied).
-		teams, err := authpkg.ExternalAgentTeamScope(ctx, h.referenceReader(), h.namespace, &agent)
+		teams, err := h.externalAgentLookup().ExternalAgentTeamScope(ctx, agent)
 		if err != nil {
 			return fmt.Errorf("referenced ExternalAgent %s owner team scope: %w", ref.Name, err)
 		}
@@ -2999,6 +3105,24 @@ func (h *ResourceHandler) checkL2CreateQuota(ctx context.Context, caller *authpk
 	selector := client.MatchingLabels{labelCreatedBy: caller.Username}
 	switch kind {
 	case "team":
+		// Team documents carry labels, so the label filter can be applied
+		// in memory over the service-first list (R3-2 P5).
+		if h.serviceResourceReader != nil && h.serviceResourceReader.Configured() {
+			var list v1beta1.TeamList
+			if err := h.listTeamsCR(ctx, &list); err != nil {
+				return fmt.Errorf("count teams created by %s: %w", caller.Username, err)
+			}
+			count := 0
+			for i := range list.Items {
+				if list.Items[i].Labels[labelCreatedBy] == caller.Username {
+					count++
+				}
+			}
+			if count >= max {
+				return fmt.Errorf("team creation quota exceeded (%d/%d)", count, max)
+			}
+			return nil
+		}
 		var list v1beta1.TeamList
 		if err := h.client.List(ctx, &list, client.InNamespace(h.namespace), selector); err != nil {
 			return fmt.Errorf("count teams created by %s: %w", caller.Username, err)
@@ -3007,6 +3131,8 @@ func (h *ResourceHandler) checkL2CreateQuota(ctx context.Context, caller *authpk
 			return fmt.Errorf("team creation quota exceeded (%d/%d)", len(list.Items), max)
 		}
 	case "worker":
+		// Worker documents from the service omit labels, so the
+		// created-by selector can only be applied by the CR client.
 		var list v1beta1.WorkerList
 		if err := h.client.List(ctx, &list, client.InNamespace(h.namespace), selector); err != nil {
 			return fmt.Errorf("count workers created by %s: %w", caller.Username, err)

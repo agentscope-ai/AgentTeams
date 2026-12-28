@@ -39,7 +39,7 @@ func (h *ResourceHandler) agentPrompt(manager bool) http.HandlerFunc {
 		}
 		name := r.PathValue("name")
 		key := client.ObjectKey{Namespace: h.namespace, Name: name}
-		reader := h.referenceReader()
+		reader := h.serviceFirstReader()
 		privileged := caller.Role == authpkg.RoleAdmin || caller.Role == authpkg.RoleManager
 		if caller.Role == authpkg.RoleAdmin && caller.MatrixUserID != "" {
 			var human v1beta1.Human
@@ -197,7 +197,7 @@ func (h *ResourceHandler) workerPromptAccess(r *http.Request, caller *authpkg.Ca
 		return false, false, nil
 	}
 	var human v1beta1.Human
-	if err := h.referenceReader().Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: caller.Username}, &human); err != nil {
+	if err := h.serviceFirstReader().Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: caller.Username}, &human); err != nil {
 		return false, false, err
 	}
 	if !human.DeletionTimestamp.IsZero() || h.referenceOutOfScope(human.Labels) || human.Spec.PermissionLevel != 2 ||

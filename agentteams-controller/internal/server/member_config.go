@@ -59,10 +59,11 @@ import (
 
 // MemberConfigHandler serves the per-runtime member config surface.
 type MemberConfigHandler struct {
-	client    client.Client
-	namespace string
-	kubeMode  string
-	audit     *audit.Client
+	resourceReader *ServiceResourceReader
+	client         client.Client
+	namespace      string
+	kubeMode       string
+	audit          *audit.Client
 
 	// execBackend resolves the worker's exec-capable backend (docker in
 	// embedded mode). Injectable for tests; default reads from the
@@ -84,6 +85,10 @@ type MemberConfigHandler struct {
 	// nativeConfigPolicy is the model-access policy seam for native config
 	// writes. The production constructor always installs the grant policy.
 	nativeConfigPolicy NativeConfigPolicy
+
+	// modelAccessTables resolves a caller's table-scoped model grant from the
+	// service-owned rows (R3-1); nil keeps the ModelAccessTable CRD fallback.
+	modelAccessTables authpkg.ModelAccessTableLookup
 }
 
 // NewMemberConfigHandler creates the handler. runtimes is the registry of
@@ -159,7 +164,7 @@ func (h *MemberConfigHandler) memberScope(w http.ResponseWriter, r *http.Request
 		httputil.WriteError(w, http.StatusServiceUnavailable, "worker config management requires embedded mode")
 		return worker, nil, false
 	}
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+	if err := h.getWorkerCR(r.Context(), name, &worker); err != nil {
 		if apierrors.IsNotFound(err) {
 			httputil.WriteError(w, http.StatusNotFound, "worker not found")
 			return worker, nil, false

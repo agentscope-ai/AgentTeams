@@ -93,6 +93,58 @@ func (s *SQLStore) GetHumanAccess(ctx context.Context, humanUID string) (*HumanA
 	return out, nil
 }
 
+// ListHumanAccess returns every human's expanded access scope keyed by
+// human_uid, ordered by kind and name for stable verification output.
+func (s *SQLStore) ListHumanAccess(ctx context.Context) (map[string]*HumanAccess, error) {
+	out := map[string]*HumanAccess{}
+	rows, err := s.DB.QueryContext(ctx,
+		"SELECT human_uid, team_slug FROM human_teams ORDER BY human_uid, team_slug")
+	if err != nil {
+		return nil, fmt.Errorf("resources: list human teams: %w", err)
+	}
+	for rows.Next() {
+		var uid, team string
+		if err := rows.Scan(&uid, &team); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("resources: scan human team: %w", err)
+		}
+		acc := out[uid]
+		if acc == nil {
+			acc = &HumanAccess{}
+			out[uid] = acc
+		}
+		acc.Teams = append(acc.Teams, team)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("resources: list human teams: %w", err)
+	}
+	rows.Close()
+
+	rows, err = s.DB.QueryContext(ctx,
+		"SELECT human_uid, worker_name FROM human_workers ORDER BY human_uid, worker_name")
+	if err != nil {
+		return nil, fmt.Errorf("resources: list human workers: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var uid, worker string
+		if err := rows.Scan(&uid, &worker); err != nil {
+			return nil, fmt.Errorf("resources: scan human worker: %w", err)
+		}
+		acc := out[uid]
+		if acc == nil {
+			acc = &HumanAccess{}
+			out[uid] = acc
+		}
+		acc.Workers = append(acc.Workers, worker)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("resources: list human workers: %w", err)
+	}
+	return out, nil
+}
+
 // ResolveHumanUID maps the human username (metadata.name) to human_uid.
 func (s *SQLStore) ResolveHumanUID(ctx context.Context, username string) (string, error) {
 	rec, err := s.GetHumanByUsername(ctx, username)

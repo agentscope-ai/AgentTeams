@@ -22,10 +22,7 @@ func (h *ResourceHandler) managerResponseForCaller(r *http.Request, manager *v1b
 	}
 	response.RoomID = ""
 	var human v1beta1.Human
-	reader := h.apiReader
-	if reader == nil {
-		reader = h.client
-	}
+	reader := h.serviceFirstReader()
 	if err := reader.Get(r.Context(), client.ObjectKey{Name: caller.Username, Namespace: h.namespace}, &human); err != nil {
 		return response
 	}

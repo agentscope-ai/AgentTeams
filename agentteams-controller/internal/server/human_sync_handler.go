@@ -17,7 +17,6 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -97,7 +96,7 @@ func humanSyncManifestKey(username string) string {
 //     from every other non-access outcome.
 func (h *humanFilesHandler) authorizeHumanSync(ctx context.Context, name string) (*humanFileAccess, int, string) {
 	var human v1beta1.Human
-	if err := h.client.Get(ctx, client.ObjectKey{Name: name, Namespace: h.namespace}, &human); err != nil {
+	if err := h.getHumanCR(ctx, name, &human); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, http.StatusNotFound, "human not found"
 		}

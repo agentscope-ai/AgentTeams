@@ -26,6 +26,13 @@ func sleepingWorker(w *v1.Worker) bool {
 
 // WakeForTask returns true when dispatch must wait for a fresh snapshot.
 // A Running request with a Sleeping phase is already being reconciled.
+//
+// The snapshot is supplied by the caller (service-first reads in
+// coordination resolve / MessageWakeRouter.leader). The wake itself is an
+// optimistic CR write (Status().Update + Update on the validated snapshot)
+// and must stay on the CR client: it relies on ResourceVersion conflict
+// detection against concurrent stop/replacement, which the service
+// internal read face cannot provide (R3-2 P5).
 func WakeForTask(ctx context.Context, c client.Client, w *v1.Worker, now time.Time) (bool, error) {
 	if !managedWorker(w) {
 		return false, nil

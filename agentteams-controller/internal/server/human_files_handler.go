@@ -63,10 +63,11 @@ const maxHumanPresignTTL = 60 * time.Minute
 // admin-only operation (trash purge) receive 403. That split can only be
 // made in the handler, after the Human CR is resolved.
 type humanFilesHandler struct {
-	client      client.Client
-	namespace   string
-	oss         oss.StorageClient
-	auditClient *audit.Client
+	resourceReader *ServiceResourceReader
+	client         client.Client
+	namespace      string
+	oss            oss.StorageClient
+	auditClient    *audit.Client
 	// When humanWriteCutover is set, quota metadata writes go through the
 	// service authority instead of editing the Human CR directly. Usage and
 	// the quota ledger remain controller-owned (object storage).
@@ -375,7 +376,7 @@ func (a *humanFileAccess) canReadPath(rel string) bool {
 // team administration never implies file-area rights.
 func (h *humanFilesHandler) authorizeHumanFile(ctx context.Context, name, path string, isWrite, adminOnly bool) (*humanFileAccess, int, string) {
 	var human v1beta1.Human
-	if err := h.client.Get(ctx, client.ObjectKey{Name: name, Namespace: h.namespace}, &human); err != nil {
+	if err := h.getHumanCR(ctx, name, &human); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, http.StatusNotFound, "human not found"
 		}
@@ -456,7 +457,7 @@ func (h *humanFilesHandler) defaultTeams(ctx context.Context, human *v1beta1.Hum
 		}
 	}
 	var teams v1beta1.TeamList
-	if err := h.client.List(ctx, &teams, client.InNamespace(h.namespace)); err != nil {
+	if err := h.listTeamsCR(ctx, &teams); err != nil {
 		return nil, err
 	}
 	for i := range teams.Items {
@@ -2259,7 +2260,7 @@ func (h *humanFilesHandler) putQuota(w http.ResponseWriter, r *http.Request) {
 	if !updated {
 		for attempt := 0; attempt < k8sUpdateMaxRetries; attempt++ {
 			var human v1beta1.Human
-			if err := h.client.Get(ctx, client.ObjectKey{Name: name, Namespace: h.namespace}, &human); err != nil {
+			if err := h.getHumanCR(ctx, name, &human); err != nil {
 				httputil.WriteError(w, http.StatusInternalServerError, "human lookup failed")
 				return
 			}

@@ -415,6 +415,7 @@ func TestUnknownProject404HasNoACLHiddenMarker(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows(projectRowCols))
 	mock.ExpectQuery(regexp.QuoteMeta(projectRowQueryKey)).WithArgs("zz-miss").
 		WillReturnRows(sqlmock.NewRows(projectRowCols))
+	expectProjectAliasMiss(mock, "zz-miss")
 	req := httptest.NewRequest(http.MethodGet, "/internal/v1/projects/zz-miss", nil)
 	req.Header.Set("X-Atf-Actor-Type", "human")
 	req.Header.Set("X-Atf-Actor", "outsider")

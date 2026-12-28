@@ -56,7 +56,7 @@ func (h *ResourceHandler) ResetHumanPassword(w http.ResponseWriter, r *http.Requ
 
 	key := client.ObjectKey{Namespace: h.namespace, Name: r.PathValue("name")}
 	var human v1beta1.Human
-	if err := h.referenceReader().Get(ctx, key, &human); err != nil {
+	if err := h.serviceFirstReader().Get(ctx, key, &human); err != nil {
 		writeK8sError(w, "get human for password reset", err)
 		return
 	}
@@ -84,7 +84,7 @@ func (h *ResourceHandler) ResetHumanPassword(w http.ResponseWriter, r *http.Requ
 func (h *ResourceHandler) finishPasswordChange(ctx context.Context, key client.ObjectKey, human *v1beta1.Human, userID string, caller *authpkg.CallerIdentity, action string) {
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var current v1beta1.Human
-		if err := h.referenceReader().Get(ctx, key, &current); err != nil {
+		if err := h.serviceFirstReader().Get(ctx, key, &current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
 		if current.UID != human.UID || current.Status.MatrixUserID != userID || current.Status.InitialPassword == "" {
@@ -130,7 +130,7 @@ func (h *ResourceHandler) ChangeOwnPassword(w http.ResponseWriter, r *http.Reque
 	}
 	key := client.ObjectKey{Namespace: h.namespace, Name: caller.Username}
 	var human v1beta1.Human
-	if err := h.referenceReader().Get(ctx, key, &human); err != nil {
+	if err := h.serviceFirstReader().Get(ctx, key, &human); err != nil {
 		if apierrors.IsNotFound(err) {
 			httputil.WriteError(w, http.StatusUnauthorized, "当前登录账号不存在")
 		} else {

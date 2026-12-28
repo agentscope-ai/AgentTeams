@@ -133,6 +133,11 @@ const (
 	workerImportUpdated
 )
 
+// WorkerIDAnnotation optionally pins worker_uid (identity model §2.1,
+// R4b grants G1 / B+); the service generates one at first import when
+// absent, mirroring human_uid / team_uid.
+const WorkerIDAnnotation = "agentteams.io/worker-id"
+
 func (s *SQLStore) importWorker(ctx context.Context, raw json.RawMessage, force, restoreDeleted bool, now time.Time) (workerImportOutcome, error) {
 	var doc workerDocument
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -146,6 +151,17 @@ func (s *SQLStore) importWorker(ctx context.Context, raw json.RawMessage, force,
 	if err != nil {
 		return 0, err
 	}
+	annotatedUID := strings.TrimSpace(doc.Metadata.Annotations[WorkerIDAnnotation])
+	if annotatedUID != "" && !ValidTeamUID(annotatedUID) {
+		return 0, fmt.Errorf("annotation %s=%q is not a 26-char ULID", WorkerIDAnnotation, annotatedUID)
+	}
+	if annotatedUID == "" {
+		if uid, gerr := NewTeamUID(); gerr == nil {
+			worker.WorkerUID = uid
+		}
+	} else {
+		worker.WorkerUID = annotatedUID
+	}
 
 	var outcome workerImportOutcome
 	err = s.withTx(ctx, func(tx *sql.Tx) error {
@@ -153,10 +169,11 @@ func (s *SQLStore) importWorker(ctx context.Context, raw json.RawMessage, force,
 			generation int64
 			version    int64
 			deleted    sql.NullTime
+			storedUID  sql.NullString
 		)
 		lerr := tx.QueryRowContext(ctx,
-			"SELECT generation, version, deleted_at FROM workers WHERE name = ? FOR UPDATE", name).
-			Scan(&generation, &version, &deleted)
+			"SELECT generation, version, deleted_at, worker_uid FROM workers WHERE name = ? FOR UPDATE", name).
+			Scan(&generation, &version, &deleted, &storedUID)
 		switch {
 		case lerr == nil:
 			if !force || (deleted.Valid && !restoreDeleted) {
@@ -200,6 +217,18 @@ func (s *SQLStore) importWorker(ctx context.Context, raw json.RawMessage, force,
 			}
 			if _, err := tx.ExecContext(ctx, updateSQL, args...); err != nil {
 				return fmt.Errorf("update worker %q: %w", name, err)
+			}
+			// worker_uid is issued once (B+); backfill legacy rows on the
+			// next import. A pinned annotation conflicting with a stored
+			// UID is an error, never a silent overwrite.
+			if storedUID.Valid && storedUID.String != "" {
+				if annotatedUID != "" && annotatedUID != storedUID.String {
+					return fmt.Errorf("annotation %s=%q conflicts with stored worker_uid %q", WorkerIDAnnotation, annotatedUID, storedUID.String)
+				}
+			} else if worker.WorkerUID != "" {
+				if _, err := tx.ExecContext(ctx, "UPDATE workers SET worker_uid = ? WHERE name = ? AND worker_uid IS NULL", worker.WorkerUID, name); err != nil {
+					return fmt.Errorf("backfill worker_uid for %q: %w", name, err)
+				}
 			}
 			outcome = workerImportUpdated
 			return nil
@@ -298,6 +327,89 @@ func workerFromDocument(name string, doc *workerDocument, now time.Time) (*Worke
 	}
 	worker.SpecHash = hash
 	return worker, nil
+}
+
+// Document renders the worker row as a CR-shaped document for the
+// internal read face (R3-2 P5). It is the reverse of workerFromDocument
+// over the stored subset: fields res.workers does not persist
+// (channels, accessEntries, agentIdentity, volumes, mounts, …) stay
+// absent, matching the stored-schema limitation recorded in the
+// R3-2 plan §4.2. Callers decode the document into the controller
+// Worker type.
+func (w *Worker) Document() ([]byte, error) {
+	var doc workerDocument
+	doc.Metadata.Name = w.Name
+	if w.WorkerUID != "" {
+		doc.Metadata.Annotations = map[string]string{WorkerIDAnnotation: w.WorkerUID}
+	}
+	spec := &doc.Spec
+	spec.WorkerName = w.WorkerName
+	spec.Model = w.Model
+	spec.ModelProvider = w.ModelProvider
+	spec.SubagentModel = w.SubagentModel
+	spec.LlmStreamFirstContentTimeout = w.LLMStreamFirstContentTimeout
+	spec.LlmStreamIdleTimeout = w.LLMStreamIdleTimeout
+	spec.LlmMaxRetries = w.LLMMaxRetries
+	spec.LlmBackoffBase = w.LLMBackoffBase
+	spec.LlmBackoffCap = w.LLMBackoffCap
+	spec.LlmMaxConcurrent = w.LLMMaxConcurrent
+	spec.LlmMaxQpm = w.LLMMaxQPM
+	spec.LlmRateLimitPause = w.LLMRateLimitPause
+	spec.LlmRateLimitJitter = w.LLMRateLimitJitter
+	spec.LlmAcquireTimeout = w.LLMAcquireTimeout
+	spec.Runtime = w.Runtime
+	spec.Image = w.Image
+	spec.Identity = w.Identity
+	spec.Soul = w.Soul
+	spec.Agents = w.Agents
+	spec.Skills = w.Skills
+	spec.RemoteSkills = w.RemoteSkills
+	spec.McpServers = w.MCPServers
+	spec.Package = w.PackageRef
+	spec.Expose = w.Expose
+	spec.ChannelPolicy = w.ChannelPolicy
+	spec.Resources = w.Resources
+	spec.Env = w.Env
+	spec.ApprovalMode = w.ApprovalMode
+	spec.LlmHeartbeatEnabled = w.LlmHeartbeatEnabled
+	spec.IdleTimeout = w.IdleTimeout
+	spec.ContainerManaged = &w.ContainerManaged
+	if w.DesiredState != "" {
+		state := w.DesiredState
+		spec.State = &state
+	}
+	st := &doc.Status
+	st.Phase = w.ObservedPhase
+	st.ContainerState = w.ObservedContainerState
+	st.MatrixUserID = w.MatrixUserID
+	st.RoomID = w.RoomID
+	st.Message = w.Message
+	st.AgentStatus = w.AgentStatus
+	st.RunningTaskCount = w.RunningTaskCount
+	if w.LastActiveAt != nil {
+		st.LastActiveAt = w.LastActiveAt.UTC().Format(time.RFC3339Nano)
+	}
+	if w.LastRunAt != nil {
+		st.LastRunAt = w.LastRunAt.UTC().Format(time.RFC3339Nano)
+	}
+	if w.LastFinishAt != nil {
+		st.LastFinishAt = w.LastFinishAt.UTC().Format(time.RFC3339Nano)
+	}
+	// Wrap with apiVersion/kind so the document decodes as a Worker CR.
+	type envelope struct {
+		APIVersion string `json:"apiVersion"`
+		Kind       string `json:"kind"`
+		Metadata   any    `json:"metadata"`
+		Spec       any    `json:"spec"`
+		Status     any    `json:"status,omitempty"`
+	}
+	return json.Marshal(envelope{
+		APIVersion: "agentteams.io/v1beta1",
+		Kind:       "Worker",
+		Metadata:   doc.Metadata,
+		Spec:       doc.Spec,
+		Status:     doc.Status,
+	})
 }
 
 func parseImportTime(raw string) *time.Time {

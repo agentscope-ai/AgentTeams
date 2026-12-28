@@ -60,9 +60,10 @@ var codingRunFilePattern = regexp.MustCompile(`^run-\d{8}-\d{6}\.log$`)
 // CodingRunsHandler serves read-only coding-run transcripts from object
 // storage.
 type CodingRunsHandler struct {
-	client    client.Client
-	namespace string
-	oss       oss.StorageClient
+	resourceReader *ServiceResourceReader
+	client         client.Client
+	namespace      string
+	oss            oss.StorageClient
 }
 
 // NewCodingRunsHandler creates the handler. oss is the object-storage client
@@ -76,7 +77,7 @@ func NewCodingRunsHandler(c client.Client, namespace string, o oss.StorageClient
 // not projects). Returns (prefixes, crToEffective, error).
 func (h *CodingRunsHandler) taskLogPrefixes(ctx context.Context) ([]string, map[string]string, error) {
 	var teams v1beta1.TeamList
-	if err := h.client.List(ctx, &teams, client.InNamespace(h.namespace)); err != nil {
+	if err := h.listTeamsCR(ctx, &teams); err != nil {
 		return nil, nil, err
 	}
 	prefixes := make([]string, 0, len(teams.Items)+1)

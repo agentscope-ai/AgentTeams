@@ -133,7 +133,7 @@ func (s *Store) GetProjectNode(ctx context.Context, nodeID string) (*ProjectNode
 }
 
 func (h *Handler) listProjectNodes(w http.ResponseWriter, r *http.Request) {
-	p, err := h.Store.GetProjectByRef(r.Context(), strings.TrimSpace(r.PathValue("uid")))
+	p, err := h.Store.GetProjectByRef(r.Context(), strings.TrimSpace(r.PathValue("uid")), CallerProjectRefScope(CallerFromRequest(r)))
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -158,7 +158,7 @@ func (h *Handler) listProjectNodes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) createProjectNode(w http.ResponseWriter, r *http.Request) {
-	p, err := h.Store.GetProjectByRef(r.Context(), strings.TrimSpace(r.PathValue("uid")))
+	p, err := h.Store.GetProjectByRef(r.Context(), strings.TrimSpace(r.PathValue("uid")), CallerProjectRefScope(CallerFromRequest(r)))
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -223,7 +223,7 @@ func (s *Store) DeleteProjectNode(ctx context.Context, projectUID, nodeID string
 }
 
 func (h *Handler) deleteProjectNode(w http.ResponseWriter, r *http.Request) {
-	p, err := h.Store.GetProjectByRef(r.Context(), strings.TrimSpace(r.PathValue("uid")))
+	p, err := h.Store.GetProjectByRef(r.Context(), strings.TrimSpace(r.PathValue("uid")), CallerProjectRefScope(CallerFromRequest(r)))
 	if err != nil {
 		writeTaskError(w, err)
 		return

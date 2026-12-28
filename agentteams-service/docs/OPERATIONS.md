@@ -23,6 +23,7 @@ env wins over defaults).
 | AGENTTEAMS_SERVICE_DEFAULT_MODEL | no | empty | Model applied when create omits it. |
 | AGENTTEAMS_SERVICE_SHUTDOWN_TIMEOUT | no | 15s | Graceful shutdown budget. |
 | AGENTTEAMS_SERVICE_LOG_LEVEL | no | info | debug/info/warn/error (JSON slog). |
+| AGENTTEAMS_ALLOW_LEGACY_PROJECT_UID | no | false | Transition gate only: accept an explicit non-ULID `project_uid` on project create while a legacy controller/importer still mints its own ids. Leave unset for new builds and all TeamHarness paths; a non-ULID uid with a known `work.project_aliases` alias is still accepted in its owner scope. |
 
 ## Startup and migrations
 

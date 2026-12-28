@@ -11,11 +11,13 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/credprovider"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/resourcereader"
 )
 
 // Resolver converts the CR-layer v1beta1.AccessEntry declarations on a
@@ -27,6 +29,10 @@ type Resolver struct {
 	defaultBucket    string
 	defaultGatewayID string // may be "" when the cluster has no AI Gateway
 	prefix           auth.ResourcePrefix
+	// reader is the R3-2 P5 service internal read face for Team/Manager
+	// documents. It is optional: nil or unconfigured keeps the CR client.
+	// Worker reads deliberately stay on the CR client (see getWorker).
+	reader *resourcereader.Reader
 }
 
 // New builds a Resolver. namespace is the controller-namespace where
@@ -43,6 +49,52 @@ func New(c client.Client, namespace, defaultBucket, defaultGatewayID string, pre
 		defaultGatewayID: defaultGatewayID,
 		prefix:           prefix.Or(auth.DefaultResourcePrefix),
 	}
+}
+
+// WithServiceReader attaches the service internal read face (R3-2 P5) for
+// Team/Manager documents. A nil or unconfigured reader keeps the CR
+// fallback. Worker AccessEntries stay on the CR client: the service
+// Worker.Document projection omits spec.accessEntries, so a service read
+// would silently drop declared entries and fall back to defaults.
+func (r *Resolver) WithServiceReader(reader *resourcereader.Reader) *Resolver {
+	r.reader = reader
+	return r
+}
+
+func (r *Resolver) readerConfigured() bool {
+	return r.reader != nil && r.reader.Configured()
+}
+
+// getTeam reads a Team through the service internal face when configured,
+// falling back to the CR client otherwise. A service 404 maps to the same
+// empty-Team result the CR NotFound path produced (defaults apply).
+func (r *Resolver) getTeam(ctx context.Context, name string, into *v1beta1.Team) error {
+	if r.readerConfigured() {
+		found, err := r.reader.GetTeam(ctx, name, into)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return apierrors.NewNotFound(schema.GroupResource{Group: "agentteams.io", Resource: "teams"}, name)
+		}
+		return nil
+	}
+	return r.client.Get(ctx, client.ObjectKey{Name: name, Namespace: r.namespace}, into)
+}
+
+// getManager mirrors getTeam for Manager documents.
+func (r *Resolver) getManager(ctx context.Context, name string, into *v1beta1.Manager) error {
+	if r.readerConfigured() {
+		found, err := r.reader.GetManager(ctx, name, into)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return apierrors.NewNotFound(schema.GroupResource{Group: "agentteams.io", Resource: "managers"}, name)
+		}
+		return nil
+	}
+	return r.client.Get(ctx, client.ObjectKey{Name: name, Namespace: r.namespace}, into)
 }
 
 // ResolveForCaller looks up the caller's backing CR, applies defaults
@@ -82,6 +134,8 @@ func (r *Resolver) resolveWorker(ctx context.Context, name string) (string, []cr
 	if name == "" {
 		return "", nil, errors.New("accessresolver: empty worker name")
 	}
+	// Worker reads stay on the CR client: the service Worker.Document
+	// projection omits spec.accessEntries (R3-2 P5 gap).
 	var w v1beta1.Worker
 	err := r.client.Get(ctx, client.ObjectKey{Name: name, Namespace: r.namespace}, &w)
 	if err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
@@ -124,7 +178,7 @@ func (r *Resolver) resolveTeamMember(ctx context.Context, name, teamName string)
 	}
 
 	var team v1beta1.Team
-	if err := r.client.Get(ctx, client.ObjectKey{Name: teamName, Namespace: r.namespace}, &team); err != nil {
+	if err := r.getTeam(ctx, teamName, &team); err != nil {
 		if !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
 			return "", nil, fmt.Errorf("get team %q: %w", teamName, err)
 		}
@@ -140,6 +194,7 @@ func (r *Resolver) resolveTeamMember(ctx context.Context, name, teamName string)
 		if ref.Role == "team_leader" {
 			kind = "TeamLeader"
 		}
+		// Member Worker reads stay on the CR client (AccessEntries gap).
 		var w v1beta1.Worker
 		err := r.client.Get(ctx, client.ObjectKey{Name: ref.Name, Namespace: r.namespace}, &w)
 		if err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
@@ -177,7 +232,7 @@ func (r *Resolver) resolveManager(ctx context.Context, name string) (string, []c
 		name = "manager"
 	}
 	var m v1beta1.Manager
-	err := r.client.Get(ctx, client.ObjectKey{Name: name, Namespace: r.namespace}, &m)
+	err := r.getManager(ctx, name, &m)
 	if err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
 		return "", nil, fmt.Errorf("get manager %q: %w", name, err)
 	}

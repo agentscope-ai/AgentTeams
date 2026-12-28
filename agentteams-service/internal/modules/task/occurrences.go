@@ -522,6 +522,13 @@ func (s *Store) LoopAction(ctx context.Context, loopID, action, source string, a
 		if _, err := tx.ExecContext(ctx, "UPDATE loops SET status = ?, pause_sources_json = ?, version = version + 1, updated_at = ? WHERE id = ?", status, raw, now, loopID); err != nil {
 			return fmt.Errorf("task: loop action: %w", err)
 		}
+		// R3-1: keep the project-meta loop.pause_sources contract observable
+		// (the file-backed/legacy dispatch gate reads it) in the same
+		// transaction as the authoritative work.loops row. A project without
+		// a loop block is left untouched.
+		if err := mirrorLoopPauseToProjectMeta(ctx, tx, l.ProjectUID, sources, source, action == "pause", now); err != nil {
+			return err
+		}
 		l.Status, l.PauseSources, l.Version, l.UpdatedAt = status, sources, l.Version+1, now
 		v := l.Version
 		if err := audit.Record(ctx, tx, audit.Event{

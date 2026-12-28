@@ -46,11 +46,12 @@ import (
 // scopes catalog and data plane. Project nodes are display-only and carry
 // no scope, so they contribute nothing to the aggregate.
 type KnowledgeHierarchyHandler struct {
-	client    client.Client
-	namespace string
-	projects  *ProjectHandler
-	nodes     ProjectNodesReader
-	audience  string
+	resourceReader *ServiceResourceReader
+	client         client.Client
+	namespace      string
+	projects       *ProjectHandler
+	nodes          ProjectNodesReader
+	audience       string
 }
 
 // ProjectNodesReader reads the service-owned project node tree for one
@@ -176,14 +177,14 @@ func (h *KnowledgeHierarchyHandler) GetHierarchy(w http.ResponseWriter, r *http.
 	}
 
 	var teamList v1beta1.TeamList
-	if err := h.client.List(ctx, &teamList, client.InNamespace(h.namespace)); err != nil {
+	if err := h.listTeamsCR(ctx, &teamList); err != nil {
 		writeK8sError(w, "knowledge hierarchy: list teams", err)
 		return
 	}
 	visibleTeams := filterHierarchyTeams(caller, teamList.Items)
 
 	var workerList v1beta1.WorkerList
-	if err := h.client.List(ctx, &workerList, client.InNamespace(h.namespace)); err != nil {
+	if err := h.listWorkersCR(ctx, &workerList); err != nil {
 		writeK8sError(w, "knowledge hierarchy: list workers", err)
 		return
 	}
@@ -197,7 +198,7 @@ func (h *KnowledgeHierarchyHandler) GetHierarchy(w http.ResponseWriter, r *http.
 	// List: projectPrefixesForTeams reuses the list already read above.
 	prefixes, crToEffective := projectPrefixesForTeams(teamList.Items)
 	accessible := hierarchyAccessiblePrefixes(caller, crToEffective)
-	scan, err := h.projects.scanProjectSummaries(ctx, prefixes, accessible, "", false)
+	scan, err := h.projects.scanProjectSummaries(ctx, prefixes, accessible, "", false, crToEffective)
 	if err != nil {
 		writeProjectStorageError(w, err, http.StatusInternalServerError, "knowledge hierarchy: list projects: "+err.Error())
 		return
@@ -319,7 +320,7 @@ func (h *KnowledgeHierarchyHandler) GetHierarchy(w http.ResponseWriter, r *http.
 func (h *KnowledgeHierarchyHandler) visibleHumans(ctx context.Context, caller *authpkg.CallerIdentity) ([]v1beta1.Human, error) {
 	if caller == nil || caller.Role == authpkg.RoleAdmin || caller.Role == authpkg.RoleManager {
 		var list v1beta1.HumanList
-		if err := h.client.List(ctx, &list, client.InNamespace(h.namespace)); err != nil {
+		if err := h.listHumansCR(ctx, &list); err != nil {
 			return nil, err
 		}
 		return list.Items, nil
@@ -328,7 +329,7 @@ func (h *KnowledgeHierarchyHandler) visibleHumans(ctx context.Context, caller *a
 		return nil, nil
 	}
 	var human v1beta1.Human
-	if err := h.client.Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: caller.Username}, &human); err != nil {
+	if err := h.getHumanCR(ctx, caller.Username, &human); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil
 		}

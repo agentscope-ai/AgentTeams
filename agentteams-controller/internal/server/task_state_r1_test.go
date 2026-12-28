@@ -284,3 +284,77 @@ func TestR1ReconstructDocumentCarriesCoordinationIdentity(t *testing.T) {
 		t.Fatalf("empty assignee_id injected a key: %v", m2)
 	}
 }
+
+// newR1ProjectTestBackend stands up a fake R1 task service whose project read
+// resolves a legacy project key to the canonical project_uid (the R3 contract
+// when project_key != project_uid). `projects` maps accepted refs to their
+// canonical uid; unknown refs answer 404.
+func newR1ProjectTestBackend(t *testing.T, projects map[string]string) (*r1TaskStateBackend, *r1ServiceRecorder) {
+	t.Helper()
+	rec := &r1ServiceRecorder{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /internal/v1/projects/{ref}", func(w http.ResponseWriter, r *http.Request) {
+		uid, ok := projects[r.PathValue("ref")]
+		if !ok {
+			http.Error(w, `{"error":"project not found"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"project_uid":%q,"project_key":%q,"status":"active"}`, uid, r.PathValue("ref"))
+	})
+	mux.HandleFunc("POST /internal/v1/tasks", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		rec.lastBody, _ = json.Marshal(body)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"created","version":1}`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	cl, err := taskforge.NewClient(srv.URL, "test-secret")
+	if err != nil {
+		t.Fatalf("taskforge.NewClient: %v", err)
+	}
+	return newR1TaskStateBackend(&R1Dependencies{Client: cl, Audience: "agentteams-service"}, newTaskStateMemoryStore()), rec
+}
+
+// TestR1CreateTaskMetaResolvesProjectKeyToUID pins the R1 project-identity fix:
+// the protocol document's project_id (a legacy key) is resolved to the
+// canonical project_uid BEFORE project_uid is written, so the task row, ACL
+// and admission share one namespace when project_key != project_uid. The
+// caller's original key survives in the residual as legacy_project_key.
+func TestR1CreateTaskMetaResolvesProjectKeyToUID(t *testing.T) {
+	const key = "r185-e2e-kernel-20261222"
+	const uid = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	b, rec := newR1ProjectTestBackend(t, map[string]string{key: uid})
+	doc := []byte(`{"task_id":"t-9","title":"New","spec":"S","status":"planned","task_kind":"main","team_id":"team-y","project_id":"` + key + `"}`)
+	if _, err := b.CreateTaskMeta(context.Background(), "teams/a/shared/tasks/t-9/meta.json", doc); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	var req map[string]any
+	if err := json.Unmarshal(rec.lastBody, &req); err != nil {
+		t.Fatal(err)
+	}
+	if got := req["project_uid"]; got != uid {
+		t.Fatalf("project_uid = %v, want the resolved canonical uid %q (never the key)", got, uid)
+	}
+	meta, ok := req["metadata_json"].(map[string]any)
+	if !ok || meta["legacy_project_key"] != key {
+		t.Fatalf("residual must keep the original key as legacy_project_key: %v", req["metadata_json"])
+	}
+}
+
+// TestR1CreateTaskMetaRejectsUnresolvedProjectRef pins fail-closed: an unknown
+// project ref is never written as project_uid (no silent cross-namespace
+// write); it surfaces ErrProjectRefUnresolved (mapped to HTTP 400).
+func TestR1CreateTaskMetaRejectsUnresolvedProjectRef(t *testing.T) {
+	b, rec := newR1ProjectTestBackend(t, map[string]string{})
+	doc := []byte(`{"task_id":"t-9","title":"New","spec":"S","status":"planned","task_kind":"main","team_id":"team-y","project_id":"no-such-project"}`)
+	_, err := b.CreateTaskMeta(context.Background(), "teams/a/shared/tasks/t-9/meta.json", doc)
+	if !errors.Is(err, ErrProjectRefUnresolved) {
+		t.Fatalf("err = %v, want ErrProjectRefUnresolved", err)
+	}
+	if len(rec.lastBody) != 0 {
+		t.Fatalf("no task create may run for an unresolved project ref: %s", rec.lastBody)
+	}
+}

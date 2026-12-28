@@ -28,9 +28,10 @@ func managerAvatarKey(name string) string { return managerAvatarStoragePrefix + 
 // Controller admins (the same audience that may update a Manager CR); reads
 // follow the Manager read scope enforced by the route middleware.
 type managerAvatarHandler struct {
-	client    client.Client
-	namespace string
-	oss       oss.StorageClient
+	resourceReader *ServiceResourceReader
+	client         client.Client
+	namespace      string
+	oss            oss.StorageClient
 }
 
 func newManagerAvatarHandler(c client.Client, namespace string, store oss.StorageClient) *managerAvatarHandler {
@@ -46,7 +47,7 @@ func (h *managerAvatarHandler) managerForRequest(r *http.Request) (*v1beta1.Mana
 		return nil, http.StatusServiceUnavailable, "Kubernetes client unavailable"
 	}
 	var manager v1beta1.Manager
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &manager); err != nil {
+	if err := h.getManagerCR(r.Context(), name, &manager); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, http.StatusNotFound, "manager not found"
 		}

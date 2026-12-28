@@ -104,6 +104,27 @@ func NewCoordinationHandler(deps ServerDeps) *CoordinationHandler {
 	return h
 }
 
+// resolveProjectRef resolves a project reference (uid, legacy key, or alias)
+// to the canonical project_uid through the service project read when one is
+// wired. It returns ref unchanged when the reader is unavailable or the ref
+// is unknown, so legacy object-store documents keep their key addressing. A
+// reference that matches more than one addressable project returns
+// ErrProjectRefAmbiguous so admission answers 409 instead of guessing.
+func (h *CoordinationHandler) resolveProjectRef(ctx context.Context, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || h.taskNotifications == nil {
+		return ref, nil
+	}
+	uid, err := h.taskNotifications.resolveProjectUID(ctx, ref)
+	if err != nil {
+		return "", err
+	}
+	if uid != "" {
+		return uid, nil
+	}
+	return ref, nil
+}
+
 func (h *CoordinationHandler) read(ctx context.Context, key string) (map[string]any, error) {
 	b, err := h.deps.OSS.GetObject(ctx, key)
 	if err != nil {
@@ -175,10 +196,7 @@ func matchesTaskWorker(w *v1beta1.Worker, name string) bool {
 
 func (h *CoordinationHandler) worker(ctx context.Context, name string) (*v1beta1.Worker, error) {
 	var list v1beta1.WorkerList
-	var reader client.Reader = h.deps.Client
-	if h.deps.APIReader != nil {
-		reader = h.deps.APIReader
-	}
+	reader := depsServiceFirstReader(h.deps)
 	if err := reader.List(ctx, &list, client.InNamespace(h.deps.Namespace)); err != nil {
 		return nil, err
 	}
@@ -200,7 +218,7 @@ func (h *CoordinationHandler) worker(ctx context.Context, name string) (*v1beta1
 }
 func (h *CoordinationHandler) manager(ctx context.Context, name string) (*v1beta1.Manager, error) {
 	var list v1beta1.ManagerList
-	if err := h.deps.Client.List(ctx, &list, client.InNamespace(h.deps.Namespace)); err != nil {
+	if err := depsServiceFirstReader(h.deps).List(ctx, &list, client.InNamespace(h.deps.Namespace)); err != nil {
 		return nil, err
 	}
 	var found *v1beta1.Manager
@@ -220,7 +238,7 @@ func (h *CoordinationHandler) manager(ctx context.Context, name string) (*v1beta
 }
 func (h *CoordinationHandler) memberTeam(ctx context.Context, worker, role, scope string) (*v1beta1.Team, error) {
 	var teams v1beta1.TeamList
-	if err := h.deps.Client.List(ctx, &teams, client.InNamespace(h.deps.Namespace)); err != nil {
+	if err := depsServiceFirstReader(h.deps).List(ctx, &teams, client.InNamespace(h.deps.Namespace)); err != nil {
 		return nil, err
 	}
 	var found *v1beta1.Team
@@ -243,6 +261,31 @@ func (h *CoordinationHandler) memberTeam(ctx context.Context, worker, role, scop
 	}
 	return found, nil
 }
+
+// leaderRequesterAllowed reports whether a human who is not the Team Admin
+// may start a Leader handoff: L1 humans and humans whose accessibleTeams
+// covers this Team (plus the Team's admin/humanMembers) are admitted, using
+// the same rule as the Team Leader's scoped GET /humans. The source event is
+// still fetched with the Leader's own Matrix token and must be authored by
+// this exact requester, so model-supplied arguments cannot impersonate one.
+func (h *CoordinationHandler) leaderRequesterAllowed(ctx context.Context, team *v1beta1.Team, matrixUserID string) bool {
+	if team == nil || matrixUserID == "" {
+		return false
+	}
+	var humans v1beta1.HumanList
+	if err := depsServiceFirstReader(h.deps).List(ctx, &humans, client.InNamespace(h.deps.Namespace)); err != nil {
+		return false
+	}
+	for i := range humans.Items {
+		human := &humans.Items[i]
+		if !human.DeletionTimestamp.IsZero() || human.Status.MatrixUserID != matrixUserID {
+			continue
+		}
+		return leaderHumanListAllowed(team, human)
+	}
+	return false
+}
+
 func (h *CoordinationHandler) targetWorker(e *coordinationEvent, w *v1beta1.Worker) error {
 	if !coordinationRuntimeSupported(w.Spec.Runtime) || w.Status.MatrixUserID == "" {
 		return fmt.Errorf("coordination runtime adapter unavailable")
@@ -260,7 +303,7 @@ func (h *CoordinationHandler) targetWorker(e *coordinationEvent, w *v1beta1.Work
 // controller delivers to it over Matrix only: there is no managed container
 // or native HTTP endpoint.
 func (h *CoordinationHandler) externalAgent(ctx context.Context, ref string) (*v1beta1.ExternalAgent, error) {
-	agent, err := externalAgentByRef(ctx, externalAgentReader(h.deps), h.deps.Namespace, ref)
+	agent, err := externalAgentByRef(ctx, externalAgentReader(h.deps), ref)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +370,14 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 			// assistant room); the authoritative source event is fetched
 			// from `room` below with the Leader token, so identity and
 			// requester still gate the handoff.
-			if err != nil || caller.Team != tm.Name || route.name != recipient.Name || route.user != user || len(e.Tasks) > 1 {
+			if err != nil || caller.Team != tm.Name || route.name != recipient.Name || len(e.Tasks) > 1 {
+				return reject()
+			}
+			// The Team Admin remains the route owner, but any L1 or
+			// team-scoped human may be the requester (same scope as the
+			// Leader's human_ids / scoped /humans); task_origin and the
+			// source-event lookup keep the actual requester authoritative.
+			if route.user != user && !h.leaderRequesterAllowed(ctx, tm, user) {
 				return reject()
 			}
 			taskRoom, err := h.isTaskRoom(ctx, recipient.Name, room)
@@ -381,7 +431,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		// External agents owned by members of this Team are assignable
 		// roster entries even without Team CR membership. Other teams do
 		// not see them here.
-		if agents, aerr := externalAgentsForTeam(ctx, externalAgentReader(h.deps), h.deps.Namespace, tm.Name); aerr == nil {
+		if agents, aerr := externalAgentsForTeam(ctx, externalAgentReader(h.deps), tm.Name); aerr == nil {
 			for i := range agents {
 				agent := &agents[i]
 				if !externalAgentBound(agent, time.Now()) || !strings.HasPrefix(agent.Status.MatrixUserID, "@") {
@@ -431,13 +481,38 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		if err != nil {
 			return e, err
 		}
-		identityMatches := coordinationString(project, "project_id") == e.ProjectID
+		// The protocol document carries project_id; on the R1 backend that is
+		// the row's canonical project_uid, while the event may still address
+		// the project by its legacy key. Resolve before comparing so key!=uid
+		// projects are not rejected as a namespace mismatch.
+		ref := e.ProjectID
+		identityMatches := projectDocMatchesRef(project, ref)
+		if !identityMatches && projectDocIsServiceView(project) {
+			identityMatches = true
+		}
+		if !identityMatches && ref != "" {
+			resolved, rerr := h.resolveProjectRef(ctx, ref)
+			if rerr != nil {
+				return e, rerr
+			}
+			if resolved != ref {
+				ref = resolved
+				identityMatches = projectDocMatchesRef(project, ref) || projectDocIsServiceView(project)
+			}
+		}
 		if e.MainTaskID != "" {
 			identityMatches = coordinationString(project, "task_id") == e.MainTaskID && coordinationString(project, "task_kind") == "main"
-			if e.ProjectID != "" && coordinationString(project, "project_id") != e.ProjectID {
+			if e.ProjectID != "" && !projectDocMatchesRef(project, ref) && !projectDocIsServiceView(project) {
 				return reject()
 			}
-			e.ProjectID = coordinationString(project, "project_id")
+			// The R1 read-back fills project_id with the canonical project_uid;
+			// prefer it (then project_uid) so downstream closure compares one
+			// namespace.
+			if canonical := coordinationString(project, "project_id"); canonical != "" {
+				e.ProjectID = canonical
+			} else if canonical := coordinationString(project, "project_uid"); canonical != "" {
+				e.ProjectID = canonical
+			}
 		}
 		if !identityMatches || (coordinationString(project, "team_id") != tm.Name && coordinationString(project, "team_id") != e.StorageTeam) {
 			return reject()
@@ -519,7 +594,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 				// team. Assignment delivery is the point where eligibility is
 				// re-checked, not just at plan time.
 				leaderCaller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: caller.Username, Team: tm.Name}
-				if !externalAgentAssignableBy(ctx, externalAgentReader(h.deps), h.deps.Namespace, leaderCaller, tm.Name, agent) {
+				if !externalAgentAssignableBy(ctx, externalAgentReader(h.deps), leaderCaller, tm.Name, agent) {
 					return e, errCoordinationRejected
 				}
 				if err = h.targetExternalAgent(&e, agent); err != nil {
@@ -675,7 +750,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 				break // Return the frozen report directly using this Leader's dispatch identity.
 			}
 			var managers v1beta1.ManagerList
-			if err = h.deps.Client.List(ctx, &managers, client.InNamespace(h.deps.Namespace)); err != nil {
+			if err = depsServiceFirstReader(h.deps).List(ctx, &managers, client.InNamespace(h.deps.Namespace)); err != nil {
 				return e, err
 			}
 			var recipient *v1beta1.Manager

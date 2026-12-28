@@ -530,6 +530,17 @@ func (a *Authorizer) authorizeTeamLeader(caller *CallerIdentity, req AuthzReques
 		}
 		return deny(caller, req)
 
+	case "human":
+		// Team leaders may only list the Human registry, and only so the
+		// handler can scope rows to the humans who can open a Leader DM:
+		// L1 humans, humans whose accessibleTeams covers the leader's own
+		// Team, and the Team's admin/humanMembers. Single-Human reads and
+		// every write stay admin/manager only.
+		if req.Action == ActionList {
+			return nil
+		}
+		return deny(caller, req)
+
 	case "mcp-server":
 		// Deployment MCP catalog: team leaders read the catalog scoped to
 		// their own team (the handler filters by caller team).

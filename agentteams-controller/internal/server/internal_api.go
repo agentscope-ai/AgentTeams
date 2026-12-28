@@ -76,6 +76,12 @@ type internalAPI struct {
 	notified       sync.Map
 	project        *ProjectHandler
 
+	// externalAgents is the R3 ExternalAgent inventory source for
+	// /internal/v1/resources/export: the service-backed store when configured,
+	// otherwise the CR-backed lookup. It is the same instance the public EA
+	// handler uses, so the export reflects the persistence authority.
+	externalAgents authpkg.ExternalAgentLookup
+
 	// TaskForge proxy (P0 foundation): /internal/v1/taskforge/* pass-through.
 	// taskforgeEnabled mirrors the derived config flag (URL non-empty) and is
 	// what decides 503 vs proxy.
@@ -83,6 +89,32 @@ type internalAPI struct {
 	taskforgeToken   string
 	taskforgeEnabled bool
 	taskforgeClient  *http.Client
+
+	// kineDisabled mirrors !AGENTTEAMS_KINE. When true (R3-2 P6/P7) the
+	// provision/deprovision handlers do not write CRs; they record an
+	// idempotent intent and return 202 instead (durable outbox
+	// consumption is P4 driver follow-up). Default false: direct
+	// construction (tests) keeps the CR write path.
+	kineDisabled bool
+	// noKineIntents dedupes intent records by (op, name) while kine is off.
+	noKineIntents sync.Map
+}
+
+// enqueueNoKineIntent records a provision/deprovision intent for the
+// no-kine mode and answers 202 Accepted. Redelivery of the same
+// (op, name) is a no-op (idempotent), matching the CR path's
+// (name, generation, incarnation) guard semantics at the name level.
+func (a *internalAPI) enqueueNoKineIntent(w http.ResponseWriter, r *http.Request, op, name string) {
+	key := op + "/" + name
+	if _, loaded := a.noKineIntents.LoadOrStore(key, time.Now()); loaded {
+		httputil.WriteJSON(w, http.StatusAccepted, map[string]any{
+			"status": "queued", "kine": "off", "op": op, "name": name, "duplicate": true,
+		})
+		return
+	}
+	httputil.WriteJSON(w, http.StatusAccepted, map[string]any{
+		"status": "queued", "kine": "off", "op": op, "name": name,
+	})
 }
 
 func registerInternalRoutes(mux *http.ServeMux, deps ServerDeps, project *ProjectHandler) {
@@ -101,10 +133,17 @@ func registerInternalRoutes(mux *http.ServeMux, deps ServerDeps, project *Projec
 	if reader == nil {
 		reader = deps.Client
 	}
+	eaLookup := authpkg.ExternalAgentLookup(nil)
+	if deps.ExternalAgentBackend != nil {
+		eaLookup = deps.ExternalAgentBackend
+	} else {
+		eaLookup = authpkg.NewCRExternalAgentLookup(reader, deps.Namespace)
+	}
 	api := &internalAPI{
 		client:         deps.Client,
 		reader:         reader,
 		namespace:      deps.Namespace,
+		externalAgents: eaLookup,
 		auth:           deps.AuthMw,
 		token:          token,
 		controllerName: deps.ControllerName,
@@ -112,6 +151,7 @@ func registerInternalRoutes(mux *http.ServeMux, deps ServerDeps, project *Projec
 		defaultModel:   deps.DefaultModel,
 		defaultManaged: true,
 		now:            time.Now,
+		kineDisabled:   !deps.KineEnabled,
 
 		matrix:         deps.MatrixClient,
 		taskReader:     deps.TaskForgeMetaReader,
@@ -135,8 +175,11 @@ func registerInternalRoutes(mux *http.ServeMux, deps ServerDeps, project *Projec
 		mux.Handle("POST /internal/v1/humans/{name}/deprovision", api.guard(http.HandlerFunc(api.humanDeprovision)))
 		mux.Handle("POST /internal/v1/teams/{name}/provision", api.guard(http.HandlerFunc(api.teamProvision)))
 		mux.Handle("POST /internal/v1/teams/{name}/deprovision", api.guard(http.HandlerFunc(api.teamDeprovision)))
-		mux.Handle("POST /internal/v1/model-access-tables/{name}/provision", api.guard(http.HandlerFunc(api.modelAccessTableProvision)))
-		mux.Handle("POST /internal/v1/model-access-tables/{name}/deprovision", api.guard(http.HandlerFunc(api.modelAccessTableDeprovision)))
+		// R3-1: ModelAccessTable CRs are no longer projected. The service owns
+		// res.model_access_tables and the controller's indirect grant
+		// resolution reads it through the internal read route, so the former
+		// /internal/v1/model-access-tables/{name}/provision|deprovision
+		// projection receiver is retired (no CR write path remains).
 		mux.Handle("GET /internal/v1/workers/{name}/execution", api.guard(http.HandlerFunc(api.execution)))
 		mux.Handle("GET /internal/v1/resources/export", api.guard(http.HandlerFunc(api.exportResources)))
 		// TaskForge pass-through (P0 foundation): the whole subtree rides the
@@ -208,6 +251,9 @@ type internalIdentity struct {
 	MaxWorkers           int      `json:"maxWorkers,omitempty"`
 	WorkerName           string   `json:"workerName,omitempty"`
 	OwnerHuman           string   `json:"ownerHuman,omitempty"`
+	// ExternalAgentRole is the canonical worker|secretary role for a
+	// RoleExternalAgent caller (empty for every other role).
+	ExternalAgentRole string `json:"externalAgentRole,omitempty"`
 }
 
 func wireIdentity(c *authpkg.CallerIdentity) internalIdentity {
@@ -229,6 +275,7 @@ func wireIdentity(c *authpkg.CallerIdentity) internalIdentity {
 		MaxWorkers:           c.MaxWorkers,
 		WorkerName:           c.WorkerName,
 		OwnerHuman:           c.OwnerHuman,
+		ExternalAgentRole:    authpkg.CanonicalExternalAgentRole(c.ExternalAgentRole),
 	}
 }
 
@@ -271,6 +318,25 @@ func (a *internalAPI) exportResources(w http.ResponseWriter, r *http.Request) {
 		counts[item.key] = len(objects)
 		out[item.key] = item.list
 	}
+	// R3: ExternalAgent inventory joins the six legacy CR kinds. It is read
+	// from the configured EA backend (service in R3, CR otherwise) so the
+	// export follows the persistence authority rather than a possibly empty
+	// CR list.
+	if a.externalAgents != nil {
+		eaItems, eaErr := a.externalAgents.ListExternalAgents(r.Context())
+		if eaErr != nil {
+			httputil.WriteError(w, http.StatusInternalServerError, "export externalAgents: "+eaErr.Error())
+			return
+		}
+		if eaItems == nil {
+			eaItems = []v1beta1.ExternalAgent{}
+		}
+		counts["externalAgents"] = len(eaItems)
+		out["externalAgents"] = &v1beta1.ExternalAgentList{
+			TypeMeta: metav1.TypeMeta{APIVersion: "agentteams.io/v1beta1", Kind: "ExternalAgentList"},
+			Items:    eaItems,
+		}
+	}
 	out["counts"] = counts
 	httputil.WriteJSON(w, http.StatusOK, out)
 }
@@ -308,6 +374,11 @@ func (a *internalAPI) provision(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if name == "" {
 		httputil.WriteError(w, http.StatusBadRequest, "worker name is required")
+		return
+	}
+	if a.kineDisabled {
+		// R3-2 P6: no CR writes while kine is off; queue an intent.
+		a.enqueueNoKineIntent(w, r, "provision", name)
 		return
 	}
 	var body struct {
@@ -551,6 +622,11 @@ func (a *internalAPI) deprovision(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "worker name is required")
 		return
 	}
+	if a.kineDisabled {
+		// R3-2 P6: no CR writes while kine is off; queue an intent.
+		a.enqueueNoKineIntent(w, r, "deprovision", name)
+		return
+	}
 	var body struct {
 		Name        string `json:"name"`
 		Generation  int64  `json:"generation"`
@@ -600,6 +676,11 @@ func (a *internalAPI) managerProvision(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if name == "" {
 		httputil.WriteError(w, http.StatusBadRequest, "manager name is required")
+		return
+	}
+	if a.kineDisabled {
+		// R3-2 P6: no CR writes while kine is off; queue an intent.
+		a.enqueueNoKineIntent(w, r, "managerProvision", name)
 		return
 	}
 	var body struct {
@@ -686,136 +767,6 @@ func (a *internalAPI) managerProvision(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{})
 }
 
-// modelAccessTableProvision creates or updates a ModelAccessTable CR from
-// the service-owned spec.
-func (a *internalAPI) modelAccessTableProvision(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	if name == "" {
-		httputil.WriteError(w, http.StatusBadRequest, "model access table name is required")
-		return
-	}
-	var body struct {
-		Name        string          `json:"name"`
-		Generation  int64           `json:"generation"`
-		Incarnation string          `json:"incarnation"`
-		Spec        json.RawMessage `json:"spec"`
-	}
-	if !decodeInternal(w, r, &body) {
-		return
-	}
-	if body.Name != "" && body.Name != name {
-		httputil.WriteError(w, http.StatusBadRequest, "name in body does not match the path")
-		return
-	}
-	if body.Generation <= 0 {
-		httputil.WriteError(w, http.StatusBadRequest, "generation must be positive")
-		return
-	}
-	if len(body.Spec) == 0 {
-		httputil.WriteError(w, http.StatusBadRequest, "spec is required")
-		return
-	}
-	var spec v1beta1.ModelAccessTableSpec
-	if err := json.Unmarshal(body.Spec, &spec); err != nil {
-		httputil.WriteError(w, http.StatusBadRequest, "invalid spec: "+err.Error())
-		return
-	}
-	if err := validateModelAccessTableSpec(&spec); err != nil {
-		httputil.WriteError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	ctx := r.Context()
-	key := types.NamespacedName{Namespace: a.namespace, Name: name}
-	var existing v1beta1.ModelAccessTable
-	err := a.client.Get(ctx, key, &existing)
-	switch {
-	case apierrors.IsNotFound(err):
-		table := &v1beta1.ModelAccessTable{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      name,
-				Namespace: a.namespace,
-				Annotations: map[string]string{
-					provisionGenerationAnnotation:  strconv.FormatInt(body.Generation, 10),
-					provisionIncarnationAnnotation: body.Incarnation,
-					"agentteams.io/table-id":       body.Incarnation,
-				},
-			},
-			Spec: spec,
-		}
-		a.stamp(&table.ObjectMeta)
-		if err := a.client.Create(ctx, table); err != nil {
-			writeK8sError(w, "provision model access table", err)
-			return
-		}
-	case err != nil:
-		writeK8sError(w, "provision model access table: get", err)
-		return
-	default:
-		applied := appliedProvision(existing.Annotations)
-		if applied.incarnation == body.Incarnation && applied.generation >= body.Generation {
-			httputil.WriteJSON(w, http.StatusOK, map[string]any{})
-			return
-		}
-		existing.Spec = spec
-		if existing.Annotations == nil {
-			existing.Annotations = map[string]string{}
-		}
-		existing.Annotations[provisionGenerationAnnotation] = strconv.FormatInt(body.Generation, 10)
-		existing.Annotations[provisionIncarnationAnnotation] = body.Incarnation
-		existing.Annotations["agentteams.io/table-id"] = body.Incarnation
-		a.stamp(&existing.ObjectMeta)
-		if err := a.client.Update(ctx, &existing); err != nil {
-			writeK8sError(w, "provision model access table: update", err)
-			return
-		}
-	}
-	httputil.WriteJSON(w, http.StatusOK, map[string]any{})
-}
-
-func (a *internalAPI) modelAccessTableDeprovision(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	if name == "" {
-		httputil.WriteError(w, http.StatusBadRequest, "model access table name is required")
-		return
-	}
-	var body struct {
-		Name        string `json:"name"`
-		Generation  int64  `json:"generation"`
-		Incarnation string `json:"incarnation"`
-	}
-	if r.ContentLength != 0 {
-		if !decodeInternal(w, r, &body) {
-			return
-		}
-	}
-	if body.Name != "" && body.Name != name {
-		httputil.WriteError(w, http.StatusBadRequest, "name in body does not match the path")
-		return
-	}
-	ctx := r.Context()
-	key := types.NamespacedName{Namespace: a.namespace, Name: name}
-	var table v1beta1.ModelAccessTable
-	err := a.client.Get(ctx, key, &table)
-	if apierrors.IsNotFound(err) {
-		httputil.WriteJSON(w, http.StatusOK, map[string]any{})
-		return
-	}
-	if err != nil {
-		writeK8sError(w, "deprovision model access table: get", err)
-		return
-	}
-	if applied := appliedProvision(table.Annotations); body.Incarnation != "" &&
-		applied.incarnation != "" && applied.incarnation != body.Incarnation {
-		httputil.WriteJSON(w, http.StatusOK, map[string]any{})
-		return
-	}
-	if err := a.client.Delete(ctx, &table); err != nil && !apierrors.IsNotFound(err) {
-		writeK8sError(w, "deprovision model access table: delete", err)
-		return
-	}
-	httputil.WriteJSON(w, http.StatusOK, map[string]any{})
-}
-
 // teamProvision creates or updates a Team CR from the service-owned spec.
 // The team-id annotation joins the incumbent id to the controller projection;
 // it is missing only after a migration that already carries its own id.
@@ -823,6 +774,11 @@ func (a *internalAPI) teamProvision(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if name == "" {
 		httputil.WriteError(w, http.StatusBadRequest, "team name is required")
+		return
+	}
+	if a.kineDisabled {
+		// R3-2 P6: no CR writes while kine is off; queue an intent.
+		a.enqueueNoKineIntent(w, r, "teamProvision", name)
 		return
 	}
 	var body struct {
@@ -907,6 +863,11 @@ func (a *internalAPI) teamDeprovision(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "team name is required")
 		return
 	}
+	if a.kineDisabled {
+		// R3-2 P6: no CR writes while kine is off; queue an intent.
+		a.enqueueNoKineIntent(w, r, "teamDeprovision", name)
+		return
+	}
 	var body struct {
 		Name        string `json:"name"`
 		Generation  int64  `json:"generation"`
@@ -951,6 +912,11 @@ func (a *internalAPI) humanProvision(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if name == "" {
 		httputil.WriteError(w, http.StatusBadRequest, "human name is required")
+		return
+	}
+	if a.kineDisabled {
+		// R3-2 P6: no CR writes while kine is off; queue an intent.
+		a.enqueueNoKineIntent(w, r, "humanProvision", name)
 		return
 	}
 	var body struct {
@@ -1033,6 +999,11 @@ func (a *internalAPI) humanDeprovision(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "human name is required")
 		return
 	}
+	if a.kineDisabled {
+		// R3-2 P6: no CR writes while kine is off; queue an intent.
+		a.enqueueNoKineIntent(w, r, "humanDeprovision", name)
+		return
+	}
 	var body struct {
 		Name        string `json:"name"`
 		Generation  int64  `json:"generation"`
@@ -1078,6 +1049,11 @@ func (a *internalAPI) managerDeprovision(w http.ResponseWriter, r *http.Request)
 	name := r.PathValue("name")
 	if name == "" {
 		httputil.WriteError(w, http.StatusBadRequest, "manager name is required")
+		return
+	}
+	if a.kineDisabled {
+		// R3-2 P6: no CR writes while kine is off; queue an intent.
+		a.enqueueNoKineIntent(w, r, "managerDeprovision", name)
 		return
 	}
 	var body struct {

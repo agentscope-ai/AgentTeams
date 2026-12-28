@@ -43,6 +43,11 @@ func TestWorkerImport(t *testing.T) {
 	if w.RunningTaskCount == nil || *w.RunningTaskCount != 2 {
 		t.Fatalf("runningTaskCount = %v", w.RunningTaskCount)
 	}
+	// B+ (R4b grants G1): worker_uid is issued once at first import.
+	if len(w.WorkerUID) != 26 {
+		t.Fatalf("worker_uid = %q, want 26-char ULID", w.WorkerUID)
+	}
+	uidFirst := w.WorkerUID
 
 	res, err = h.store.ImportWorkers(ctx, []json.RawMessage{doc}, false)
 	if err != nil || res.Skipped != 1 {
@@ -57,6 +62,10 @@ func TestWorkerImport(t *testing.T) {
 	res, err = h.store.ImportWorkers(ctx, []json.RawMessage{doc2}, true)
 	if err != nil || res.Updated != 1 {
 		t.Fatalf("force import = %+v err=%v", res, err)
+	}
+	w2, err := h.store.Get(ctx, "imp-worker")
+	if err != nil || w2.WorkerUID != uidFirst {
+		t.Fatalf("worker_uid changed on update: %q -> %q", uidFirst, w2.WorkerUID)
 	}
 	w, err = h.store.Get(ctx, "imp-worker")
 	if err != nil {

@@ -49,6 +49,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/uds"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/anchors"
 	cfgmod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/config"
+	identitymod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/identity"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/knowledge"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/gateway"
@@ -773,6 +774,58 @@ func run(args []string) int {
 	// its own 4 MiB batch cap, so the kernel exempts this exact path above.
 	api.Mount("POST "+resources.ProjectionImportPath,
 		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, resourceImport.ReceiveHTTP()))
+	// R3-2 P1: controller /api/v1/status counts come from the service
+	// instead of CR Lists (same internal bearer + replay guard).
+	statusCounts := &resources.StatusCountsHandler{Store: store}
+	api.Mount("GET /internal/v1/status/counts",
+		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, statusCounts.CountsHTTP()))
+	// R3-2 P4 (0.5c S1): the controller ServiceReconcileDriver polls the
+	// snapshot and dispatches change intents into ops.outbox.
+	reconcileSnapshot := &resources.ReconcileSnapshotHandler{Store: store}
+	api.Mount("GET /internal/v1/reconcile/snapshot",
+		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, reconcileSnapshot.SnapshotHTTP()))
+	reconcileIntents := &resources.ReconcileIntentHandler{DB: pools.Ops}
+	api.Mount("POST /internal/v1/reconcile/intents",
+		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, reconcileIntents.IntentHTTP()))
+	// R3-2 P5: controller hidden reads (workers/teams/humans/managers)
+	// read res.* through this internal face instead of CR Gets/Lists.
+	internalRead := &resources.InternalReadHandler{Store: store}
+	api.Mount("GET /internal/v1/resources/{kind}",
+		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, internalRead.GetHTTP()))
+	api.Mount("GET /internal/v1/resources/{kind}/{name}",
+		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, internalRead.GetHTTP()))
+	// R3-2 P3 (0.5b): controller authentication via service subject
+	// tokens (at1.). The codec is built only when AGENTTEAMS_SERVICE_AUTH_SECRET
+	// is set; without it the handler returns 503 and the controller must
+	// not select AGENTTEAMS_AUTH_BACKEND=service.
+	identityHandler := &identitymod.Handler{}
+	if codec, err := identitymod.NewCodec(cfg.AuthSecret); err == nil {
+		identityHandler.Codec = codec
+	}
+	api.Mount("POST /internal/v1/identity/verify",
+		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, identityHandler.VerifyHTTP()))
+	api.Mount("POST /internal/v1/identity/token",
+		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, identityHandler.IssueHTTP()))
+	// R3-1 controller -> service ModelAccessTable read: the controller's
+	// indirect grant resolution (model-access preview, Human write validation,
+	// worker/CLI model checks) reads the same res.model_access_tables rows the
+	// public CRUD routes own, behind the shared internal bearer + replay
+	// window. Exact pattern, so it beats the /internal/v1/ subtree mount.
+	matInternal := &resources.ModelAccessTableInternalHandler{Store: store}
+	api.Mount("GET /internal/v1/model-access-tables",
+		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, matInternal.ListHTTP()))
+	api.Mount("GET /internal/v1/model-access-tables/{name}",
+		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, matInternal.GetHTTP()))
+	// R3 native ExternalAgent: the controller persists EA documents here when
+	// AGENTTEAMS_EXTERNAL_AGENT_BACKEND=service. Same shared-bearer +
+	// replay-window guard as the other controller -> service internal routes.
+	externalAgentHandler := &resources.ExternalAgentHandler{Store: store, Log: lg.With("component", "external-agents")}
+	externalAgentMux := http.NewServeMux()
+	externalAgentHandler.Register(externalAgentMux)
+	for _, route := range resources.ExternalAgentRoutes {
+		api.Mount(route.Method+" "+route.Pattern,
+			httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, externalAgentMux))
+	}
 
 	// Module internal faces: the controller gateway forwards task calls
 	// with the shared bearer and HMAC claims; config namespaces share the
@@ -800,6 +853,7 @@ func run(args []string) int {
 		internalMux.Handle("GET /internal/v1/knowledge/{scope}/content", internalClaimsIdentity(knowledgeHandler.ContentHTTP()))
 		internalMux.Handle("GET /internal/v1/knowledge/{scope}/search", internalClaimsIdentity(knowledgeHandler.SearchHTTP()))
 		internalMux.Handle("POST /internal/v1/knowledge/{scope}/reindex", internalClaimsIdentity(knowledgeHandler.ReindexHTTP()))
+		internalMux.Handle("GET /internal/v1/workers/{name}/uid", internalClaimsIdentity(handler.WorkerUIDHTTP()))
 		if pools.Work != nil {
 			taskStore := task.NewStore(pools.Work)
 			taskStore.Ops = pools.Ops

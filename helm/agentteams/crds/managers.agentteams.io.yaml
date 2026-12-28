@@ -31,7 +31,7 @@ spec:
                   description: Name of the AI gateway Model API to use as the LLM provider.
                 subscription:
                   type: string
-                  enum: [chatgpt, antigravity]
+                  enum: [chatgpt, google-ai, antigravity]
                   description: Account service used by this Harness. Omit for a gateway connection.
                 runtime:
                   type: string

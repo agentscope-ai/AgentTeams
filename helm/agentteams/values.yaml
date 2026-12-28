@@ -278,6 +278,7 @@ controller:
 # ManagerReconciler then provisions the Matrix account, Gateway consumer,
 # and Pod automatically. No static Deployment is created by Helm.
 manager:
+  subscription: "" # Optional for new Managers. codex + chatgpt or antigravity + google-ai.
   enabled: true                 # create Manager CR during cluster initialization
   model: ""                     # LLM model; defaults to credentials.defaultModel
   runtime: "qwenpaw"            # qwenpaw | codex | claudecode | hermes | deepseek-harness | openhuman | openclaw (legacy)

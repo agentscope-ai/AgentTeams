@@ -27,9 +27,9 @@ const defaultK8sNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/n
 
 // K8sConfig holds Kubernetes backend configuration.
 type K8sConfig struct {
-	CodexAccountImage        string
-	CodexAccountStorageClass string
-	CodexAccountSize         string
+	AccountImages       map[string]string
+	AccountStorageClass string
+	AccountSize         string
 
 	Namespace                  string
 	WorkerImage                string
@@ -61,7 +61,7 @@ type K8sConfig struct {
 
 // K8sBackend manages worker lifecycle via Kubernetes Pods.
 type K8sBackend struct {
-	accounts        codexAccountClient
+	accounts        podLoginClient
 	client          K8sCoreClient
 	config          K8sConfig
 	containerPrefix string
@@ -237,12 +237,10 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 	if req.Runtime == RuntimeQoder {
 		return nil, fmt.Errorf("Qoder requires qoder-subscription and individual account login")
 	}
-	if req.Runtime == RuntimeChatGPT {
-		if err := k.prepareCodexWorker(&req); err != nil {
+	if IsSubscription(req.Runtime) {
+		if err := k.prepareAccountMember(&req); err != nil {
 			return nil, err
 		}
-	} else if IsSubscription(req.Runtime) {
-		return nil, fmt.Errorf("unsupported Kubernetes subscription")
 	}
 
 	targetClient, targetNS, err := k.resolveClient(ctx)
@@ -314,7 +312,7 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 		return nil, fmt.Errorf("no worker image configured for kubernetes backend")
 	}
 
-	if req.Runtime == RuntimeChatGPT {
+	if IsSubscription(req.Runtime) {
 		if err := prepareAccountEnvironment(&req); err != nil {
 			return nil, err
 		}
@@ -427,7 +425,7 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 		}
 	}
 
-	if err := k.attachCodexAccount(ctx, pod, req.Runtime); err != nil {
+	if err := k.attachAccount(ctx, pod, req.Runtime); err != nil {
 		return nil, err
 	}
 	created, err := targetClient.Pods(targetNS).Create(ctx, pod, metav1.CreateOptions{})

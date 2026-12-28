@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -21,82 +24,130 @@ import (
 )
 
 const (
-	accountMount       = "/var/lib/codex-chatgpt"
 	accountVolume      = "codex-account"
+	accountClaimLabel  = "agentteams.io/native-account"
 	claimUIDAnnotation = "agentteams.io/codex-claim-uid"
 )
 
 var errAccountUnavailable = errors.New("native authorization unavailable")
 
 // Keep exec private to the account adapter. It never accepts a shell command,
-// OAuth redirect, credentials or stdin from a client.
-type codexAccountClient interface {
+// login command or arbitrary exec arguments.
+type podLoginClient interface {
 	PersistentVolumeClaims(string) coreclient.PersistentVolumeClaimInterface
-	accountAction(context.Context, *corev1.Pod, string, string) ([]byte, error)
+	accountAction(context.Context, *corev1.Pod, string, string, string) ([]byte, error)
 }
 type podAccountClient struct {
 	*coreclient.CoreV1Client
 	config *rest.Config
 }
 
-func (k *K8sBackend) validateCodexImage(image string) error {
-	if k.config.CodexAccountImage == "" || k.config.CodexAccountStorageClass == "" {
-		return errors.New("Kubernetes Codex subscription requires an operator-configured account image and storage class")
+func (k *K8sBackend) validateAccountImage(profile, image string) error {
+	trusted := k.config.AccountImages[profile]
+	if !IsSubscription(profile) || strings.TrimSpace(trusted) == "" || k.config.AccountStorageClass == "" {
+		return fmt.Errorf("Kubernetes %s requires an operator-configured account image and storage class", profile)
 	}
-	if image != "" && image != k.config.CodexAccountImage {
+	if image != "" && image != trusted {
 		return errors.New("native account requires the operator-configured harness image")
 	}
-	if size, err := resource.ParseQuantity(k.config.CodexAccountSize); err != nil || size.Sign() <= 0 {
-		return errors.New("invalid Codex account volume size")
+	if size, err := resource.ParseQuantity(k.config.AccountSize); err != nil || size.Sign() <= 0 {
+		return errors.New("invalid account volume size")
 	}
 	return nil
 }
 
-func (k *K8sBackend) prepareCodexWorker(req *CreateRequest) error {
-	if err := k.validateCodexImage(req.Image); err != nil {
+func (k *K8sBackend) accountIdentity(manager bool, name string) (pod, sa, kind, label string) {
+	if manager {
+		prefix := auth.ResourcePrefix(k.config.ResourcePrefix)
+		return prefix.ManagerPodName(name), prefix.ManagerDefaultName(), "Manager", v1beta1.LabelManager
+	}
+	return k.workerPodName(name), k.workerNamePrefix() + name, "Worker", v1beta1.LabelWorker
+}
+
+func (k *K8sBackend) prepareAccountMember(req *CreateRequest) error {
+	if err := k.validateAccountImage(req.Runtime, req.Image); err != nil {
 		return err
 	}
-	w, ok := req.Owner.(*v1beta1.Worker)
-	if !ok || w == nil || w.UID == "" || w.Name == "" || w.Name != req.Name || w.Namespace != k.namespace || w.DeletionTimestamp != nil || w.Spec.DeploymentRuntime() != RuntimeChatGPT ||
-		w.Labels[v1beta1.LabelController] != k.config.ControllerName || k.config.ControllerName == "" {
-		return errors.New("Codex account requires a local Worker owned by this controller")
+	var profile, image string
+	manager := false
+	switch o := req.Owner.(type) {
+	case *v1beta1.Worker:
+		if o == nil {
+			return errAccountUnavailable
+		}
+		profile, image = o.Spec.DeploymentRuntime(), o.Spec.Image
+	case *v1beta1.Manager:
+		if o == nil || WorkerSubscription(req.Runtime) {
+			return errAccountUnavailable
+		}
+		manager = true
+		profile, image = o.Spec.DeploymentRuntime(), o.Spec.Image
+	default:
+		return errAccountUnavailable
 	}
-	if (w.Spec.Image != "" && w.Spec.Image != k.config.CodexAccountImage) || req.ContainerName != "" || req.NamePrefix != "" || req.WorkersDeps != nil || len(req.Volumes) > 0 ||
-		(req.ServiceAccountName != "" && req.ServiceAccountName != k.workerNamePrefix()+req.Name) || req.Env["AGENTTEAMS_AGENT_ROLE"] == "manager" {
-		return errors.New("unexpected Codex Worker launch override")
+	o := req.Owner
+	if o.GetUID() == "" || req.Name == "" || o.GetName() != req.Name || o.GetNamespace() != k.namespace || o.GetDeletionTimestamp() != nil || profile != req.Runtime || k.config.ControllerName == "" || o.GetLabels()[v1beta1.LabelController] != k.config.ControllerName {
+		return errAccountUnavailable
 	}
-	req.Image = k.config.CodexAccountImage
+	pod, sa, _, _ := k.accountIdentity(manager, req.Name)
+	if (req.Env["AGENTTEAMS_AGENT_ROLE"] == "manager") != manager || req.NamePrefix != "" || req.WorkersDeps != nil || len(req.Volumes) > 0 ||
+		(req.ServiceAccountName != "" && req.ServiceAccountName != sa) || (manager && req.ContainerName != pod) || (!manager && req.ContainerName != "") {
+		return errAccountUnavailable
+	}
+	if err := k.validateAccountImage(profile, image); err != nil {
+		return err
+	}
+	req.Image = k.config.AccountImages[profile]
+	req.ServiceAccountName = sa
 	return nil
 }
 
-func (k *K8sBackend) attachCodexAccount(ctx context.Context, pod *corev1.Pod, profile string) error {
+// Only reserve names generated by nativeVolume. Ordinary template claims can
+// share the descriptive prefix without gaining access to a member's account.
+var accountClaimName = regexp.MustCompile("^agentteams-native-[0-9a-f]{32}$")
+
+func (k *K8sBackend) attachAccount(ctx context.Context, pod *corev1.Pod, profile string) error {
 	for _, v := range pod.Spec.Volumes {
-		if v.PersistentVolumeClaim != nil && strings.HasPrefix(v.PersistentVolumeClaim.ClaimName, "agentteams-native-") {
-			return errors.New("reserved native account volume")
+		if v.PersistentVolumeClaim == nil || !accountClaimName.MatchString(v.PersistentVolumeClaim.ClaimName) {
+			continue
+		}
+		// Preserve unrelated, existing user PVCs even when the name looks like
+		// a generated ID. A missing claim could bind a future account, so fail closed.
+		if IsSubscription(profile) || k.accounts == nil {
+			return errAccountUnavailable
+		}
+		name := v.PersistentVolumeClaim.ClaimName
+		claim, err := k.accounts.PersistentVolumeClaims(pod.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil || claim.DeletionTimestamp != nil || claim.Labels[accountClaimLabel] == "true" {
+			return errAccountUnavailable
+		}
+		if owner := metav1.GetControllerOf(claim); owner != nil && (owner.Kind == "Worker" || owner.Kind == "Manager") {
+			return errAccountUnavailable
 		}
 	}
-	if profile != RuntimeChatGPT {
+	if !IsSubscription(profile) {
 		return nil
 	}
 	ref := metav1.GetControllerOf(pod)
-	if ref == nil || k.accounts == nil || !isolatedAccountPod(pod) {
-		return errors.New("Codex subscription requires an isolated Worker Pod")
+	if ref == nil || k.accounts == nil || !isolatedAccountPod(pod, profile, false) {
+		return errors.New("unsafe subscription Pod template")
 	}
+	_, _, _, label := k.accountIdentity(ref.Kind == "Manager", ref.Name)
 	pod.Spec.EnableServiceLinks = new(bool)
-	pod.Labels[v1beta1.LabelRuntime] = RuntimeChatGPT
-	pod.Labels[v1beta1.LabelWorker] = ref.Name
+	pod.Labels[v1beta1.LabelRuntime] = profile
+	pod.Labels[label] = ref.Name
 	pod.Labels[v1beta1.LabelController] = k.config.ControllerName
 	name := nativeVolume(profile, string(ref.UID))
 	claims := k.accounts.PersistentVolumeClaims(pod.Namespace)
 	claim, err := claims.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		sc := k.config.CodexAccountStorageClass
+		sc := k.config.AccountStorageClass
 		claim, err = claims.Create(ctx, &corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: pod.Namespace, OwnerReferences: []metav1.OwnerReference{*ref}},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: pod.Namespace, Labels: map[string]string{accountClaimLabel: "true"}, OwnerReferences: []metav1.OwnerReference{*ref}},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 				StorageClassName: &sc,
-				Resources:        corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(k.config.CodexAccountSize)}},
+				Resources:        corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(k.config.AccountSize)}},
 			},
 		}, metav1.CreateOptions{})
 		if apierrors.IsAlreadyExists(err) {
@@ -104,36 +155,96 @@ func (k *K8sBackend) attachCodexAccount(ctx context.Context, pod *corev1.Pod, pr
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("provision Codex account claim: %w", err)
+		return fmt.Errorf("provision subscription account claim: %w", err)
 	}
 	if !k.ownedClaim(claim, ref) {
-		return errors.New("Codex account claim ownership or storage mismatch")
+		return errors.New("subscription account claim ownership or storage mismatch")
 	}
 	if pod.Annotations == nil {
 		pod.Annotations = map[string]string{}
 	}
 	pod.Annotations[claimUIDAnnotation] = string(claim.UID)
 	pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: accountVolume, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: name}}})
-	c := &pod.Spec.Containers[0]
-	c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: accountVolume, MountPath: accountMount})
+	c := accountContainer(pod)
+	c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: accountVolume, MountPath: "/var/lib/" + profile})
 	c.Env = append(c.Env, corev1.EnvVar{Name: "AGENTTEAMS_ACCOUNT_POD_UID", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.uid"}}})
 	return nil
 }
 
-func isolatedAccountPod(p *corev1.Pod) bool {
+func accountContainer(p *corev1.Pod) *corev1.Container {
+	for i := range p.Spec.Containers {
+		if p.Spec.Containers[i].Name == "worker" {
+			return &p.Spec.Containers[i]
+		}
+	}
+	return nil
+}
+
+// Network probes and auxiliary containers are compatible with the account
+// supervisor. Never share its mount, projected token, or process namespace.
+func isolatedAccountPod(p *corev1.Pod, profile string, attached bool) bool {
 	s := p.Spec
-	if len(s.Containers) != 1 || len(s.InitContainers) != 0 || len(s.EphemeralContainers) != 0 || s.HostPID || s.HostIPC || s.HostNetwork || (s.ShareProcessNamespace != nil && *s.ShareProcessNamespace) {
+	if len(s.Containers) == 0 || len(s.EphemeralContainers) > 0 || s.HostPID || s.HostIPC || s.HostNetwork || (s.ShareProcessNamespace != nil && *s.ShareProcessNamespace) {
 		return false
 	}
-	c := s.Containers[0]
-	if c.Name != "worker" || len(c.Command)+len(c.Args)+len(c.EnvFrom) != 0 || c.Lifecycle != nil || c.LivenessProbe != nil || c.ReadinessProbe != nil || c.StartupProbe != nil || len(c.VolumeDevices) > 0 || (c.SecurityContext != nil && c.SecurityContext.Privileged != nil && *c.SecurityContext.Privileged) {
+	for _, v := range s.Volumes {
+		if v.HostPath != nil || (!attached && v.Name == accountVolume) {
+			return false
+		}
+		if attached && v.PersistentVolumeClaim != nil && v.Name != accountVolume && accountClaimName.MatchString(v.PersistentVolumeClaim.ClaimName) {
+			return false
+		}
+		if v.Projected != nil && v.Name != "agentteams-token" {
+			for _, source := range v.Projected.Sources {
+				if source.ServiceAccountToken != nil {
+					return false
+				}
+			}
+		}
+	}
+	safe := func(c corev1.Container) bool {
+		sc := c.SecurityContext
+		if len(c.VolumeDevices) > 0 || sc != nil && ((sc.Privileged != nil && *sc.Privileged) || (sc.Capabilities != nil && len(sc.Capabilities.Add) > 0)) {
+			return false
+		}
+		if c.Name == "worker" {
+			return false
+		}
+		for _, m := range c.VolumeMounts {
+			if m.Name == accountVolume || m.Name == "agentteams-token" {
+				return false
+			}
+		}
+		return true
+	}
+	for _, c := range s.InitContainers {
+		if !safe(c) {
+			return false
+		}
+	}
+	c := accountContainer(p)
+	if c == nil {
 		return false
+	}
+	for i := range s.Containers {
+		if &s.Containers[i] != c && !safe(s.Containers[i]) {
+			return false
+		}
+	}
+	sc := c.SecurityContext
+	if c.Name != "worker" || len(c.Command)+len(c.Args)+len(c.EnvFrom)+len(c.VolumeDevices) != 0 || c.Lifecycle != nil || sc != nil && sc.Privileged != nil && *sc.Privileged {
+		return false
+	}
+	for _, probe := range []*corev1.Probe{c.LivenessProbe, c.ReadinessProbe, c.StartupProbe} {
+		if probe != nil && probe.Exec != nil {
+			return false
+		}
 	}
 	for _, m := range c.VolumeMounts {
 		if m.Name == "agentteams-token" && m.MountPath == "/var/run/secrets/agentteams" && m.ReadOnly {
 			continue
 		}
-		if m.Name == accountVolume && m.MountPath == accountMount && m.SubPath == "" && m.SubPathExpr == "" && !m.ReadOnly {
+		if attached && m.Name == accountVolume && m.MountPath == "/var/lib/"+profile && m.SubPath == "" && m.SubPathExpr == "" && !m.ReadOnly {
 			continue
 		}
 		return false
@@ -143,38 +254,53 @@ func isolatedAccountPod(p *corev1.Pod) bool {
 
 func (k *K8sBackend) ownedClaim(c *corev1.PersistentVolumeClaim, ref *metav1.OwnerReference) bool {
 	owner := metav1.GetControllerOf(c)
-	return c.UID != "" && c.DeletionTimestamp == nil && owner != nil && owner.UID == ref.UID && owner.Kind == "Worker" && owner.Name == ref.Name && owner.APIVersion == ref.APIVersion &&
-		c.Spec.StorageClassName != nil && *c.Spec.StorageClassName == k.config.CodexAccountStorageClass &&
+	return c.UID != "" && c.DeletionTimestamp == nil && owner != nil && owner.UID == ref.UID && owner.Kind == ref.Kind && owner.Name == ref.Name && owner.APIVersion == ref.APIVersion &&
+		c.Spec.StorageClassName != nil && *c.Spec.StorageClassName == k.config.AccountStorageClass &&
 		len(c.Spec.AccessModes) == 1 && c.Spec.AccessModes[0] == corev1.ReadWriteOnce && c.Spec.DataSource == nil && c.Spec.DataSourceRef == nil
 }
 
 // Re-read the Pod and its PVC on every operation, including status and logout.
 // A same-name replacement is not the same account.
-func (k *K8sBackend) ChatGPTLogin(ctx context.Context, name, uid, action, ticket, code string) (LoginResult, error) {
-	if code != "" || !ticketID.MatchString(ticket) || uid == "" || k.accounts == nil || k.validateCodexImage("") != nil {
+func (k *K8sBackend) SubscriptionLogin(ctx context.Context, profile string, manager bool, name, uid, action, ticket, code string) (LoginResult, error) {
+	if !ticketID.MatchString(ticket) || uid == "" || name == "" || k.accounts == nil || k.validateAccountImage(profile, "") != nil || manager && WorkerSubscription(profile) {
 		return LoginResult{}, errAccountUnavailable
 	}
 	switch action {
 	case "start", "status", "cancel", "logout", "models":
+	case "submit":
+		if profile != RuntimeAntigravity && !BrowserSubscription(profile) {
+			return LoginResult{}, errAccountUnavailable
+		}
 	default:
 		return LoginResult{}, errAccountUnavailable
 	}
+	needsInput := action == "submit" || BrowserSubscription(profile) && action == "start"
+	if BrowserSubscription(profile) && action == "start" {
+		port, err := strconv.ParseUint(code, 10, 16)
+		if err != nil || port == 0 {
+			return LoginResult{}, errAccountUnavailable
+		}
+	}
+	if needsInput != (code != "") || len(code) > 4096 || strings.ContainsAny(code, "\r\n") {
+		return LoginResult{}, errAccountUnavailable
+	}
+	podName, sa, kind, label := k.accountIdentity(manager, name)
 	ctx, cancel := context.WithTimeout(ctx, 55*time.Second)
 	defer cancel()
 	pods := k.client.Pods(k.namespace)
-	p, err := pods.Get(ctx, k.workerPodName(name), metav1.GetOptions{})
-	if err != nil || p.UID == "" || p.DeletionTimestamp != nil || p.Status.Phase != corev1.PodRunning || !isolatedAccountPod(p) ||
-		p.Labels[v1beta1.LabelController] != k.config.ControllerName || p.Labels[v1beta1.LabelRuntime] != RuntimeChatGPT || p.Labels[v1beta1.LabelWorker] != name ||
-		p.Spec.ServiceAccountName != k.workerNamePrefix()+name || p.Spec.Containers[0].Image != k.config.CodexAccountImage {
+	p, err := pods.Get(ctx, podName, metav1.GetOptions{})
+	if err != nil || p.UID == "" || p.DeletionTimestamp != nil || p.Status.Phase != corev1.PodRunning || !isolatedAccountPod(p, profile, true) ||
+		p.Labels[v1beta1.LabelController] != k.config.ControllerName || p.Labels[v1beta1.LabelRuntime] != profile || p.Labels[label] != name ||
+		p.Spec.ServiceAccountName != sa || accountContainer(p).Image != k.config.AccountImages[profile] {
 		return LoginResult{}, errAccountUnavailable
 	}
 	ref := metav1.GetControllerOf(p)
-	if ref == nil || ref.APIVersion != v1beta1.SchemeGroupVersion.String() || ref.Name != name || ref.Kind != "Worker" || string(ref.UID) != uid {
+	if ref == nil || ref.APIVersion != v1beta1.SchemeGroupVersion.String() || ref.Name != name || ref.Kind != kind || string(ref.UID) != uid {
 		return LoginResult{}, errAccountUnavailable
 	}
-	claimName := nativeVolume(RuntimeChatGPT, uid)
+	claimName := nativeVolume(profile, uid)
 	mounted, matched := false, false
-	for _, m := range p.Spec.Containers[0].VolumeMounts {
+	for _, m := range accountContainer(p).VolumeMounts {
 		if m.Name == accountVolume {
 			mounted = true
 		}
@@ -191,7 +317,7 @@ func (k *K8sBackend) ChatGPTLogin(ctx context.Context, name, uid, action, ticket
 	if err != nil || !k.ownedClaim(claim, ref) || string(claim.UID) != p.Annotations[claimUIDAnnotation] {
 		return LoginResult{}, errAccountUnavailable
 	}
-	out, err := k.accounts.accountAction(ctx, p, action, ticket)
+	out, err := k.accounts.accountAction(ctx, p, action, ticket, code)
 	var result LoginResult
 	if err != nil || json.Unmarshal(out, &result) != nil {
 		return LoginResult{}, errAccountUnavailable
@@ -200,19 +326,27 @@ func (k *K8sBackend) ChatGPTLogin(ctx context.Context, name, uid, action, ticket
 	if err != nil || current.UID != p.UID || current.DeletionTimestamp != nil {
 		return LoginResult{}, errAccountUnavailable
 	}
-	return codexLoginResult(action, result)
+	return subscriptionResult(profile, action, result)
 }
 
 // pods/exec addresses a name. Check the downward API UID inside the container
 // before dispatch so a replacement cannot receive a stale logout or login.
-func (c *podAccountClient) accountAction(ctx context.Context, p *corev1.Pod, action, ticket string) ([]byte, error) {
-	cmd := []string{"/bin/sh", "-c", `[ "$AGENTTEAMS_ACCOUNT_POD_UID" = "$1" ] && exec /opt/venv/bin/python -I /opt/at/account.py "$2" "$3"`, "codex-account", string(p.UID), action, ticket}
-	url := c.RESTClient().Post().Namespace(p.Namespace).Resource("pods").Name(p.Name).SubResource("exec").VersionedParams(&corev1.PodExecOptions{Container: "worker", Command: cmd, Stdout: true}, scheme.ParameterCodec).URL()
+func (c *podAccountClient) accountAction(ctx context.Context, p *corev1.Pod, action, ticket, code string) ([]byte, error) {
+	python := "/opt/venv/bin/python"
+	if BrowserSubscription(p.Labels[v1beta1.LabelRuntime]) {
+		python = "/opt/at/venv/bin/python"
+	}
+	cmd := []string{"/bin/sh", "-c", `[ "$AGENTTEAMS_ACCOUNT_POD_UID" = "$1" ] && exec "$4" -I /opt/at/account.py "$2" "$3"`, "native-account", string(p.UID), action, ticket, python}
+	url := c.RESTClient().Post().Namespace(p.Namespace).Resource("pods").Name(p.Name).SubResource("exec").VersionedParams(&corev1.PodExecOptions{Container: "worker", Command: cmd, Stdin: code != "", Stdout: true}, scheme.ParameterCodec).URL()
 	exec, err := remotecommand.NewSPDYExecutor(c.config, "POST", url)
 	if err != nil {
 		return nil, err
 	}
 	var out bytes.Buffer
-	err = exec.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: &out})
+	opts := remotecommand.StreamOptions{Stdout: &out}
+	if code != "" {
+		opts.Stdin = strings.NewReader(code + "\n")
+	}
+	err = exec.StreamWithContext(ctx, opts)
 	return out.Bytes(), err
 }

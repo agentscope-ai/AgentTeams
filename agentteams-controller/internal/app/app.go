@@ -210,6 +210,7 @@ func (a *App) Start(ctx context.Context) error {
 				ManagerEnabled:             a.cfg.ManagerEnabled,
 				ManagerModel:               a.cfg.ManagerModel,
 				ManagerRuntime:             a.cfg.ManagerRuntime,
+				ManagerSubscription:        a.cfg.ManagerSubscription,
 				ManagerImage:               a.cfg.ManagerImage,
 				ManagerResources:           a.cfg.ManagerSpecResources,
 				AdminUser:                  a.cfg.MatrixAdminUser,

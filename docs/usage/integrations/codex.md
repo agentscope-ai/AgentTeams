@@ -28,34 +28,70 @@ The device flow requires [Codex authentication](https://developers.openai.com/co
 The CLI owns login and refresh in a private volume. No generic API endpoint
 is provided. Signed-out members cannot fall back to gateway inference.
 
-### Kubernetes Workers
+### Kubernetes subscriptions
 
-Subscription login is off by default. Use a controller and Worker CRD with
-subscription support. Set the following Helm values, replacing the image and
-storage class with trusted values for your cluster.
+Account login is off by default. Upgrade the controller and **both** Worker and
+Manager CRDs before opting in. Use a trusted, subscription-capable image for
+each enabled profile. Set the following Helm values for a new Codex Manager.
+Omit the `manager` block for Worker-only use. Existing Managers are never
+overwritten by chart initialization. Use the member settings to switch an
+existing Manager after checking active work.
 
 ```yaml
 controller:
   env:
     AGENTTEAMS_K8S_CODEX_ACCOUNT_IMAGE: "registry.example.org/codex@sha256:<digest>"
-    AGENTTEAMS_K8S_CODEX_ACCOUNT_STORAGE_CLASS: "private-encrypted-rwo"
-    AGENTTEAMS_K8S_CODEX_ACCOUNT_SIZE: "20Gi"
+    AGENTTEAMS_K8S_ACCOUNT_STORAGE_CLASS: "private-encrypted-rwo"
+    AGENTTEAMS_K8S_ACCOUNT_SIZE: "1Gi"
+manager:
+  runtime: codex
+  subscription: chatgpt
 ```
 
-Use a Codex Harness build with the root account supervisor and device login
-helper. Keep the single Worker container, its entrypoint and its projected
-service account token. Disable sidecar injection for these Pods. The controller
-needs PVC get/create and pods/exec create permissions. Restrict Pod creation,
-exec, PVC access and storage administration to trusted operators.
+For a Worker, set `spec.runtime` and `spec.subscription` together with
+`spec.model: ""`. Leave the image unset to select the operator's image.
+Sign in separately through the private card for each member.
 
-Create a Worker with `spec.runtime: codex`, `spec.subscription: chatgpt` and
-`spec.model: ""`, then follow the private card flow above for each Worker.
-Manager subscriptions and other providers are outside this Kubernetes path.
-Each Worker UID owns one dynamically provisioned ReadWriteOnce claim mounted
-at `/var/lib/codex-chatgpt`. Budget one disk per Worker. Use encrypted storage
-with a Delete reclaim policy. A Pod restart retains login. Sign out before
-switching runtime or deleting a Worker. Kubernetes garbage collection handles
-the claim on Worker deletion. Backups and retained disks can still hold secrets.
+| Runtime | Subscription | Roles | Controller image variable |
+| --- | --- | --- | --- |
+| codex | chatgpt | Manager, Worker | AGENTTEAMS_K8S_CODEX_ACCOUNT_IMAGE |
+| antigravity | google-ai | Manager, Worker | AGENTTEAMS_K8S_ANTIGRAVITY_IMAGE |
+| qwenpaw | chatgpt | Worker | AGENTTEAMS_K8S_QWENPAW_CHATGPT_IMAGE |
+| deepseek-harness | chatgpt | Worker | AGENTTEAMS_K8S_DEEPSEEK_CHATGPT_IMAGE |
+| qoder | qoder | Worker | AGENTTEAMS_K8S_QODER_SUBSCRIPTION_IMAGE |
+
+Use the same provider-specific flow as Docker. Browser callback profiles
+(QwenPaw and DeepSeek Harness) require a local Dashboard port, for example
+through a loopback-only port forward. Follow the Qoder device link or the
+Antigravity private card for those services. A generic gateway image without
+the account supervisor and CLI helper cannot perform login.
+
+Each member UID and profile owns a separate ReadWriteOnce PVC. Pod replacement
+preserves it. A new member with the same name gets a different claim.
+The default request is 1 GiB. Use the minimum supported by your storage class
+if larger. Provisioners may round up and bill one disk per claim. The earlier
+`AGENTTEAMS_K8S_CODEX_ACCOUNT_STORAGE_CLASS` and `AGENTTEAMS_K8S_CODEX_ACCOUNT_SIZE`
+remain fallback settings. Existing claims are never resized by this change.
+Use encrypted storage with a Delete reclaim policy. Log out before switching
+profiles or deleting the member. Kubernetes garbage collection handles claims
+after member deletion. Retained disks and backups may still contain secrets.
+
+Keep the account supervisor entrypoint and projected token. HTTP, TCP and
+gRPC probes, unprivileged sidecars and init containers are supported. Do not
+share the account or token volume, host namespaces, host paths or processes.
+Exec probes and lifecycle hooks on the account container are blocked.
+Admission webhooks must preserve these restrictions. Restrict Pod creation,
+exec and volume administration to trusted operators. The controller needs
+PVC get/create and pods/exec create permissions.
+
+To test without real credentials, run these commands from `agentteams-controller`.
+They use a fixture CLI and a deterministic task. The second command creates
+and removes its own local kind cluster and requires kind and kubectl.
+
+```sh
+internal/backend/testdata/account/run.sh docker
+internal/backend/testdata/account/run.sh kind
+```
 
 ### Account settings
 

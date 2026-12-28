@@ -46,21 +46,6 @@ func (d *DockerBackend) subscriptionImage(runtime string) (image, setting string
 	return "", ""
 }
 
-// ValidateWorkerSubscriptionImage includes the opt-in Kubernetes Worker path.
-// Manager admission still uses ValidateSubscriptionImage (Docker only).
-func (r *Registry) ValidateWorkerSubscriptionImage(ctx context.Context, runtime, requested string) error {
-	if r != nil && runtime == RuntimeChatGPT {
-		if _, err := r.GetWorkerBackend(ctx, "docker"); err != nil {
-			if b, _ := r.GetWorkerBackend(ctx, "k8s"); b != nil {
-				if k, ok := b.(*K8sBackend); ok {
-					return k.validateCodexImage(requested)
-				}
-			}
-		}
-	}
-	return r.ValidateSubscriptionImage(ctx, runtime, requested)
-}
-
 // ValidateSubscriptionImage checks the operator's configuration before saving a
 // member. A temporary daemon outage does not change the configured image.
 func (r *Registry) ValidateSubscriptionImage(ctx context.Context, runtime, requested string) error {
@@ -73,8 +58,14 @@ func (r *Registry) ValidateSubscriptionImage(ctx context.Context, runtime, reque
 			_, err := d.resolveSubscriptionImage(ctx, runtime, requested)
 			return err
 		}
+		if wb == nil {
+			b, _ := r.GetWorkerBackend(ctx, "k8s")
+			if k, ok := b.(*K8sBackend); ok {
+				return k.validateAccountImage(runtime, requested)
+			}
+		}
 	}
-	return fmt.Errorf("native subscription requires Docker account isolation")
+	return fmt.Errorf("native subscription requires an account backend")
 }
 
 func (d *DockerBackend) resolveSubscriptionImage(ctx context.Context, runtime, requested string) (string, error) {
@@ -313,6 +304,11 @@ func (d *DockerBackend) subscriptionLogin(ctx context.Context, runtime, name, ui
 	if err != nil || status != 0 || json.Unmarshal([]byte(out), &result) != nil {
 		return LoginResult{}, unavailable
 	}
+	return subscriptionResult(runtime, action, result)
+}
+
+func subscriptionResult(runtime, action string, result LoginResult) (LoginResult, error) {
+	unavailable := errAccountUnavailable
 	if BrowserSubscription(runtime) {
 		switch action {
 		case "start":

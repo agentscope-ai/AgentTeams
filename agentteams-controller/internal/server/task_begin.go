@@ -139,13 +139,15 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 			inputs = append(inputs, taskInputContext{TaskID: mainID, Purpose: "mainInput", ReadOnly: true, Files: files})
 		}
 	}
-	for _, dependency := range node.DependsOn {
+	for index, dependency := range slices.Concat(node.DependsOn, node.AcceptedIDs) {
 		if !isSafeTaskID(dependency) {
 			return nil, nil, errors.New("invalid prerequisite identity")
 		}
+		var submission string
 		accepted := false
 		for _, candidate := range main.Tasks {
 			if candidate.TaskID == dependency && candidate.Status == "completed" {
+				submission = candidate.SubmissionID
 				accepted = true
 				break
 			}
@@ -162,6 +164,9 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 		}
 		if coordinationString(upstream, "task_id") != dependency || coordinationString(upstream, "main_task_id") != mainID || coordinationString(upstream, "project_id") != coordinationString(task, "project_id") || coordinationString(upstream, "status") != "completed" {
 			return nil, nil, fmt.Errorf("prerequisite %s is not accepted", dependency)
+		}
+		if index >= len(node.DependsOn) && (submission == "" || upstream["submission_id"] != submission || !taskResultCompleted(upstream)) {
+			return nil, nil, fmt.Errorf("accepted input %s no longer matches the frozen submission", dependency)
 		}
 		files, err := h.acceptedTaskFileResources(r, upstreamKey, dependency, raw)
 		if err != nil {

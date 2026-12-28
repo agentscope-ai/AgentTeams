@@ -182,6 +182,9 @@ func applyTaskReplacementPlan(main, child map[string]any, review taskReview) err
 				replacement[key] = value
 			}
 			dependencies := []string{}
+			if len(correction.DependsOn) != 0 {
+				delete(replacement, "accepted_input_ids")
+			}
 			for _, dependency := range correction.DependsOn {
 				dependencies = append(dependencies, ids[dependency])
 			}

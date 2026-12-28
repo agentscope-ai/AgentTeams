@@ -115,6 +115,7 @@ func (h *ProjectHandler) ReworkTask(w http.ResponseWriter, r *http.Request) {
 func (h *ProjectHandler) reworkTaskPlan(ctx context.Context, mainKey string, main map[string]any, startID, reworkID string, input taskReworkRequest) error {
 	items, _ := main["tasks"].([]any)
 	dependencies := map[string][]string{}
+	inputs := map[string][]string{}
 	found := false
 	for _, item := range items {
 		node, _ := item.(map[string]any)
@@ -127,6 +128,12 @@ func (h *ProjectHandler) reworkTaskPlan(ctx context.Context, mainKey string, mai
 		if id == startID {
 			found = node["status"] == "completed" && node["submission_id"] == input.SubmissionID
 		}
+		data, _ = json.Marshal(node["accepted_input_ids"])
+		var refs []string
+		if json.Unmarshal(data, &refs) != nil {
+			return fmt.Errorf("invalid accepted inputs")
+		}
+		inputs[id] = refs
 		dependencies[id] = deps
 	}
 	if !found {
@@ -139,7 +146,7 @@ func (h *ProjectHandler) reworkTaskPlan(ctx context.Context, mainKey string, mai
 			if affected[id] != "" {
 				continue
 			}
-			for _, dep := range deps {
+			for _, dep := range append(deps, inputs[id]...) {
 				if affected[dep] != "" {
 					affected[id] = reworkExecutionID(reworkID, id)
 					changed = true
@@ -189,6 +196,20 @@ func (h *ProjectHandler) reworkTaskPlan(ctx context.Context, mainKey string, mai
 			if fresh := affected[dep]; fresh != "" {
 				deps[j] = fresh
 			}
+		}
+		// A replayed producer has no frozen output yet. Its consumers must
+		// wait for the replacement, while unrelated inputs stay frozen.
+		delete(next, "accepted_input_ids")
+		var retained []string
+		for _, source := range inputs[id] {
+			if fresh := affected[source]; fresh != "" {
+				deps = append(deps, fresh)
+			} else {
+				retained = append(retained, source)
+			}
+		}
+		if len(retained) > 0 {
+			next["accepted_input_ids"] = retained
 		}
 		next["depends_on"] = deps
 		if id == startID {

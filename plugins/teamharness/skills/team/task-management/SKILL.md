@@ -293,6 +293,10 @@ If a single known main attachment is missing, use `reject` with `resumeInput`
 set to its exact filename and omit replacement instructions. The task system
 can then retry once when the file is ready without enabling Persist.
 
+As the owning Leader, use `agt task amend <main-task-id> --title "<display title>" --note "<reason>"`
+to rename a main Task. Keep this action separate from plan changes. It preserves
+the original request and records the title change for review.
+
 Before reassigning work or closing a Task, compare each reviewed blocker
 with the original instructions, the latest requested changes, the active
 dependencies and the actual files from later submissions. If a completed
@@ -303,6 +307,16 @@ and a `note` explaining why its output is no longer required. Omit `spec` in
 both cases. Check the receipt and remaining dependencies. A still-required
 blocker or an approval gate must stay in place. Never cancel the main Task
 or force completion to discard a blocked step.
+
+For a rejected REVISION_NEEDED execution left in revision without a
+replacementSpec, continue in the same main Task. If a separate correction
+and independent recheck already succeeded, verify their evidence against the
+original rejection. As owning Leader, use amend on the old execution with
+resolvedBy pointing to the accepted recheck in the same active plan and a
+note citing the evidence. In a direct CLI session use
+`agt task amend <old-execution> --resolved-by <accepted-recheck> --note "<evidence>"`.
+Never remove a revision or infer coverage from matching titles. Verify the
+archived attempt, remaining dependencies and readiness before closing.
 
 When a prerequisite is available and the original work is still needed,
 use `reject` on that execution with the new context in `replacementSpec` and your
@@ -321,9 +335,14 @@ The Task system persists the revision and delivers the supplement to the assigne
 Worker, including its active run when supported. Do not send a duplicate @.
 If required work is missing, use `amend` with the main Task ID, `spec`, `note`,
 and `replacementNodes`. You can do this in a task-room follow-up or during final
-acceptance, including after completion. Each correction entry uses
-`dependsOn: []` and inherits the current accepted outputs. Other correction
-nodes depend on IDs within the new graph. The task system preserves the original
+acceptance, including after completion. Use `dependsOn` only for local IDs in this
+correction and `dependsOn: []` on entries. On each main Task amendment node,
+set `acceptedInputIds` to the completed execution Task IDs from this main Task
+whose frozen outputs it needs. Use `acceptedInputIds: []` for no historical
+inputs. Omission inherits all accepted outputs on entries and none elsewhere.
+These read-only inputs create no scheduling edges. Rework invalidates their
+consumers and makes them wait for the replacement. Do not use this field on
+plan, reject or execution amendments. The task system preserves the original
 request and completed work, then waits for the new results before final delivery.
 Resume a withdrawn Task only when the Human instructs you to continue.
 

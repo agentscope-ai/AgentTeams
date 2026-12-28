@@ -66,10 +66,10 @@ TASK_SCHEMA = {
             "remove": {"type": "boolean", "description": "Leader amend only: use true with execution taskId and note alone to remove an obsolete planned step or cancel an already reviewed obsolete blocked step. Downstream steps inherit its prerequisites. Never remove required work or approval steps."},
             "taskId": {"type": "string", "description": "Required except create. Use the public Task ID. For amend, use an execution ID to update its requirements or the main Task ID with replacementNodes to add missing steps."},
             "leader": {"type": "string", "description": "For create: registered Leader name."},
-            "title": {"type": "string", "description": "For create: concise original request title."},
+            "title": {"type": "string", "description": "For create: concise original request title. To rename your main Task use amend with taskId, title and note alone. No spec."},
             "inputId": {"type": "string", "description": "For create: source input reference supplied by the framework; required when more than one message could be the original request. This is not a room, Project or storage path."},
             "relatedInputIds": {"type": "array", "items": {"type": "string"}, "description": "For create: later corrections or supplements to this same request, in supplied input order; same Human conversation only. Never use this field to merge distinct work requests merely because their text matches. The task system captures their exact bodies automatically."},
-            "spec": {"type": "string", "description": "For amend unless removing: required full updated requirements of this unfinished execution, preserving all unchanged requirements. For create: only necessary earlier context outside the supplied inputs. Bind supplied corrections with relatedInputIds; never put only their paraphrase here. The task system captures original Human bodies automatically."},
+            "spec": {"type": "string", "description": "For amend unless renaming, resolving or removing: required full updated requirements of this unfinished execution, preserving all unchanged requirements. For create: only necessary earlier context outside the supplied inputs. Bind supplied corrections with relatedInputIds; never put only their paraphrase here. The task system captures original Human bodies automatically."},
             "workbenches": {"type": "array", "items": {"type": "string", "enum": ["ppt", "video", "music", "development"]},
                             "description": "Leader plan only. Choose all requested outputs: ppt for slides, video for video production, music for songs or scores, development for software changes. Use [] for ordinary tasks."},
             "overview": {"type": "string", "description": "For plan: concise room message with the task goal, requirements, acceptance criteria, planned responsibilities and final deliverables. Publish once after planning, before assigning the first node. Never repeat the full original request or embed tool/control receipts."},
@@ -105,7 +105,13 @@ TASK_SCHEMA = {
 
 TASK_SCHEMA["inputSchema"]["properties"]["replacementNodes"] = {
     **copy.deepcopy(TASK_SCHEMA["inputSchema"]["properties"]["nodes"]),
-    "description": "Use local IDs only. With an execution ID, amend or reject can replace that unfinished or failed step. With a main Task ID, amend only appends missing steps with fresh IDs. It never replaces the active plan. Entries inherit accepted outputs. To drop an obsolete planned step use its execution ID with remove=true and note only. Read back the plan before reporting changes. For amend provide spec; for reject provide replacementSpec. The Task retains its prior attempts.",
+    "description": "Use local IDs only. With an execution ID, amend or reject can replace that unfinished or failed step. With a main Task ID, amend only appends missing steps with fresh IDs. It never replaces the active plan. Main amendment entries inherit accepted outputs unless acceptedInputIds is provided. To drop an obsolete planned step use its execution ID with remove=true and note only. Read back the plan before reporting changes. For amend provide spec; for reject provide replacementSpec. The Task retains its prior attempts.",
+}
+
+
+TASK_SCHEMA["inputSchema"]["properties"]["replacementNodes"]["items"]["properties"]["acceptedInputIds"] = {
+    "type": "array", "items": {"type": "string"}, "uniqueItems": True, "maxItems": 50,
+    "description": "Main Task amend only. Read-only completed execution IDs from this Task. [] selects none. Omission inherits all on entries only.",
 }
 
 
@@ -135,7 +141,7 @@ def schema(role: str) -> dict:
             "Use force_finish on your main Task only after you diagnose an abnormal state that cannot reasonably be corrected. Include the evidence, unfinished steps and missing outputs in reason. Use the normal final report and optional accepted artifacts. The Task succeeds with a forced completion note. Use complete for verified delivery and cancel for explicit withdrawal. "
             "When notifications.submitted.status is failed, use recover_review with that execution taskId, submissionId and eventId to restart only the review. When humanApproval is pending, present the candidate and wait for independent approval. Never use force_finish to bypass approval. "
             "With plan, include workbenches and the room overview alongside nodes. In the assigned Task room you may supply the first plan if none was saved, review a submitted node by exact submissionId or complete verified work after the notification turn ends. "
-            "Use amend on an unfinished execution in your registered Team: use its execution ID, updated spec and note. To add omitted work such as an independent review, use amend with the main Task ID, spec, note and replacementNodes. This is available in ordinary task-room follow-ups and at final acceptance, including after completion. Entry nodes inherit accepted outputs; the main Task waits for the new steps. Resume a withdrawn Task only on a fresh Human instruction. "
+            "To rename your main Task use amend with taskId, title and note only. Use amend on an unfinished execution in your registered Team: use its execution ID, updated spec and note. To add omitted work such as an independent review, use amend with the main Task ID, spec, note and replacementNodes. This is available in ordinary task-room follow-ups and at final acceptance, including after completion. Use acceptedInputIds on each appended node to select accepted execution IDs, [] for none, or omit to inherit all at entry nodes only; the main Task waits for the new steps. Resume a withdrawn Task only on a fresh Human instruction. "
             "With replacementNodes you can reassign or restructure that node before submission, preserving its history and downstream dependencies. Unverified in-flight effects must be resolved before structural replacement. "
             "After structural amendment, continue the replacement nodes, not the retired node. For submitted or blocked candidates use reject with their exact submissionId and correction DAG. "
             "For a reviewed obsolete blocker, use amend on its execution ID with note and either resolvedBy for verified replacement evidence or remove=true when the step is no longer required. Omit spec. Preserve mandatory dependencies and approvals. "
@@ -147,7 +153,7 @@ def schema(role: str) -> dict:
         required, optional, repeated = _ACTIONS[action]
         fields.update((*required, *optional, *repeated))
     if "amend" in allowed:
-        fields.add("resolvedBy")
+        fields.update(("resolvedBy","title"))
     result["inputSchema"]["properties"] = {key: value for key, value in properties.items() if key in fields}
     result["inputSchema"]["properties"]["action"]["enum"] = [action for action in _ACTIONS if action in allowed]
     if "create" not in allowed:
@@ -167,7 +173,9 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
         if arguments["mode"] == "off" and arguments.get("goal"):
             raise ValueError("stop without a goal")
     required, optional, repeated = _ACTIONS[action]
-    if action == "amend" and "remove" in arguments:
+    if action == "amend" and "title" in arguments:
+        required, optional = ("title", "note"), ("team",)
+    elif action == "amend" and "remove" in arguments:
         if not isinstance(arguments["remove"], bool):
             raise ValueError("remove must be boolean")
         if arguments["remove"]:
@@ -243,14 +251,20 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
                     raise ValueError("replacementNodes requires distinct local node IDs")
                 pending = {}
                 for node in value:
-                    if (set(node) - {"id", "title", "assignedTo", "spec", "dependsOn", "requireHumanApproval"}
+                    if (set(node) - {"id", "title", "assignedTo", "spec", "dependsOn", "requireHumanApproval", "acceptedInputIds"}
                             or any(not isinstance(node.get(key), str) or not node[key].strip() for key in ("assignedTo", "spec"))
                             or ("title" in node and not isinstance(node["title"], str))):
                         raise ValueError("replacementNodes requires assignedTo and spec, with only the public node fields")
+                    if "acceptedInputIds" in node:
+                        sources = node["acceptedInputIds"]
+                        if (action != "amend" or not isinstance(sources, list) or len(sources) > 50
+                                or any(not isinstance(source, str) or not _ID.fullmatch(source) for source in sources)
+                                or len(set(sources)) != len(sources)):
+                            raise ValueError("acceptedInputIds requires distinct execution IDs on main Task amend")
                     dependencies = node.get("dependsOn")
                     if (not isinstance(dependencies, list) or any(not isinstance(dep, str) or dep not in ids or dep == node["id"] for dep in dependencies)
                             or len(set(dependencies)) != len(dependencies)):
-                        raise ValueError("replacementNodes dependsOn uses only local correction IDs; use [] for entry nodes, which inherit prior inputs automatically")
+                        raise ValueError("replacementNodes dependsOn uses only local correction IDs; use [] for entry nodes")
                     pending[node["id"]] = set(dependencies)
                 while pending:
                     ready = {identity for identity, dependencies in pending.items() if not dependencies}

@@ -81,6 +81,9 @@ func (h *ProjectHandler) appendMainTasks(ctx context.Context, tasks []teamTask, 
 				nodeBytes, _ := json.Marshal(record)
 				var node projectTaskMeta
 				_ = json.Unmarshal(nodeBytes, &node)
+				if label := taskDisplayTitle(record); label != "" {
+					node.Title = label
+				}
 				if node.Title == "" {
 					node.Title = coordinationString(record, "task_title")
 				}

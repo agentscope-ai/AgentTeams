@@ -20,13 +20,26 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
+// Nil preserves legacy inheritance. An explicit empty array opts out.
+type acceptedInputIDs []string
+
+func (ids *acceptedInputIDs) UnmarshalJSON(data []byte) error {
+	var values []string
+	if err := json.Unmarshal(data, &values); err != nil || values == nil {
+		return fmt.Errorf("acceptedInputIds must be an array")
+	}
+	*ids = values
+	return nil
+}
+
 type taskPlanNode struct {
-	ID                   string   `json:"id"`
-	Title                string   `json:"title"`
-	AssignedTo           string   `json:"assignedTo"`
-	Spec                 string   `json:"spec"`
-	DependsOn            []string `json:"dependsOn"`
-	RequireHumanApproval bool     `json:"requireHumanApproval,omitempty"`
+	AcceptedInputIDs     acceptedInputIDs `json:"acceptedInputIds,omitzero"`
+	ID                   string           `json:"id"`
+	Title                string           `json:"title"`
+	AssignedTo           string           `json:"assignedTo"`
+	Spec                 string           `json:"spec"`
+	DependsOn            []string         `json:"dependsOn"`
+	RequireHumanApproval bool             `json:"requireHumanApproval,omitempty"`
 }
 
 type taskPlanRequest struct {
@@ -116,6 +129,10 @@ func (h *ProjectHandler) assignmentReceipt(ctx context.Context, key string, main
 }
 
 func normalizeTaskPlan(input *taskPlanRequest) error {
+	return normalizePlanNodes(input, false)
+}
+
+func normalizePlanNodes(input *taskPlanRequest, allowInputs bool) error {
 	input.Overview = strings.TrimSpace(input.Overview)
 	if len(input.Nodes) == 0 || len(input.Nodes) > 50 {
 		return fmt.Errorf("plan requires 1 to 50 execution nodes")
@@ -135,6 +152,17 @@ func normalizeTaskPlan(input *taskPlanRequest) error {
 		}
 		if node.DependsOn == nil {
 			return fmt.Errorf("each node must provide dependsOn; use [] only for independent work and list every required upstream node")
+		}
+		if node.AcceptedInputIDs != nil {
+			if !allowInputs || len(node.AcceptedInputIDs) > 50 {
+				return fmt.Errorf("acceptedInputIds requires a main task amendment with at most 50 inputs")
+			}
+			sort.Strings(node.AcceptedInputIDs)
+			for j, id := range node.AcceptedInputIDs {
+				if !isSafeTaskID(id) || (j > 0 && node.AcceptedInputIDs[j-1] == id) {
+					return fmt.Errorf("invalid or duplicate accepted input")
+				}
+			}
 		}
 		sort.Strings(node.DependsOn)
 		for j, dependency := range node.DependsOn {
@@ -340,7 +368,7 @@ func (h *ProjectHandler) writeTaskPlan(w http.ResponseWriter, r *http.Request, k
 }
 
 func validateTaskPlanCommit(w http.ResponseWriter, current, next []byte) bool {
-	for _, field := range []string{"workbenches", "task_plan", "task_plan_id", "task_plan_amendments", "task_correction_id", "task_rework_id"} {
+	for _, field := range []string{"task_display_title", "task_title_history", "workbenches", "task_plan", "task_plan_id", "task_plan_amendments", "task_correction_id", "task_rework_id"} {
 		a, had := rawJSONField(current, field)
 		b, has := rawJSONField(next, field)
 		if had != has || (had && !sameJSONValue(a, b)) {
@@ -359,7 +387,7 @@ func validateTaskPlanCommit(w http.ResponseWriter, current, next []byte) bool {
 		}
 	}
 	if _, had := rawJSONField(current, "task_plan_id"); had {
-		for _, field := range []string{"task_id", "task_kind", "main_task_id", "parent_task_id", "team_id", "project_id", "assigned_to", "notifyTxn", "room_id", "spec", "spec_path", "decision_class", "revision_of", "continuation_id", "continuation_run", "task_review", "blocked_review"} {
+		for _, field := range []string{"task_id", "task_kind", "main_task_id", "parent_task_id", "team_id", "project_id", "assigned_to", "notifyTxn", "room_id", "spec", "spec_path", "accepted_input_ids", "decision_class", "revision_of", "continuation_id", "continuation_run", "task_review", "blocked_review"} {
 			a, had := rawJSONField(current, field)
 			b, has := rawJSONField(next, field)
 			if had != has || (had && !sameJSONValue(a, b)) {

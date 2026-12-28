@@ -93,14 +93,15 @@ func publicTaskCandidate(record map[string]any) *taskCandidateResource {
 }
 
 type taskPlanNodeResource struct {
-	ReworkOf   string   `json:"reworkOf,omitempty"`
-	RevisionOf string   `json:"revisionOf,omitempty"`
-	ID         string   `json:"id"`
-	TaskID     string   `json:"taskId"`
-	Title      string   `json:"title"`
-	AssignedTo string   `json:"assignedTo"`
-	Status     string   `json:"status"`
-	DependsOn  []string `json:"dependsOn"`
+	ReworkOf    string   `json:"reworkOf,omitempty"`
+	RevisionOf  string   `json:"revisionOf,omitempty"`
+	ID          string   `json:"id"`
+	TaskID      string   `json:"taskId"`
+	Title       string   `json:"title"`
+	AssignedTo  string   `json:"assignedTo"`
+	Status      string   `json:"status"`
+	AcceptedIDs []string `json:"acceptedInputIds,omitempty"`
+	DependsOn   []string `json:"dependsOn"`
 }
 
 // GetTaskResource returns the storage-independent view used by `agt task get`.
@@ -261,8 +262,12 @@ func publicTaskResource(id, team string, record map[string]any) taskResource {
 			var dependencies []string
 			data, _ := json.Marshal(node["depends_on"])
 			_ = json.Unmarshal(data, &dependencies)
+			var inputs []string
+			data, _ = json.Marshal(node["accepted_input_ids"])
+			_ = json.Unmarshal(data, &inputs)
 			nodes = append(nodes, taskPlanNodeResource{
-				ReworkOf: coordinationString(node, "rework_of"), RevisionOf: coordinationString(node, "revision_of"),
+				AcceptedIDs: inputs,
+				ReworkOf:    coordinationString(node, "rework_of"), RevisionOf: coordinationString(node, "revision_of"),
 				ID: coordinationString(node, "step_id"), TaskID: coordinationString(node, "task_id"),
 				Title: coordinationString(node, "title"), AssignedTo: coordinationString(node, "assigned_to"),
 				Status: coordinationString(node, "status"), DependsOn: dependencies,
@@ -315,7 +320,7 @@ func publicTaskResource(id, team string, record map[string]any) taskResource {
 		OriginEventID: origin.EventID, Notifications: notices,
 		CompletionID: completion.ID, ForceFinishReason: completion.ForceFinishReason, Artifacts: completion.Artifacts,
 		ID: id, Team: team,
-		Kind: coordinationString(record, "task_kind"), Title: coordinationString(record, "title"),
+		Kind: coordinationString(record, "task_kind"), Title: taskDisplayTitle(record),
 		Status: coordinationString(record, "status"), AssignedTo: coordinationString(record, "assigned_to"),
 		AssignmentID: coordinationString(record, "notifyTxn"), ParentTaskID: coordinationString(record, "parent_task_id"),
 		MainTaskID: coordinationString(record, "main_task_id"), ProjectID: coordinationString(record, "project_id"),
@@ -359,4 +364,14 @@ func executionRecoveryContext(record map[string]any, execution taskExecution) *e
 		view.ObservedProgress = notice.ProgressEvidence
 	}
 	return view
+}
+
+// Keep a Leader's display name separate from the immutable task request.
+func taskDisplayTitle(record map[string]any) string {
+	if coordinationString(record, "task_kind") == "main" {
+		if title := coordinationString(record, "task_display_title"); title != "" {
+			return title
+		}
+	}
+	return coordinationString(record, "title")
 }

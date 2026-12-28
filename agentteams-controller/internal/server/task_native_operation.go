@@ -20,6 +20,7 @@ import (
 // A separate framework ledger fences ambiguous canonical CLI calls without
 // blocking their own Task transactions with a generic started operation.
 type canonicalNativeOperation struct {
+	RenameTitle     string         `json:"rename_title,omitempty"`
 	sourceActor     string         // Current authenticated Matrix identity, resolved for this request only.
 	Generation      uint64         `json:"generation,omitempty"`
 	Action          string         `json:"action"`
@@ -221,15 +222,32 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 		if input.Mode == "begin" && scope.Action == "amend" {
 			var amendment taskAmendRequest
 			encoded, _ := json.Marshal(input.Arguments)
-			_ = json.Unmarshal(encoded, &amendment)
-			if task.Kind == "main" {
+			if json.Unmarshal(encoded, &amendment) != nil {
+				writeError(w, 400, "invalid amendment")
+				return "", scope, false
+			}
+			if amendment.Title != nil {
+				if task.Kind != "main" || !amendment.validRename() {
+					writeError(w, 400, "use main task title and note alone")
+					return "", scope, false
+				}
+				var main map[string]any
+				if json.Unmarshal(raw, &main) != nil {
+					writeError(w, 503, "invalid task")
+					return "", scope, false
+				}
+				if !h.ownsMainTask(w, r, main) {
+					return "", scope, false
+				}
+				scope.RenameTitle = *amendment.Title
+			} else if task.Kind == "main" {
 				if len(amendment.ReplacementNodes) == 0 {
 					httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target",
 						"message": "amend requires an execution node for a spec update; supply replacementNodes to add a correction to a planned main Task"})
 					return "", scope, false
 				}
 				plan := taskPlanRequest{Nodes: amendment.ReplacementNodes}
-				if err := normalizeTaskPlan(&plan); err != nil {
+				if err := normalizePlanNodes(&plan, true); err != nil {
 					httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "message": err.Error()})
 					return "", scope, false
 				}
@@ -250,7 +268,9 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 				}
 				scope.RevisionID = taskRevisionID(team, id, caller.Username, amendment)
 			}
-			resolution := task.Kind == "execution" && task.Status == "blocked" && task.PlanID != "" && caller.Role == authpkg.RoleTeamLeader && (amendment.Remove || amendment.ResolvedBy != "")
+			resolution := task.Kind == "execution" && task.PlanID != "" && caller.Role == authpkg.RoleTeamLeader &&
+				((task.Status == "blocked" && (amendment.Remove || amendment.ResolvedBy != "")) ||
+					(task.Status == "revision" && task.ResultStatus == "REVISION_NEEDED" && !amendment.Remove && amendment.ResolvedBy != ""))
 			if resolution {
 				scope.RevisionID = taskRevisionID(team, id, caller.Username, amendment)
 			}
@@ -343,7 +363,8 @@ func (h *ProjectHandler) nativeOperationAuthority(r *http.Request, operation can
 		return map[string]any{"task": publicTaskResource(mainID, operation.Team, main), "reworkId": coordinationString(attempt, "rework_id")}, nil
 	}
 	authority := map[string]any{"task": publicTaskResource(operation.TaskID, operation.Team, record)}
-	if operation.RevisionID != "" && record["status"] == "blocked" {
+	if operation.RevisionID != "" && (record["status"] == "blocked" ||
+		(record["status"] == "revision" && record["result_status"] == "REVISION_NEEDED" && record["task_review"] != nil)) {
 		mainID := coordinationString(record, "main_task_id")
 		if !isSafeTaskID(mainID) {
 			return nil, errors.New("invalid main task")
@@ -420,7 +441,9 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 			// The main-plan CAS stores the exact change before dispatch. Recover
 			// it from that record if the native tool's response was lost.
 			var planChangeReceipt map[string]any
-			if saved.RevisionID != "" && coordinationMap(authority, "amendment")["id"] == saved.RevisionID {
+			if current, ok := authority["task"].(taskResource); ok && saved.RenameTitle != "" && current.Title == saved.RenameTitle {
+				planChangeReceipt = map[string]any{"task": current, "effect": "committed"}
+			} else if saved.RevisionID != "" && coordinationMap(authority, "amendment")["id"] == saved.RevisionID {
 				planChangeReceipt = map[string]any{"task": authority["task"], "effect": "committed", "amendment": authority["amendment"], "mainProjection": "pending", "dispatchStatus": "pending"}
 			} else if saved.CorrectionID != "" && authority["correctionId"] == saved.CorrectionID {
 				planChangeReceipt = map[string]any{"task": authority["task"], "effect": "committed", "correctionId": saved.CorrectionID, "dispatchStatus": "pending"}
@@ -677,6 +700,10 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 		} else {
 			if coordinationString(task, "id") != saved.TaskID {
 				writeError(w, 409, "Task receipt identity changed")
+				return
+			}
+			if saved.RenameTitle != "" && (task["title"] != saved.RenameTitle || actual["title"] != saved.RenameTitle) {
+				writeError(w, 409, "title receipt mismatch")
 				return
 			}
 			if saved.RevisionID != "" && (coordinationMap(input.Result, "amendment")["id"] != saved.RevisionID || coordinationMap(authority, "amendment")["id"] != saved.RevisionID) {

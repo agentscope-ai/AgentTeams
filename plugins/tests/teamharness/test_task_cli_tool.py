@@ -517,3 +517,44 @@ def test_blocked_resolution_is_explicit_and_exclusive(monkeypatch):
     assert argv[-2:] == ["--resume-input", "input.pdf"]
     with pytest.raises(ValueError):
         tool.command({**reject, "replacementSpec": "retry"})
+
+
+def test_main_amend_accepted_inputs(monkeypatch):
+    tool = load(monkeypatch)
+    props = tool.schema("leader")["inputSchema"]["properties"]
+    assert "acceptedInputIds" in props["replacementNodes"]["items"]["properties"]
+    assert "acceptedInputIds" not in props["nodes"]["items"]["properties"]
+    node = {"id": "check", "assignedTo": "qa", "spec": "Check", "dependsOn": []}
+    args = {"action": "amend", "taskId": "main", "spec": "Review", "note": "QA", "replacementNodes": [node]}
+    for refs in ([], ["exec-a"]):
+        node["acceptedInputIds"] = refs
+        argv, _ = tool.command(args)
+        assert json.loads(argv[argv.index("--replacement-nodes") + 1]) == [node]
+    for refs in (None, ["exec-a", "exec-a"], ["../foreign"]):
+        node["acceptedInputIds"] = refs
+        with pytest.raises(ValueError, match="acceptedInputIds"):
+            tool.command(args)
+
+
+def test_main_task_title_amend(monkeypatch):
+    module = load(monkeypatch)
+    args = dict(action="amend", taskId="main", title="Issue #1", note="Verified issue")
+    argv, _ = module.command(args)
+    assert argv[1:] == ["task", "amend", "main", "--title", "Issue #1", "--note", "Verified issue"]
+    for extra in ({"remove": True}, {"spec": "change"}, {"replacementNodes": []}):
+        with pytest.raises(ValueError):
+            module.command({**args, **extra})
+
+
+@pytest.mark.parametrize("status", ["revision", "blocked"])
+def test_resolution_receipt_requires_matching_recheck(monkeypatch, status):
+    monkeypatch.syspath_prepend(str(SOURCE.parent))
+    import task_canonical
+    args = dict(action="amend", taskId="initial", resolvedBy="recheck", note="verified")
+    result = dict(effect="committed", task=dict(id="initial", status=status, spec="original"),
+                  amendment=dict(id="change", resolvedBy="recheck"))
+    assert task_canonical.confirmed(args, result)
+    assert not task_canonical.confirmed(dict(args, resolvedBy="different"), result)
+    assert not task_canonical.confirmed(args, dict(result, effect="pending"))
+    assert not task_canonical.confirmed(args, dict(result, amendment=dict(resolvedBy="recheck")))
+    assert not task_canonical.confirmed(args, dict(result, task=dict(id="initial", status="active")))

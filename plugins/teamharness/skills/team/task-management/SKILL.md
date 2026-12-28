@@ -91,6 +91,13 @@ system captures all selected original bodies; later Human corrections override
 earlier conflicting requirements. Use relatedInputIds only for a Human amendment
 or supplement to the selected request; equal text is not such a relationship.
 Do not turn an amendment into a separate Task.
+When a supplied file upload and an instruction clearly form one request,
+select the first of those inputs as inputId and include the subsequent ones
+in relatedInputIds. For example, select the uploaded presentation first and
+include the following request to improve it. For a text-only selection, the Controller
+also checks a direct Matrix reply or a unique filename in the immediately
+preceding uploads from that sender in the same room. Never infer an attachment
+from unrelated conversation history.
 
 An `outcome: input_changed` control result means no new Task was registered: new Human input
 arrived before admission. Your framework adds the verified new input as a native Human user message

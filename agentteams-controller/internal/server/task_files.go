@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskblob"
@@ -55,6 +56,11 @@ func (h *ProjectHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.URL.Query().Get("name")
 	if identity := r.URL.Query().Get("artifactId"); strings.HasPrefix(identity, mainInputRef) {
+		if caller := authpkg.CallerFromContext(r.Context()); caller == nil ||
+			(caller.Role == authpkg.RoleWorker && !h.mainInputAssignee(r, record["tasks"], caller)) {
+			writeError(w, 404, "task input not found")
+			return
+		}
 		prefix := mainInputPrefix(body, candidateTeam(metaKey), id)
 		decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(identity, mainInputRef))
 		if prefix == "" || err != nil || !validTaskFileName(string(decoded)) || (name != "" && name != string(decoded)) || r.URL.Query().Get("version") == "" {
@@ -244,4 +250,26 @@ func (h *ProjectHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(name)}))
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, data.Reader())
+}
+
+// A team match alone does not assign a Worker to the source material.
+func (h *ProjectHandler) mainInputAssignee(r *http.Request, raw json.RawMessage, caller *authpkg.CallerIdentity) bool {
+	var nodes []projectTaskMeta
+	if json.Unmarshal(raw, &nodes) != nil {
+		return false
+	}
+	owner := caller.Username
+	if h.coordination != nil {
+		worker, err := h.coordination.worker(r.Context(), owner)
+		if err != nil {
+			return false
+		}
+		owner = worker.Name
+	}
+	for _, node := range nodes {
+		if node.TaskID != "" && owner != "" && node.AssignedTo == owner {
+			return true
+		}
+	}
+	return false
 }

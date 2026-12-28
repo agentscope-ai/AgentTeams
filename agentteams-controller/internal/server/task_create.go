@@ -67,7 +67,8 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event := resolved
-	original, sourceStatus := h.coordination.taskSourceRequestFor(r.Context(), taskSourceKind(caller), resolved.ActorName, room, source, user)
+	var captured taskSourceCapture
+	original, sourceStatus := h.coordination.captureTaskSource(r.Context(), taskSourceKind(caller), resolved.ActorName, room, source, user, &captured)
 	if sourceStatus != 0 {
 		writeError(w, sourceStatus, "original request could not be verified; no new task was registered")
 		return
@@ -84,7 +85,7 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		seen[related] = true
-		body, status := h.coordination.taskSourceRequestFor(r.Context(), taskSourceKind(caller), resolved.ActorName, room, related, user)
+		body, status := h.coordination.captureTaskSource(r.Context(), taskSourceKind(caller), resolved.ActorName, room, related, user, &captured)
 		if status != 0 {
 			writeError(w, status, "related request could not be verified; no new task was registered")
 			return
@@ -127,7 +128,8 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 				frontier = input.RelatedSources[len(input.RelatedSources)-1]
 			}
 		}
-		updates, status := h.coordination.taskNewerInputsFor(r.Context(), taskSourceKind(caller), resolved.ActorName, room, user, frontier)
+		var older []taskTimelineEvent
+		updates, status := h.coordination.taskInputWindow(r.Context(), taskSourceKind(caller), resolved.ActorName, room, user, frontier, &older)
 		if status != 0 {
 			writeError(w, status, "current conversation could not be verified; no new task was registered")
 			return
@@ -136,6 +138,19 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 			httputil.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "outcome": "input_changed", "sourceEventId": source, "noTaskRegistered": true, "inputs": updates})
 			return
 		}
+		if len(input.RelatedSources) == 0 && captured.text != "" {
+			if frontier != source {
+				older = nil
+			}
+			file, status := h.coordination.referencedSourceFile(r.Context(), taskSourceKind(caller), resolved.ActorName, room, user, source, captured, older)
+			if status != 0 {
+				writeError(w, status, "could not verify referenced attachment")
+				return
+			}
+			if file != nil {
+				captured.files = append(captured.files, *file)
+			}
+		}
 	} else if len(exists) == 0 {
 		writeError(w, 503, "task state unavailable")
 		return
@@ -143,6 +158,16 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		existingTask = true
 	}
 	event.Tasks = []mainTaskRequest{{TaskID: id, Title: input.Title, Spec: input.Spec}}
+	files := captured.files
+	if !existingTask && len(files) > 0 {
+		digest, status := h.prepareSourceFiles(r.Context(), taskSourceKind(caller), resolved.ActorName, key, files)
+		if status != 0 {
+			writeError(w, status, "source attachment unavailable or invalid; task handoff stopped")
+			return
+		}
+		event.Tasks[0].sourceFiles = digest
+		event.Tasks[0].sourceCount = len(files)
+	}
 	var admission coordinationAdmission
 	var err error
 	directLeader := caller.Role == authpkg.RoleTeamLeader
@@ -246,20 +271,28 @@ func (h *CoordinationHandler) taskSourceRequest(ctx context.Context, manager, ro
 }
 
 func (h *CoordinationHandler) taskSourceRequestFor(ctx context.Context, kind, actor, room, id, requester string) (string, int) {
+	return h.captureTaskSource(ctx, kind, actor, room, id, requester, nil)
+}
+
+func (h *CoordinationHandler) taskMatrixGet(ctx context.Context, kind, actor, endpoint string) (*http.Response, error) {
 	if h.deps.Provisioner == nil || h.deps.MatrixConfig.ServerURL == "" {
-		return "", http.StatusServiceUnavailable
+		return nil, errors.New("Matrix service unavailable")
 	}
 	token, err := h.deps.Provisioner.AgentMatrixToken(ctx, kind, actor)
 	if err != nil {
-		return "", http.StatusServiceUnavailable
+		return nil, errors.New("Matrix service unavailable")
 	}
-	target := strings.TrimRight(h.deps.MatrixConfig.ServerURL, "/") + "/_matrix/client/v3/rooms/" + url.PathEscape(room) + "/event/" + url.PathEscape(id)
+	target := strings.TrimRight(h.deps.MatrixConfig.ServerURL, "/") + endpoint
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return "", http.StatusServiceUnavailable
+		return nil, errors.New("Matrix service unavailable")
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	response, err := h.http.Do(req)
+	return h.http.Do(req)
+}
+
+func (h *CoordinationHandler) captureTaskSource(ctx context.Context, kind, actor, room, id, requester string, capture *taskSourceCapture) (string, int) {
+	response, err := h.taskMatrixGet(ctx, kind, actor, "/_matrix/client/v3/rooms/"+url.PathEscape(room)+"/event/"+url.PathEscape(id))
 	if err != nil {
 		return "", http.StatusServiceUnavailable
 	}
@@ -270,16 +303,7 @@ func (h *CoordinationHandler) taskSourceRequestFor(ctx context.Context, kind, ac
 	if response.StatusCode != http.StatusOK {
 		return "", http.StatusServiceUnavailable
 	}
-	var event struct {
-		ID      string `json:"event_id"`
-		Room    string `json:"room_id"`
-		Sender  string `json:"sender"`
-		Type    string `json:"type"`
-		Content struct {
-			Body    string `json:"body"`
-			Msgtype string `json:"msgtype"`
-		} `json:"content"`
-	}
+	var event taskTimelineEvent
 	if json.NewDecoder(io.LimitReader(response.Body, 128<<10)).Decode(&event) != nil {
 		return "", http.StatusServiceUnavailable
 	}
@@ -288,6 +312,15 @@ func (h *CoordinationHandler) taskSourceRequestFor(ctx context.Context, kind, ac
 	}
 	switch event.Type {
 	case "m.room.message":
+		if capture != nil {
+			switch event.Content.Msgtype {
+			case "m.file":
+				capture.files = append(capture.files, event.sourceFile())
+			case "m.text":
+				capture.text = event.Content.Body
+				capture.relation = event.Content.Relation
+			}
+		}
 		if event.Content.Msgtype != "" {
 			return event.Content.Body, 0
 		}
@@ -371,6 +404,10 @@ func taskApprovalReceipt(raw json.RawMessage, sender, body string) bool {
 // taskNewerInputsFor compares a native input frontier against the Matrix room's
 // current timeline. It never classifies request intent or creates a task.
 func (h *CoordinationHandler) taskNewerInputsFor(ctx context.Context, kind, actor, room, requester, frontier string) ([]map[string]string, int) {
+	return h.taskInputWindow(ctx, kind, actor, room, requester, frontier, nil)
+}
+
+func (h *CoordinationHandler) taskInputWindow(ctx context.Context, kind, actor, room, requester, frontier string, older *[]taskTimelineEvent) ([]map[string]string, int) {
 	if !strings.HasPrefix(frontier, "$") {
 		return nil, http.StatusBadRequest
 	}
@@ -399,22 +436,13 @@ func (h *CoordinationHandler) taskNewerInputsFor(ctx context.Context, kind, acto
 		return nil, http.StatusServiceUnavailable
 	}
 	var page struct {
-		Chunk []struct {
-			ID      string `json:"event_id"`
-			Sender  string `json:"sender"`
-			Type    string `json:"type"`
-			Content struct {
-				Body    string          `json:"body"`
-				Answer  json.RawMessage `json:"com.agentteams.answer"`
-				Msgtype string          `json:"msgtype"`
-			} `json:"content"`
-		} `json:"chunk"`
+		Chunk []taskTimelineEvent `json:"chunk"`
 	}
 	if json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&page) != nil {
 		return nil, http.StatusServiceUnavailable
 	}
 	var updates []map[string]string
-	for _, event := range page.Chunk {
+	for i, event := range page.Chunk {
 		if !strings.HasPrefix(event.ID, "$") || event.Sender != requester {
 			return nil, http.StatusServiceUnavailable
 		}
@@ -430,6 +458,9 @@ func (h *CoordinationHandler) taskNewerInputsFor(ctx context.Context, kind, acto
 			return nil, http.StatusServiceUnavailable
 		}
 		if event.ID == frontier {
+			if older != nil {
+				*older = page.Chunk[i+1:]
+			}
 			for left, right := 0, len(updates)-1; left < right; left, right = left+1, right-1 {
 				updates[left], updates[right] = updates[right], updates[left]
 			}

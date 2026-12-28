@@ -16,6 +16,10 @@ type mainTaskRequest struct {
 	TaskID string `json:"taskId"`
 	Title  string `json:"title"`
 	Spec   string `json:"spec"`
+
+	// Set only after verifying the selected Matrix events.
+	sourceFiles string
+	sourceCount int
 }
 
 // The Manager assigns the request before the Leader has an execution plan.
@@ -44,6 +48,12 @@ func (h *CoordinationHandler) registerHandoffTasks(ctx context.Context, e coordi
 			"requester_reply_route": e.SourceRoute, "tasks": []any{}, "handoff_id": e.ID,
 			"created_at":         time.Now().UTC().Format(time.RFC3339),
 			"task_notifications": map[string]taskNotificationIntent{"handoff": {Event: e, ActorRole: e.ActorRole, ActorName: e.ActorName, Team: e.Team, Status: "pending"}},
+		}
+		origin := task["task_origin"].(map[string]any)
+		origin["leader_name"] = e.RecipientName
+		if request.sourceFiles != "" {
+			origin["source_files"] = request.sourceFiles
+			origin["source_count"] = request.sourceCount
 		}
 		body, _ := json.Marshal(task)
 		err := h.deps.OSS.PutObjectIfAbsent(ctx, key, body)

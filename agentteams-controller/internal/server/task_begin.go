@@ -103,6 +103,9 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 		Tasks    []projectTaskMeta           `json:"tasks"`
 		RoomID   string                      `json:"room_id"`
 		Attempts map[string]taskBeginAttempt `json:"task_attempts"`
+		Origin   struct {
+			Count int `json:"source_count"`
+		} `json:"task_origin"`
 	}
 	if err != nil || json.Unmarshal(body, &main) != nil {
 		return nil, nil, errors.New("main task unavailable")
@@ -120,10 +123,17 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 	if node == nil || node.AssignedTo != coordinationString(task, "assigned_to") {
 		return nil, nil, errors.New("assignment does not match the main task")
 	}
-	if prefix := mainInputPrefix(body, candidateTeam(mainKey), mainID); prefix != "" {
+	prefix := mainInputPrefix(body, candidateTeam(mainKey), mainID)
+	if main.Origin.Count > 0 && prefix == "" {
+		return nil, nil, errors.New("invalid source attachment binding")
+	}
+	if prefix != "" {
 		files, err := h.mainInputFiles(r.Context(), prefix)
 		if err != nil {
 			return nil, nil, err
+		}
+		if main.Origin.Count > 0 && len(files) != main.Origin.Count {
+			return nil, nil, errors.New("incomplete source attachments")
 		}
 		if len(files) != 0 {
 			inputs = append(inputs, taskInputContext{TaskID: mainID, Purpose: "mainInput", ReadOnly: true, Files: files})

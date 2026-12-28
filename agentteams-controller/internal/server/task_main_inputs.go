@@ -19,16 +19,29 @@ func mainInputPrefix(body []byte, team, id string) string {
 		Team   string `json:"team_id"`
 		Owner  string `json:"assigned_to"`
 		Origin struct {
-			Actor string `json:"dispatch_agent"`
-			Event string `json:"event_id"`
+			Leader string `json:"leader_name"`
+			Files  string `json:"source_files"`
+			Actor  string `json:"dispatch_agent"`
+			Event  string `json:"event_id"`
 		} `json:"task_origin"`
 	}
 	if json.Unmarshal(body, &m) != nil || m.ID != id || m.Kind != "main" || team == "" || m.Team != team || m.Origin.Actor == "" || m.Origin.Event == "" {
 		return ""
 	}
-	leader, _, _ := strings.Cut(strings.TrimPrefix(m.Owner, "@"), ":")
+	// Creation uses the registered resource name, which can differ from the
+	// Matrix localpart. Older handoffs only persisted the Matrix identity.
+	leader := m.Origin.Leader
+	if leader == "" {
+		leader, _, _ = strings.Cut(strings.TrimPrefix(m.Owner, "@"), ":")
+	}
 	if leader == "" || sourceMainTaskID(m.Origin.Actor, team, leader, m.Origin.Event) != id {
 		return ""
+	}
+	if m.Origin.Files != "" {
+		if !validArtifactDigest(m.Origin.Files) {
+			return ""
+		}
+		return sourceFilesPrefix("teams/"+team+"/shared/tasks/"+id, m.Origin.Files)
 	}
 	return "shared/tasks/" + id + "/input/"
 }

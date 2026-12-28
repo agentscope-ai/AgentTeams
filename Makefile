@@ -933,90 +933,12 @@ help: ## Show this help
 #   - Linux/macOS only (Bash installer). Windows PowerShell installer
 #     does not yet include dashboard support.
 #
-# Variables:
-#   DASHBOARD_CONTEXT   Path to dashboard source tree (default: ../agentteams-dashboard)
-#   DASHBOARD_IMAGE     Override dashboard image (derived from DASHBOARD_VERSION by default)
-#   DASHBOARD_VERSION   Dashboard version tag (default: v1.4.1)
-#   AGENTTEAMS_PORT_DASHBOARD   Dashboard host port (default: 13000)
-
+# Fresh installs use /dashboard. For a standalone build set AGENTTEAMS_UNIFIED_ENTRY=0.
+# To match an existing instance set AGENTTEAMS_ENV_FILE or AGENTTEAMS_RESOURCE_PREFIX.
 DASHBOARD_CONTEXT ?= ../agentteams-dashboard
-DASHBOARD_VERSION ?= v1.4.1
-DASHBOARD_IMAGE ?= $(REGISTRY)/$(REPO)/agentteams-dashboard:$(DASHBOARD_VERSION)
-AGENTTEAMS_PORT_DASHBOARD ?= 13000
+DASHBOARD_VERSION ?= v1.4.6
 
-.PHONY: build-dashboard
-build-dashboard:
-	@if [ ! -d "$(DASHBOARD_CONTEXT)" ]; then \
-		echo "Error: DASHBOARD_CONTEXT=$(DASHBOARD_CONTEXT) does not exist"; \
-		echo "Set DASHBOARD_CONTEXT to the path of the agentteams-dashboard source tree,"; \
-		echo "or set DASHBOARD_IMAGE to use a pre-built image."; \
-		exit 1; \
-	fi
-	@echo "==> Building dashboard image from $(DASHBOARD_CONTEXT)..."
-	@if grep -q "image:" $(DASHBOARD_CONTEXT)/Makefile 2>/dev/null; then \
-		$(MAKE) -C $(DASHBOARD_CONTEXT) image VERSION=$(DASHBOARD_VERSION); \
-	else \
-		docker build -t $(DASHBOARD_IMAGE) $(DASHBOARD_CONTEXT)/; \
-	fi
-	@echo "==> Dashboard image built: $(DASHBOARD_IMAGE)"
-
-.PHONY: install-dashboard
-install-dashboard:
-	@echo "==> Installing agentteams-dashboard..."
-	@if ! docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^agentteams-controller$$"; then \
-		echo "Error: agentteams-controller is not running."; \
-		echo "Install AgentTeams first: make install-embedded or make install"; \
-		exit 1; \
-	fi
-	@if [ -z "$$(docker images -q $(DASHBOARD_IMAGE) 2>/dev/null)" ]; then \
-		echo "Image $(DASHBOARD_IMAGE) not found locally; pulling..."; \
-		docker pull $(DASHBOARD_IMAGE) 2>/dev/null || { \
-			echo "Pull failed. Build locally with: make build-dashboard"; \
-			exit 1; \
-		}; \
-	fi
-	AGENTTEAMS_NON_INTERACTIVE=1 \
-		AGENTTEAMS_DASHBOARD=1 \
-		AGENTTEAMS_DASHBOARD_VERSION=$(DASHBOARD_VERSION) \
-		AGENTTEAMS_DASHBOARD_IMAGE=$(DASHBOARD_IMAGE) \
-		AGENTTEAMS_PORT_DASHBOARD=$(AGENTTEAMS_PORT_DASHBOARD) \
-		bash -c 'bash <(curl -fsSL https://agentteams.cloud/install.sh) "$${@}"' -- dashboard
-	@echo "==> Dashboard installed. Access it at http://localhost:$(AGENTTEAMS_PORT_DASHBOARD)"
-
-.PHONY: update-dashboard
-update-dashboard: build-dashboard
-	@echo "==> Updating agentteams-dashboard..."
-	@docker rm -f agentteams-dashboard 2>/dev/null || true
-	AGENTTEAMS_NON_INTERACTIVE=1 \
-		AGENTTEAMS_DASHBOARD=1 \
-		AGENTTEAMS_DASHBOARD_VERSION=$(DASHBOARD_VERSION) \
-		AGENTTEAMS_DASHBOARD_IMAGE=$(DASHBOARD_IMAGE) \
-		AGENTTEAMS_PORT_DASHBOARD=$(AGENTTEAMS_PORT_DASHBOARD) \
-		bash -c 'bash <(curl -fsSL https://agentteams.cloud/install.sh) "$${@}"' -- dashboard
-	@echo "==> Dashboard updated."
-
-.PHONY: uninstall-dashboard
-uninstall-dashboard:
-	@echo "==> Uninstalling agentteams-dashboard..."
-	@if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^agentteams-dashboard$$"; then \
-		docker stop agentteams-dashboard 2>/dev/null || true; \
-		docker rm agentteams-dashboard 2>/dev/null || true; \
-		echo "  Removed agentteams-dashboard container"; \
-	else \
-		echo "  Dashboard container not found (already removed)"; \
-	fi
-	@echo "==> Dashboard uninstalled."
-
-.PHONY: wait-dashboard-ready
-wait-dashboard-ready:
-	@echo "Waiting for Dashboard to be ready..."
-	@PORT=$${AGENTTEAMS_PORT_DASHBOARD:-13000}; \
-	for i in $$(seq 1 30); do \
-		if curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$$PORT/" 2>/dev/null | grep -qE "200|301|302"; then \
-			echo "Dashboard ready on port $$PORT"; \
-			exit 0; \
-		fi; \
-		sleep 2; \
-	done; \
-	echo "Dashboard startup timed out"; \
-	exit 1
+.PHONY: build-dashboard install-dashboard update-dashboard uninstall-dashboard wait-dashboard-ready
+build-dashboard install-dashboard update-dashboard uninstall-dashboard wait-dashboard-ready:
+	@DASHBOARD_CONTEXT="$(DASHBOARD_CONTEXT)" DASHBOARD_VERSION="$(DASHBOARD_VERSION)" \
+		REGISTRY="$(REGISTRY)" REPO="$(REPO)" bash install/dev/dashboard.sh "$@"

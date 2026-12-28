@@ -85,7 +85,7 @@ run_case() {
   set +e
   (cd "$repo" && PATH="$bin:$PATH" BUILD_LOG="$make_log" bash "$script" \
      --ref HEAD --component "$component" --platform "$platform" \
-     --tag "agentteams-dev:existing" "${extra[@]}" >"$dir/out.log" 2>&1)
+     --tag "agentteams-dev:existing" ${extra[@]+"${extra[@]}"} >"$dir/out.log" 2>&1)
   local rc=$?
   set -e
 

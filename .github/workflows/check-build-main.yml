@@ -3,6 +3,7 @@ name: Check dev build failure handling
 on:
   pull_request:
     paths:
+      - 'Makefile'
       - 'install/dev/**'
       - '.github/workflows/check-build-main.yml'
   workflow_dispatch: ~
@@ -18,3 +19,5 @@ jobs:
         uses: actions/checkout@v4
       - name: Regression — build failure aborts before manifest/save/push
         run: bash install/dev/tests/test-build-main-failure.sh
+      - name: Check Dashboard build and readiness for both entry modes
+        run: bash install/dev/tests/test-dashboard.sh

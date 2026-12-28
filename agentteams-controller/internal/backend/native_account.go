@@ -27,20 +27,50 @@ func IsSubscription(runtime string) bool {
 	return WorkerSubscription(runtime) || runtime == RuntimeAntigravity || runtime == RuntimeChatGPT
 }
 
-func (d *DockerBackend) subscriptionImage(runtime string) string {
+func (d *DockerBackend) subscriptionImage(runtime string) (image, setting string) {
 	switch runtime {
 	case RuntimeQwenChatGPT:
-		return d.config.QwenChatGPTImage
+		return d.config.QwenChatGPTImage, "AGENTTEAMS_QWENPAW_CHATGPT_IMAGE"
 	case RuntimeQoderSubscription:
-		return d.config.QoderSubscriptionImage
+		return d.config.QoderSubscriptionImage, "AGENTTEAMS_QODER_SUBSCRIPTION_IMAGE"
 	case RuntimeDSHChatGPT:
-		return d.config.DSHChatGPTImage
+		return d.config.DSHChatGPTImage, "AGENTTEAMS_DEEPSEEK_CHATGPT_IMAGE"
 	case RuntimeChatGPT:
-		return d.config.CodexWorkerImage
+		return d.config.CodexWorkerImage, "AGENTTEAMS_CODEX_WORKER_IMAGE"
 	case RuntimeAntigravity:
-		return d.config.AntigravityImage
+		return d.config.AntigravityImage, "AGENTTEAMS_ANTIGRAVITY_IMAGE"
 	}
-	return ""
+	return "", ""
+}
+
+// ValidateSubscriptionImage checks the operator's configuration before saving a
+// member. A temporary daemon outage does not change the configured image.
+func (r *Registry) ValidateSubscriptionImage(ctx context.Context, runtime, requested string) error {
+	if !IsSubscription(runtime) {
+		return nil
+	}
+	if r != nil {
+		wb, _ := r.GetWorkerBackend(ctx, "docker")
+		if d, ok := wb.(*DockerBackend); ok {
+			_, err := d.resolveSubscriptionImage(ctx, runtime, requested)
+			return err
+		}
+	}
+	return fmt.Errorf("native subscription requires Docker account isolation")
+}
+
+func (d *DockerBackend) resolveSubscriptionImage(ctx context.Context, runtime, requested string) (string, error) {
+	image, setting := d.subscriptionImage(runtime)
+	if strings.TrimSpace(image) == "" {
+		return "", fmt.Errorf("configure %s on the Docker Controller before using %s", setting, runtime)
+	}
+	if requested == "" || requested == image {
+		return image, nil
+	}
+	if d.trustedSubscriptionDigest(ctx, runtime, requested) {
+		return requested, nil
+	}
+	return "", fmt.Errorf("native account requires the operator-configured harness image")
 }
 
 // A migrated subscription may use the pinned ID of its configured image.
@@ -57,13 +87,9 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 	if req.Owner == nil || req.Owner.GetUID() == "" {
 		return fmt.Errorf("native account requires a persistent member UID")
 	}
-	image := d.subscriptionImage(req.Runtime)
-	// Workspace migration pins the trusted tag to a digest before launch.
-	if d.trustedSubscriptionDigest(ctx, req.Runtime, req.Image) {
-		image = req.Image
-	}
-	if image == "" || (req.Image != "" && req.Image != image) {
-		return fmt.Errorf("native account requires the operator-configured harness image")
+	image, err := d.resolveSubscriptionImage(ctx, req.Runtime, req.Image)
+	if err != nil {
+		return err
 	}
 	req.Image = image
 	// Never pass generic launch overrides into a process that holds login state.
@@ -206,7 +232,7 @@ func validQoderURL(raw string) bool {
 var deviceCodePattern = regexp.MustCompile("^[A-Z0-9]{4}-[A-Z0-9]{4,5}$")
 
 func (d *DockerBackend) subscriptionLogin(ctx context.Context, runtime, name, uid, action, ticket, code string) (LoginResult, error) {
-	image := d.subscriptionImage(runtime)
+	image, _ := d.subscriptionImage(runtime)
 	var result LoginResult
 	unavailable := fmt.Errorf("native authorization unavailable")
 	if !ticketID.MatchString(ticket) || uid == "" || image == "" {

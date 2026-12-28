@@ -12,10 +12,10 @@ from typing import Any
 
 import yaml
 
-from agentscope.message import TextBlock
 from agentscope.tool import ToolResponse
 
 from agentteams_manager.tools.filesync import create_sync
+from agentteams_manager.tools.common import _error, _ok, _working_dir
 from agentteams_manager.task import (
     DagTask,
     FileSystemTaskStore,
@@ -39,37 +39,6 @@ logger = logging.getLogger(__name__)
 _MATRIX_USER_ID_RE = re.compile(
     r"@[a-zA-Z0-9._=+/\-]+:[a-zA-Z0-9.\-]+(?::\d+)?",
 )
-
-
-def _response(payload: dict[str, Any]) -> ToolResponse:
-    return ToolResponse(
-        content=[
-            TextBlock(
-                type="text",
-                text=json.dumps(payload, ensure_ascii=False),
-            ),
-        ],
-    )
-
-
-def _ok(**payload: Any) -> ToolResponse:
-    return _response({"ok": True, **payload})
-
-
-def _error(message: str, **payload: Any) -> ToolResponse:
-    return _response({"ok": False, "error": message, **payload})
-
-
-def _working_dir() -> Path:
-    configured = os.getenv("QWENPAW_WORKING_DIR") or os.getenv("COPAW_WORKING_DIR")
-    if configured:
-        return Path(configured).expanduser().resolve()
-    # qwenpaw is the successor of copaw (renamed package).
-    # The Manager venv always ships qwenpaw (Dockerfile.qwenpaw installs
-    # it before this package); copaw 1.0.2 is not available here, so there
-    # is no legacy fallback.
-    from qwenpaw.constant import WORKING_DIR  # type: ignore[import-untyped]
-    return Path(WORKING_DIR).expanduser().resolve()
 
 
 def _workspace_dir() -> Path:

@@ -32,7 +32,6 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -96,14 +95,10 @@ func NewChatsHandler(c client.Client, namespace, kubeMode, containerPrefix strin
 	return h
 }
 
-// defaultWorkerBaseURL resolves a worker's qwenpaw app base URL from the
-// effective container prefix and the effective console port. The port goes
-// through service.EffectiveWorkerConsolePort — the same system-wins env
-// chain used at container creation — so the proxy can never target a port
-// the container does not listen on.
+// defaultWorkerBaseURL resolves the worker's qwenpaw app base URL via the
+// effective container prefix and the system-wins console port.
 func (h *ChatsHandler) defaultWorkerBaseURL(name string, env map[string]string) string {
-	port := service.EffectiveWorkerConsolePort(env)
-	return fmt.Sprintf("http://%s%s:%s", h.containerPrefix, name, port)
+	return workerBaseURL(h.containerPrefix, name, env)
 }
 
 // chatRoute describes one forwarded route.

@@ -81,7 +81,6 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -185,8 +184,7 @@ func NewManagerRuntimeConfigHandler(deps ServerDeps) *RuntimeConfigHandler {
 }
 
 func (h *RuntimeConfigHandler) defaultWorkerBaseURL(name string, env map[string]string) string {
-	port := service.EffectiveWorkerConsolePort(env)
-	return fmt.Sprintf("http://%s%s:%s", h.containerPrefix, name, port)
+	return workerBaseURL(h.containerPrefix, name, env)
 }
 
 // allowedSub reports whether sub (the path after /workers/{name}/) is a

@@ -78,7 +78,6 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -279,16 +278,10 @@ func NewWorkspaceFilesHandler(c client.Client, namespace, kubeMode, containerPre
 	return h
 }
 
-// defaultWorkerBaseURL resolves a worker's qwenpaw app base URL from the
-// effective container prefix and the effective console port. The port goes
-// through service.EffectiveWorkerConsolePort — the same system-wins env
-// chain used at container creation — so the proxy can never target a port
-// the container does not listen on (a conflicting spec.env value is
-// discarded before the container is created, so the raw spec.env must not
-// be read here).
+// defaultWorkerBaseURL resolves the worker's qwenpaw app base URL via the
+// effective container prefix and the system-wins console port.
 func (h *WorkspaceFilesHandler) defaultWorkerBaseURL(name string, env map[string]string) string {
-	port := service.EffectiveWorkerConsolePort(env)
-	return fmt.Sprintf("http://%s%s:%s", h.containerPrefix, name, port)
+	return workerBaseURL(h.containerPrefix, name, env)
 }
 
 // proxyWorkspaceFiles handles GET /api/v1/workers/{name}/workspace-files/{sub}.

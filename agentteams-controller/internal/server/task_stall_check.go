@@ -13,6 +13,7 @@ import (
 )
 
 const stallCheckKind = "execution-check"
+const executionQuietWindow = 10 * time.Minute
 
 // Inspect quiet executions independently of reminders. Ask for inspection
 // once per active generation. Never revoke a lease or infer completion here.
@@ -53,10 +54,20 @@ func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, 
 	if json.Unmarshal(task["history"], &history) != nil || len(history) == 0 {
 		return true
 	}
-	cutoff := now.Add(-10 * time.Minute)
+	cutoff := now.Add(-executionQuietWindow)
 	quiet := func(s string) bool {
 		t, err := time.Parse(time.RFC3339Nano, s)
 		return err == nil && !t.IsZero() && !t.After(cutoff)
+	}
+	room := coordinationString(child, "room_id")
+	runID := fmt.Sprintf("task:%s:%s:%d", assigned.Team, ev.TaskID, run.Generation)
+	var hint string
+	if !unclaimed && h.runFailures != nil {
+		if v, ok := h.runFailures.Get(runFailureKey{room, runID}); ok {
+			if signal, ok := v.(runFailureHint); ok && now.Before(signal.expires) {
+				hint = signal.event
+			}
+		}
 	}
 	if unclaimed {
 		if intents[stallCheckKind].Event.DeliveryID == ev.DeliveryID {
@@ -71,7 +82,7 @@ func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, 
 		if cp.Result != nil || cp.Delivery != "" || cp.ReplyEvent != "" || (unresolvedOperation(cp) && run.State != "needs_verification") {
 			return true
 		}
-		if !quiet(cp.SavedAt) {
+		if hint == "" && !quiet(cp.SavedAt) {
 			return false
 		}
 	}
@@ -81,7 +92,7 @@ func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, 
 	for last > 0 && strings.HasPrefix(history[last].Action, "amend:") && strings.HasPrefix(history[last-1].Action, "amend:") {
 		last--
 	}
-	if !quiet(history[last].TS) || (run.ClaimedAt != "" && !quiet(run.ClaimedAt)) || h.coordination == nil {
+	if h.coordination == nil || (hint == "" && (!quiet(history[last].TS) || (run.ClaimedAt != "" && !quiet(run.ClaimedAt)))) {
 		return false
 	}
 	strict, ok := h.oss.(conditionalWriter)
@@ -90,13 +101,12 @@ func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, 
 	}
 	worker, err := h.coordination.worker(ctx, assigned.Recipient)
 	// Per-execution evidence takes priority over unrelated worker heartbeats.
-	if err != nil || worker == nil || (!unclaimed && run.Checkpoint == nil && run.ClaimedAt == "" && ((worker.Status.AgentStatus != "running" && worker.Status.AgentStatus != "") ||
-		worker.Status.RunningTaskCount == nil || *worker.Status.RunningTaskCount < 1 || !quiet(worker.Status.LastActiveAt) ||
+	if err != nil || worker == nil || (hint == "" && !unclaimed && run.Checkpoint == nil && run.ClaimedAt == "" && ((worker.Status.AgentStatus != "running" && worker.Status.AgentStatus != "") ||
+		(worker.Status.RunningTaskCount != nil && *worker.Status.RunningTaskCount < 1) || (worker.Status.LastActiveAt != "" && !quiet(worker.Status.LastActiveAt)) ||
 		(worker.Status.LastRunAt != "" && !quiet(worker.Status.LastRunAt)) ||
 		(worker.Status.LastWakeAt != "" && !quiet(worker.Status.LastWakeAt)))) {
 		return false
 	}
-	room := coordinationString(child, "room_id")
 	mainKey := path.Join(path.Dir(path.Dir(key)), ev.MainTaskID, "meta.json")
 	main, plan, _, err := h.readTaskPlan(ctx, mainKey, coordinationString(child, "task_plan_id"))
 	if err != nil || room == "" || plan.RoomID != room || main["task_id"] != ev.MainTaskID ||
@@ -118,8 +128,23 @@ func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, 
 		return false
 	}
 	events := h.coordination.recentTaskMessages(ctx, room, authpkg.RoleTeamLeader, plan.ActorName, event.Recipient)
-	evidence, active := executionEvidence(events, event.Recipient, fmt.Sprintf("task:%s:%s:%d", assigned.Team, ev.TaskID, run.Generation), cutoff)
-	if active {
+	reason := "至少 10 分钟未观察到新进展。"
+	evidence, active := executionEvidence(events, event.Recipient, runID, cutoff)
+	if hint != "" {
+		// A push is only a hint. Re-read the latest event as the Leader before
+		// bypassing the quiet window. A later checkpoint supersedes the failure.
+		if len(events) == 0 {
+			return false
+		}
+		at := confirmedFailure(events, event.Recipient, runID, hint)
+		if at.IsZero() || at.After(now) || !failureAfter(at, history[len(history)-1].TS, run.ClaimedAt) ||
+			(run.Checkpoint != nil && !failureAfter(at, run.Checkpoint.SavedAt)) {
+			h.runFailures.Remove(runFailureKey{room, runID})
+			return false
+		}
+		reason = "执行中断。"
+		evidence = "当前执行已报告失败，请检查失败记录。"
+	} else if active {
 		return false
 	}
 	current, err := h.oss.GetObject(ctx, key)
@@ -138,7 +163,7 @@ func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, 
 	}
 	content := map[string]any{
 		"msgtype": "m.text", "m.mentions": map[string]any{"user_ids": []string{event.Actor}},
-		"body": fmt.Sprintf("%s 执行节点 %s %s至少 10 分钟未观察到新进展。%s 请核对当前代次、工具进程、审批和副作用。正常运行则等待，勿重复催办。%s", event.Actor, event.TaskID, phase, evidence, guidance),
+		"body": fmt.Sprintf("%s 执行节点 %s %s%s%s 请核对当前代次、工具进程、审批和副作用。正常运行则等待，勿重复催办。%s", event.Actor, event.TaskID, phase, reason, evidence, guidance),
 	}
 	txn := fmt.Sprintf("%s-%s-%d", stallCheckKind, event.ID, run.Generation)
 	id, err := h.coordination.sendMatrixContent(ctx, authpkg.RoleWorker, event.RecipientName, room, txn, content, false)
@@ -158,12 +183,14 @@ func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, 
 // Read only the common run envelope. Never include arbitrary commands,
 // arguments, output or error strings in a system-generated Leader request.
 type taskRunProgress struct {
-	ID     string `json:"run_id"`
-	Blocks []struct {
-		Type   string          `json:"type"`
-		Tool   string          `json:"tool_name"`
-		Status string          `json:"status"`
-		Result json.RawMessage `json:"result"`
+	Version string `json:"version"`
+	ID      string `json:"run_id"`
+	Blocks  []struct {
+		Type    string          `json:"type"`
+		Tool    string          `json:"tool_name"`
+		Status  string          `json:"status"`
+		Result  json.RawMessage `json:"result"`
+		Payload json.RawMessage `json:"payload"`
 	} `json:"blocks"`
 }
 
@@ -225,4 +252,57 @@ func executionEvidence(events []roomTurnEvent, worker, run string, cutoff time.T
 		return prefix + "未见可归因的工具状态。", false
 	}
 	return "缺少本代工具证据，原因未确认。", false
+}
+
+// AppService pushes accelerate review without polling Matrix for every
+// healthy task. Eviction or a Controller restart leaves the quiet check intact.
+type runFailureKey struct{ room, run string }
+type runFailureHint struct {
+	event   string
+	expires time.Time
+}
+
+func (p *taskRunProgress) failed() bool {
+	if p == nil || p.Version != "1" || !strings.HasPrefix(p.ID, "task:") || len(p.Blocks) == 0 {
+		return false
+	}
+	last := p.Blocks[len(p.Blocks)-1]
+	var payload struct {
+		Kind string `json:"kind"`
+	}
+	return last.Type == "error" && json.Unmarshal(last.Payload, &payload) == nil && payload.Kind == "failed"
+}
+
+func (h *ProjectHandler) observeRunFailure(e matrixEvent) {
+	var p taskRunProgress
+	if h.runFailures != nil && e.RoomID != "" && e.EventID != "" && json.Unmarshal(e.Content.Run, &p) == nil && p.failed() {
+		h.runFailures.Add(runFailureKey{e.RoomID, p.ID}, runFailureHint{e.EventID, time.Now().Add(executionQuietWindow)})
+	}
+}
+
+func confirmedFailure(events []roomTurnEvent, worker, run, id string) time.Time {
+	for _, e := range events {
+		p := e.Content.RunProgress
+		if e.Type != "m.room.message" || e.Sender != worker || p == nil || p.ID != run {
+			continue
+		}
+		if e.ID == id && e.TS > 0 && e.Content.Progress && p.failed() {
+			return time.UnixMilli(e.TS)
+		}
+		break
+	}
+	return time.Time{}
+}
+
+func failureAfter(at time.Time, timestamps ...string) bool {
+	for _, stamp := range timestamps {
+		if stamp == "" {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil || at.UnixMilli() < t.UnixMilli() {
+			return false
+		}
+	}
+	return true
 }

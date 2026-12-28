@@ -27,10 +27,11 @@ const (
 // Security: transactions are authenticated by verifying the hs_token
 // supplied at registration time. No K8s auth middleware is involved.
 type AppserviceHandler struct {
-	hsToken string
-	router  *service.MessageWakeRouter
-	now     func() time.Time
-	seen    *lru.Cache // event identity -> expiry, constant-time eviction at capacity
+	onRunFailure func(matrixEvent)
+	hsToken      string
+	router       *service.MessageWakeRouter
+	now          func() time.Time
+	seen         *lru.Cache // event identity -> expiry, constant-time eviction at capacity
 }
 
 func NewAppserviceHandler(hsToken string, router *service.MessageWakeRouter) *AppserviceHandler {
@@ -49,6 +50,7 @@ type matrixEvent struct {
 		Body     string          `json:"body"`
 		MsgType  string          `json:"msgtype"`
 		Edit     json.RawMessage `json:"m.new_content,omitempty"`
+		Run      json.RawMessage `json:"org.agentteams.run,omitempty"`
 		Progress json.RawMessage `json:"org.agentteams.progress_only,omitempty"`
 		Internal json.RawMessage `json:"org.agentteams.coordination,omitempty"`
 		Control  json.RawMessage `json:"com.agentteams.control,omitempty"`
@@ -129,6 +131,9 @@ func (h *AppserviceHandler) HandleTransactions(w http.ResponseWriter, r *http.Re
 
 	wakeFailed := false
 	for _, event := range body.Events {
+		if h.onRunFailure != nil && event.Type == "m.room.message" && string(event.Content.Progress) == "true" && len(event.Content.Run) > 0 {
+			h.onRunFailure(event)
+		}
 		for _, target := range event.wakeTargets() {
 			if err := h.dispatchWake(r.Context(), event, target); err != nil {
 				logger.Error(err, "route message wake", "txnID", txnID, "roomID", event.RoomID,

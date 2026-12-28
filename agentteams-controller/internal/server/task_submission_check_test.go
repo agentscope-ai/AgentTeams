@@ -325,12 +325,14 @@ func TestStalledExecutionNotifiesOwningLeaderOnce(t *testing.T) {
 		}
 	}
 	var calls atomic.Int32
+	var page atomic.Value
+	page.Store([]byte(`{"chunk":[]}`))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" {
 			if r.Header.Get("Authorization") != "Bearer leader-token" {
 				t.Error("wrong evidence reader")
 			}
-			_, _ = w.Write([]byte(`{"chunk":[]}`))
+			_, _ = w.Write(page.Load().([]byte))
 			return
 		}
 		calls.Add(1)
@@ -338,7 +340,7 @@ func TestStalledExecutionNotifiesOwningLeaderOnce(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&content)
 		mentions, _ := coordinationMap(content, "m.mentions")["user_ids"].([]any)
 		text := coordinationString(content, "body")
-		valid := strings.Contains(text, "尚未认领") && !strings.Contains(text, "retry-execution") ||
+		valid := strings.Contains(text, "第 11 代至少 10 分钟") || strings.Contains(text, "第 12 代执行中断") && !strings.Contains(text, "private") || strings.Contains(text, "尚未认领") && !strings.Contains(text, "retry-execution") ||
 			strings.Contains(text, "第 7 代") && strings.Contains(text, "retry-execution") ||
 			strings.Contains(text, "第 8 代") && strings.Contains(text, "尚未完成准备") ||
 			(strings.Contains(text, "第 9 代") || strings.Contains(text, "第 10 代")) && strings.Contains(text, "禁止重复执行") && !strings.Contains(text, "retry-execution")
@@ -413,6 +415,51 @@ func TestStalledExecutionNotifiesOwningLeaderOnce(t *testing.T) {
 	if calls.Load() != 5 || stalledIssue(load(key), taskExecution{}) == nil {
 		t.Fatal("unclaimed assignment was not flagged exactly once")
 	}
+
+	// Missing optional heartbeat fields must not hide an old task with no checkpoint.
+	worker.Status.RunningTaskCount = nil
+	setActive("")
+	n["status"] = "in_progress"
+	n["execution"] = &taskExecution{State: "active", Generation: 11}
+	scan()
+	h.recoverTaskNotifications(t.Context())
+	if calls.Load() != 6 {
+		t.Fatal("missing heartbeat prevented fallback", calls.Load())
+	}
+
+	// An authenticated failure push only triggers review after the latest
+	// room event agrees with the task, worker and generation.
+	n["execution"] = &taskExecution{State: "active", Generation: 12, ClaimedAt: fresh}
+	n["history"] = []any{map[string]any{"ts": fresh, "action": "ack_task"}}
+	e := map[string]any{"event_id": "$failed", "sender": "@worker:test", "type": "m.room.message", "room_id": n["room_id"], "origin_server_ts": time.Now().UnixMilli(),
+		"content": map[string]any{"org.agentteams.progress_only": true, "msgtype": "m.notice", "org.agentteams.run": map[string]any{
+			"version": "1", "run_id": "task:alpha:" + n["task_id"].(string) + ":12", "blocks": []any{map[string]any{"type": "error", "message": "private", "payload": map[string]any{"kind": "failed"}}}}}}
+	chunk, _ := json.Marshal([]any{e})
+	page.Store([]byte(`{"chunk":` + string(chunk) + `}`))
+	app := NewAppserviceHandler("hs", nil)
+	app.onRunFailure = h.observeRunFailure
+	push := func(raw string) {
+		req := httptest.NewRequest("PUT", "/_matrix/app/v1/transactions/1", strings.NewReader(`{"events":`+raw+`}`))
+		req.Header.Set("Authorization", "Bearer hs")
+		rec := httptest.NewRecorder()
+		app.HandleTransactions(rec, req)
+		if rec.Code != 200 {
+			t.Fatal(rec.Code)
+		}
+		scan()
+	}
+	push(strings.ReplaceAll(string(chunk), `"kind":"failed"`, `"kind":"quiet"`))
+	push(strings.ReplaceAll(string(chunk), `:12"`, `:11"`))
+	push(strings.ReplaceAll(string(chunk), "$failed", "$old"))
+	if calls.Load() != 6 {
+		t.Fatal("unconfirmed signal caused alert")
+	}
+	push(string(chunk))
+	h.recoverTaskNotifications(t.Context())
+	if calls.Load() != 7 || load(key)["status"] != "in_progress" {
+		t.Fatalf("got %d, expected a single interruption alert", calls.Load())
+	}
+
 }
 
 func TestExecutionEvidenceScopeAndRedaction(t *testing.T) {
@@ -461,5 +508,22 @@ func TestExecutionRecoveryContextIsScoped(t *testing.T) {
 	run.Generation++
 	if executionRecoveryContext(record, run).ObservedProgress != "" {
 		t.Fatal("inherited obsolete progress")
+	}
+}
+
+func TestConfirmedFailureRequiresLatestMatchingWorkerRun(t *testing.T) {
+	var event roomTurnEvent
+	if err := json.Unmarshal([]byte(`{"event_id":"$end","sender":"@dev:test","type":"m.room.message","origin_server_ts":1000,"content":{"org.agentteams.progress_only":true,"org.agentteams.run":{"version":"1","run_id":"task:t:x:1","blocks":[{"type":"error","payload":{"kind":"failed"}}]}}}`), &event); err != nil {
+		t.Fatal(err)
+	}
+	match := func(events ...roomTurnEvent) time.Time {
+		return confirmedFailure(events, "@dev:test", "task:t:x:1", "$end")
+	}
+	other := event
+	other.Sender = "@other:test"
+	newer := event
+	newer.ID = "$resume"
+	if !match(other).IsZero() || !match(newer, event).IsZero() || match(other, event).UnixMilli() != 1000 || failureAfter(match(event), "1970-01-01T00:00:02Z") {
+		t.Fatal("incorrect interruption attribution")
 	}
 }

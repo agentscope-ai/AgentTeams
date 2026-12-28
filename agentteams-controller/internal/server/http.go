@@ -759,6 +759,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	if deps.MatrixConfig.AppServiceEnabled && deps.MatrixConfig.AppServiceHSToken != "" {
 		router := service.NewMessageWakeRouter(deps.Client, deps.Namespace, rooms, deps.OSS)
 		asEvents := NewAppserviceHandler(deps.MatrixConfig.AppServiceHSToken, router)
+		asEvents.onRunFailure = projh.observeRunFailure
 		mux.Handle("PUT /_matrix/app/v1/transactions/{txnId}", http.HandlerFunc(asEvents.HandleTransactions))
 		mux.Handle("GET /_matrix/app/v1/users/{userId}", http.HandlerFunc(asEvents.HandleUserQuery))
 		mux.Handle("GET /_matrix/app/v1/rooms/{roomAlias}", http.HandlerFunc(asEvents.HandleRoomQuery))

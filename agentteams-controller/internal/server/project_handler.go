@@ -33,6 +33,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/workflow"
 	"github.com/google/uuid"
+	"k8s.io/utils/lru"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -57,6 +58,7 @@ type ProjectHandler struct {
 	taskAssigned        func()        // local queue hint after a durable assignment commit
 	recovery            *TaskRecoveryHandler
 	coordination        *CoordinationHandler
+	runFailures         *lru.Cache
 	settledTaskMu       sync.Mutex
 	settledTaskScan     uint64
 	persistKeys         map[string]bool
@@ -65,7 +67,7 @@ type ProjectHandler struct {
 
 // NewProjectHandler creates a handler reading project state from object storage.
 func NewProjectHandler(c client.Client, namespace string, o oss.StorageClient, m ...matrix.Client) *ProjectHandler {
-	h := &ProjectHandler{client: c, configReader: c, namespace: namespace, oss: o}
+	h := &ProjectHandler{runFailures: lru.New(appserviceDedupMaxEntries), client: c, configReader: c, namespace: namespace, oss: o}
 	if len(m) > 0 {
 		h.matrix = m[0]
 	}

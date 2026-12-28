@@ -46,6 +46,21 @@ func (d *DockerBackend) subscriptionImage(runtime string) (image, setting string
 	return "", ""
 }
 
+// ValidateWorkerSubscriptionImage includes the opt-in Kubernetes Worker path.
+// Manager admission still uses ValidateSubscriptionImage (Docker only).
+func (r *Registry) ValidateWorkerSubscriptionImage(ctx context.Context, runtime, requested string) error {
+	if r != nil && runtime == RuntimeChatGPT {
+		if _, err := r.GetWorkerBackend(ctx, "docker"); err != nil {
+			if b, _ := r.GetWorkerBackend(ctx, "k8s"); b != nil {
+				if k, ok := b.(*K8sBackend); ok {
+					return k.validateCodexImage(requested)
+				}
+			}
+		}
+	}
+	return r.ValidateSubscriptionImage(ctx, runtime, requested)
+}
+
 // ValidateSubscriptionImage checks the operator's configuration before saving a
 // member. A temporary daemon outage does not change the configured image.
 func (r *Registry) ValidateSubscriptionImage(ctx context.Context, runtime, requested string) error {
@@ -95,6 +110,20 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 		return err
 	}
 	req.Image = image
+	if err := prepareAccountEnvironment(req); err != nil {
+		return err
+	}
+	root := "/var/lib/" + req.Runtime
+	name := nativeVolume(req.Runtime, string(req.Owner.GetUID()))
+
+	if err := d.ensureWorkerVolume(ctx, name); err != nil {
+		return fmt.Errorf("native account storage unavailable: %w", err)
+	}
+	req.Volumes = append(req.Volumes, VolumeMount{HostPath: name, ContainerPath: root})
+	return nil
+}
+
+func prepareAccountEnvironment(req *CreateRequest) error {
 	// Never pass generic launch overrides into a process that holds login state.
 	if req.Env["AGENTTEAMS_AGENT_ROLE"] == "manager" {
 		req.Env["AGENTTEAMS_MANAGER_MATRIX_TOKEN"] = req.Env["AGENTTEAMS_WORKER_MATRIX_TOKEN"]
@@ -158,12 +187,6 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 			return fmt.Errorf("native account volume cannot be overridden")
 		}
 	}
-	name := nativeVolume(req.Runtime, string(req.Owner.GetUID()))
-
-	if err := d.ensureWorkerVolume(ctx, name); err != nil {
-		return fmt.Errorf("native account storage unavailable: %w", err)
-	}
-	req.Volumes = append(req.Volumes, VolumeMount{HostPath: name, ContainerPath: root})
 	return nil
 }
 
@@ -324,19 +347,7 @@ func (d *DockerBackend) subscriptionLogin(ctx context.Context, runtime, name, ui
 		return LoginResult{Authenticated: result.Authenticated}, nil
 	}
 	if runtime == RuntimeChatGPT {
-		if action == "models" {
-			return LoginResult{Models: result.Models}, nil
-		}
-		if action == "start" {
-			if result.URL != "https://auth.openai.com/codex/device" || !deviceCodePattern.MatchString(result.DeviceCode) {
-				return LoginResult{}, unavailable
-			}
-			return LoginResult{URL: result.URL, DeviceCode: result.DeviceCode}, nil
-		}
-		if action == "status" && result.Reason == "pending" {
-			return LoginResult{Reason: "pending"}, nil
-		}
-		return LoginResult{Authenticated: result.Authenticated}, nil
+		return codexLoginResult(action, result)
 	}
 	result.DeviceCode = ""
 	if action == "submit" && result.Reason == "verification_required" && !result.Authenticated {
@@ -401,4 +412,22 @@ func projectLoginProxy(req *CreateRequest, prefix string) error {
 	}
 	req.Env["AT_LOGIN_NO_PROXY"] = strings.Join(bypass, ",")
 	return nil
+}
+
+// Project only fields belonging to the requested operation, never CLI auth data.
+func codexLoginResult(action string, result LoginResult) (LoginResult, error) {
+	switch action {
+	case "models":
+		return LoginResult{Models: result.Models}, nil
+	case "start":
+		if result.URL != "https://auth.openai.com/codex/device" || !deviceCodePattern.MatchString(result.DeviceCode) {
+			return LoginResult{}, errAccountUnavailable
+		}
+		return LoginResult{URL: result.URL, DeviceCode: result.DeviceCode}, nil
+	case "status":
+		if result.Reason == "pending" {
+			return LoginResult{Reason: "pending"}, nil
+		}
+	}
+	return LoginResult{Authenticated: result.Authenticated}, nil
 }

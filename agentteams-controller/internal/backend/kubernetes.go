@@ -27,6 +27,10 @@ const defaultK8sNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/n
 
 // K8sConfig holds Kubernetes backend configuration.
 type K8sConfig struct {
+	CodexAccountImage        string
+	CodexAccountStorageClass string
+	CodexAccountSize         string
+
 	Namespace                  string
 	WorkerImage                string
 	CopawWorkerImage           string
@@ -57,6 +61,7 @@ type K8sConfig struct {
 
 // K8sBackend manages worker lifecycle via Kubernetes Pods.
 type K8sBackend struct {
+	accounts        codexAccountClient
 	client          K8sCoreClient
 	config          K8sConfig
 	containerPrefix string
@@ -164,7 +169,9 @@ func NewK8sBackendWithCache(config K8sConfig, containerPrefix string, scheme *ru
 	if err != nil {
 		return nil, fmt.Errorf("create authentication client: %w", err)
 	}
-	return NewK8sBackendWithClient(&k8sCoreClientWrapper{client: clientset, authClient: authClient}, config, containerPrefix, scheme), nil
+	b := NewK8sBackendWithClient(&k8sCoreClientWrapper{client: clientset, authClient: authClient}, config, containerPrefix, scheme)
+	b.accounts = &podAccountClient{clientset, restConfig}
+	return b, nil
 }
 
 // NewK8sBackendWithClient creates a Kubernetes backend with a custom client.
@@ -230,8 +237,12 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 	if req.Runtime == RuntimeQoder {
 		return nil, fmt.Errorf("Qoder requires qoder-subscription and individual account login")
 	}
-	if IsSubscription(req.Runtime) {
-		return nil, fmt.Errorf("native subscription requires Docker account isolation")
+	if req.Runtime == RuntimeChatGPT {
+		if err := k.prepareCodexWorker(&req); err != nil {
+			return nil, err
+		}
+	} else if IsSubscription(req.Runtime) {
+		return nil, fmt.Errorf("unsupported Kubernetes subscription")
 	}
 
 	targetClient, targetNS, err := k.resolveClient(ctx)
@@ -303,6 +314,13 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 		return nil, fmt.Errorf("no worker image configured for kubernetes backend")
 	}
 
+	if req.Runtime == RuntimeChatGPT {
+		if err := prepareAccountEnvironment(&req); err != nil {
+			return nil, err
+		}
+		req.Env["AGENTTEAMS_AUTH_TOKEN_FILE"] = "/var/run/secrets/agentteams/token"
+		req.WorkingDir = "/"
+	}
 	if req.WorkingDir == "" {
 		switch {
 		case req.Runtime == RuntimeCopaw:
@@ -409,6 +427,9 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 		}
 	}
 
+	if err := k.attachCodexAccount(ctx, pod, req.Runtime); err != nil {
+		return nil, err
+	}
 	created, err := targetClient.Pods(targetNS).Create(ctx, pod, metav1.CreateOptions{})
 	if err != nil {
 		if apierrors.IsAlreadyExists(err) {
@@ -799,8 +820,8 @@ func defaultRuntime(runtime string) string {
 		return RuntimeQwenPaw
 	case RuntimeDeepSeekHarness:
 		return RuntimeDeepSeekHarness
-	case RuntimeCodex:
-		return RuntimeCodex
+	case RuntimeCodex, RuntimeChatGPT:
+		return runtime
 	case RuntimeOpenCode:
 		return RuntimeOpenCode
 	case RuntimeQoder:

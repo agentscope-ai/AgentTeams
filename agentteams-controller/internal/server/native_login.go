@@ -94,6 +94,12 @@ func (s *secureInputs) nativeAction(ctx context.Context, req *secureInput, actio
 	}
 	b, err := s.assets.resources.backend.GetWorkerBackend(ctx, "docker")
 	if err != nil {
+		if req.Provider == "chatgpt-worker" {
+			wb, _ := s.assets.resources.backend.GetWorkerBackend(ctx, "k8s")
+			if k, ok := wb.(*backend.K8sBackend); ok {
+				return k.ChatGPTLogin(ctx, req.Name, dest.uid, action, req.ID, code)
+			}
+		}
 		return backend.LoginResult{}, err
 	}
 	docker, ok := b.(*backend.DockerBackend)

@@ -660,6 +660,9 @@ func (c *Config) usesMinIOStorage() bool {
 func (c *Config) K8sConfig() backend.K8sConfig {
 	return backend.K8sConfig{
 		Namespace:                  c.K8sNamespace,
+		CodexAccountImage:          os.Getenv("AGENTTEAMS_K8S_CODEX_ACCOUNT_IMAGE"),
+		CodexAccountStorageClass:   os.Getenv("AGENTTEAMS_K8S_CODEX_ACCOUNT_STORAGE_CLASS"),
+		CodexAccountSize:           envOrDefault("AGENTTEAMS_K8S_CODEX_ACCOUNT_SIZE", "20Gi"),
 		WorkerImage:                envOrDefault("AGENTTEAMS_WORKER_IMAGE", "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-openclaw:v1.2.8"),
 		CopawWorkerImage:           envOrDefault("AGENTTEAMS_COPAW_WORKER_IMAGE", "agentteams/agentteams-copaw-worker:latest"),
 		HermesWorkerImage:          envOrDefault("AGENTTEAMS_HERMES_WORKER_IMAGE", "agentteams/agentteams-harness-hermes:latest"),

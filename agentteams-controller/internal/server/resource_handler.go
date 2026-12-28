@@ -260,7 +260,7 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusConflict, "team leaders cannot create Worker resources")
 		return
 	}
-	if err := h.backend.ValidateSubscriptionImage(r.Context(), runtime, req.Image); err != nil {
+	if err := h.backend.ValidateWorkerSubscriptionImage(r.Context(), runtime, req.Image); err != nil {
 		httputil.WriteError(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -683,7 +683,7 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 				worker.Spec.Model, worker.Spec.ModelProvider, worker.Spec.SubagentModel = "", "", ""
 			}
 			if targetRuntime != currentRuntime || (req.Image != "" && req.Image != worker.Spec.Image) {
-				if err := h.backend.ValidateSubscriptionImage(r.Context(), targetRuntime, req.Image); err != nil {
+				if err := h.backend.ValidateWorkerSubscriptionImage(r.Context(), targetRuntime, req.Image); err != nil {
 					httputil.WriteError(w, http.StatusConflict, err.Error())
 					return
 				}

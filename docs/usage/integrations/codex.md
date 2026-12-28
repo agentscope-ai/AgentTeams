@@ -1,8 +1,8 @@
 # Codex Harness members
 
-## ChatGPT account subscription (development, Docker only)
+## ChatGPT account subscription (development)
 
-Use a subscription-capable build of the existing Codex Harness as
+For Docker, use a subscription-capable build of the existing Codex Harness as
 `AGENTTEAMS_CODEX_WORKER_IMAGE`. Choose `codex-chatgpt` for the account path
 or `codex` for the existing Responses gateway. Do not supply a gateway model,
 provider, API key or personal login file for the account path.
@@ -21,12 +21,43 @@ provider, API key or personal login file for the account path.
    from CLI 0.180.0. Check the signed-in member's catalog for actual availability.
    Selecting another subscription clears the previous connection's settings.
 4. Sign out before removing the member or switching accounts. Replacing a
-   container preserves its UID-scoped Docker volume. A new resource with the
+   container preserves its UID-scoped account volume. A new resource with the
    same name cannot reuse it. Finish active turns before switching or signing out.
 
 The device flow requires [Codex authentication](https://developers.openai.com/codex/auth/).
-The CLI owns login and refresh in a private Docker volume. No generic API endpoint
+The CLI owns login and refresh in a private volume. No generic API endpoint
 is provided. Signed-out members cannot fall back to gateway inference.
+
+### Kubernetes Workers
+
+Subscription login is off by default. Use a controller and Worker CRD with
+subscription support. Set the following Helm values, replacing the image and
+storage class with trusted values for your cluster.
+
+```yaml
+controller:
+  env:
+    AGENTTEAMS_K8S_CODEX_ACCOUNT_IMAGE: "registry.example.org/codex@sha256:<digest>"
+    AGENTTEAMS_K8S_CODEX_ACCOUNT_STORAGE_CLASS: "private-encrypted-rwo"
+    AGENTTEAMS_K8S_CODEX_ACCOUNT_SIZE: "20Gi"
+```
+
+Use a Codex Harness build with the root account supervisor and device login
+helper. Keep the single Worker container, its entrypoint and its projected
+service account token. Disable sidecar injection for these Pods. The controller
+needs PVC get/create and pods/exec create permissions. Restrict Pod creation,
+exec, PVC access and storage administration to trusted operators.
+
+Create a Worker with `spec.runtime: codex`, `spec.subscription: chatgpt` and
+`spec.model: ""`, then follow the private card flow above for each Worker.
+Manager subscriptions and other providers are outside this Kubernetes path.
+Each Worker UID owns one dynamically provisioned ReadWriteOnce claim mounted
+at `/var/lib/codex-chatgpt`. Budget one disk per Worker. Use encrypted storage
+with a Delete reclaim policy. A Pod restart retains login. Sign out before
+switching runtime or deleting a Worker. Kubernetes garbage collection handles
+the claim on Worker deletion. Backups and retained disks can still hold secrets.
+
+### Account settings
 
 In a private administrator conversation, ask the Manager to list models and
 thinking levels for a named member, choose GPT-6.3 Astra if available, or reset

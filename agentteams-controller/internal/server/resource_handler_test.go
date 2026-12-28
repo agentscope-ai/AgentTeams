@@ -660,7 +660,7 @@ func TestNativeRuntimeModelSwitch(t *testing.T) {
 	worker.Spec.Model, worker.Spec.ModelProvider, worker.Spec.SubagentModel = "old", "gw", "old-sub"
 	mgr.Spec.Model, mgr.Spec.ModelProvider = "old", "gw"
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worker, mgr).Build()
-	h := NewResourceHandler(c, "default", nil, "", nil)
+	h := NewResourceHandler(c, "default", subscriptionRegistry(backend.DockerConfig{AntigravityImage: "google:1", CodexWorkerImage: "codex:1"}), "", nil)
 	for _, tc := range []struct {
 		name   string
 		update http.HandlerFunc
@@ -2031,7 +2031,7 @@ func TestCreateTeamRequiresAdmin(t *testing.T) {
 
 func TestNativeMemberPreferences(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).Build()
-	h := NewResourceHandler(c, "default", nil, "", nil)
+	h := NewResourceHandler(c, "default", subscriptionRegistry(backend.DockerConfig{AntigravityImage: "google:1", CodexWorkerImage: "codex:1"}), "", nil)
 	for _, member := range []struct {
 		name           string
 		create, update http.HandlerFunc

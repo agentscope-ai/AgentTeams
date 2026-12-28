@@ -826,7 +826,19 @@ Run Harness tests against the explicitly selected shared Core source, including 
 
 Polling recovery tests must supply a finite sequence of failures followed by success and an explicit test stop. Verify bounded backoff and preservation of the same process/state, rather than expecting the bridge to exit after three failures. A mocked sleep with a permanently failing poll can make a test spin indefinitely and does not demonstrate a runtime crash.
 
+### 多轮补充要求与历史恢复验收
+
+第一轮给出本次独有的默认值，要求成员只确认收到。等正式回复后，在同一房间另发一条补充要求，不重复默认值。思考过程和工具进度即使引用了确认词也不能算作回复。下载实际交付物，分别验证默认行为和追加行为，再替换默认值重复一次，排除固定答案和旧会话干扰。
+
+分别验证原生会话续接和从房间历史重建的路径。控制端在成功交付后可能回收输入正文。需要从 Matrix 恢复时，按持久化记录核对事件身份、发送者、时间、类型和内容摘要，继续执行原有房间和成员访问检查。已撤回、摘要不符或无权读取的内容不得进入模型输入，也不得把回收的正文写回台账。单条读取和批量读取都要覆盖。
+
+普通对话和正式任务要分别验证文件交付。以 standalone 和 worker 两种角色发送独立请求，核对当前模型真正可见的工具。写入唯一的 shared/ 相对路径后，通过 FileSync 执行 push 和 stat，从共享存储重新下载并比对文件内容。原生工具和同步进程必须解析到同一工作目录。正式任务仍通过 Task 提交回执交付，不能因为普通对话支持同步就放开任务阶段的工具限制。
+
+另测原会话附件。对工作区内指定的单个文件，调用 artifact 的 publish_file，确认原房间只有一条对应的文件事件且附件可下载。支持 outbox/ 自动投递的运行时单独测试目录变化，避免对同一文件重复发布。房间附件、共享存储和私有备份分别记录结果。
+
 ### Docker Worker 项目执行与持久化工具验收
+
+订阅镜像要从官网安装器入口验证。Bash 和 PowerShell 分别覆盖显式镜像、升级恢复和本次覆盖。用实际安装的控制端创建成员，核对保存配置、控制端环境与容器镜像 ID。未配置专用镜像时，创建和切换必须在写入前返回缺失的配置项。确认新成员没有残留，原成员仍保留运行时与模型，其他已配置的订阅可以正常创建。登录链接、取消回执与登录后交付分别记录。
 
 接入原生订阅运行时的编码工具时，分别核验登录、工具调度和项目执行三个进程的身份与可见资源。运行时已有 Git 或可持久化工具目录，不能单独证明项目脚本能安全执行。按实际支持的宿主机、架构和角色保留下列证据。
 

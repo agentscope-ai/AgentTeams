@@ -254,6 +254,10 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusConflict, "team leaders cannot create Worker resources")
 		return
 	}
+	if err := h.backend.ValidateSubscriptionImage(r.Context(), runtime, req.Image); err != nil {
+		httputil.WriteError(w, http.StatusConflict, err.Error())
+		return
+	}
 	if !h.checkModelBinding(w, r.Context(), worker.Spec.ModelProvider, worker.Spec.Model) {
 		return
 	}
@@ -646,9 +650,10 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 		oldModel := worker.Spec.Model
 		oldProvider := worker.Spec.ModelProvider
 
-		targetRuntime := backend.ResolveRuntime(req.Runtime, backend.ResolveRuntime(worker.Spec.Runtime, h.defaultWorkerRuntime))
+		currentRuntime := backend.ResolveRuntime(worker.Spec.Runtime, h.defaultWorkerRuntime)
+		targetRuntime := backend.ResolveRuntime(req.Runtime, currentRuntime)
 		nativeModel, nativeEffort := worker.Spec.NativeModel, worker.Spec.NativeEffort
-		if targetRuntime != backend.ResolveRuntime(worker.Spec.Runtime, h.defaultWorkerRuntime) {
+		if targetRuntime != currentRuntime {
 			nativeModel, nativeEffort = "", ""
 		}
 		if !patchNativeSelection(w, targetRuntime, &nativeModel, &nativeEffort, req.NativeModel, req.NativeEffort) {
@@ -661,6 +666,12 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 			}
 			if req.Runtime == "" {
 				worker.Spec.Model, worker.Spec.ModelProvider, worker.Spec.SubagentModel = "", "", ""
+			}
+			if targetRuntime != currentRuntime || (req.Image != "" && req.Image != worker.Spec.Image) {
+				if err := h.backend.ValidateSubscriptionImage(r.Context(), targetRuntime, req.Image); err != nil {
+					httputil.WriteError(w, http.StatusConflict, err.Error())
+					return
+				}
 			}
 		}
 		if req.Env != nil {
@@ -1879,6 +1890,10 @@ func (h *ResourceHandler) CreateManager(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if err := h.backend.ValidateSubscriptionImage(r.Context(), runtime, req.Image); err != nil {
+		httputil.WriteError(w, http.StatusConflict, err.Error())
+		return
+	}
 	if !h.checkModelBinding(w, r.Context(), req.ModelProvider, req.Model) {
 		return
 	}
@@ -1999,12 +2014,13 @@ func (h *ResourceHandler) UpdateManager(w http.ResponseWriter, r *http.Request) 
 		}
 
 		oldModel, oldProvider := mgr.Spec.Model, mgr.Spec.ModelProvider
-		targetRuntime := backend.ResolveRuntime(req.Runtime, backend.ResolveRuntime(mgr.Spec.Runtime, h.defaultManagerRuntime))
+		currentRuntime := backend.ResolveRuntime(mgr.Spec.Runtime, h.defaultManagerRuntime)
+		targetRuntime := backend.ResolveRuntime(req.Runtime, currentRuntime)
 		if backend.WorkerSubscription(targetRuntime) {
 			httputil.WriteError(w, 400, "subscription is worker only")
 			return
 		}
-		if targetRuntime != backend.ResolveRuntime(mgr.Spec.Runtime, h.defaultManagerRuntime) {
+		if targetRuntime != currentRuntime {
 			mgr.Spec.NativeModel, mgr.Spec.NativeEffort = "", ""
 		}
 		if !patchNativeSelection(w, targetRuntime, &mgr.Spec.NativeModel, &mgr.Spec.NativeEffort, req.NativeModel, req.NativeEffort) {
@@ -2016,6 +2032,12 @@ func (h *ResourceHandler) UpdateManager(w http.ResponseWriter, r *http.Request) 
 				return
 			}
 			mgr.Spec.Model, mgr.Spec.ModelProvider = "", ""
+			if targetRuntime != currentRuntime || (req.Image != "" && req.Image != mgr.Spec.Image) {
+				if err := h.backend.ValidateSubscriptionImage(r.Context(), targetRuntime, req.Image); err != nil {
+					httputil.WriteError(w, http.StatusConflict, err.Error())
+					return
+				}
+			}
 		}
 		if req.Env != nil {
 			mgr.Spec.Env = req.Env

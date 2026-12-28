@@ -6,6 +6,10 @@ on:
       - 'worker'
       - 'worker/**'
       - 'shared/lib/agentteams_receipts.py'
+      - 'shared/lib/run_file_activity.py'
+      - 'shared/lib/run_output_changes.cjs'
+      - 'tests/test_run_file_activity.py'
+      - 'tests/run_output_changes.test.cjs'
       - 'shared/lib/agentteams_skill_warnings.py'
       - 'shared/lib/task_recovery*.py'
       - 'shared/lib/worker_matrix*.py'
@@ -52,6 +56,10 @@ on:
       - 'worker'
       - 'worker/**'
       - 'shared/lib/agentteams_receipts.py'
+      - 'shared/lib/run_file_activity.py'
+      - 'shared/lib/run_output_changes.cjs'
+      - 'tests/test_run_file_activity.py'
+      - 'tests/run_output_changes.test.cjs'
       - 'shared/lib/agentteams_skill_warnings.py'
       - 'shared/lib/task_recovery*.py'
       - 'shared/lib/worker_matrix*.py'
@@ -119,6 +127,8 @@ jobs:
           node-version: '24'
       - uses: dtolnay/rust-toolchain@stable
       - run: python3 -m unittest discover -s tests -p test_harness_session_receipts.py -v
+      - run: PYTHONPATH=shared/lib python3 -m unittest discover -s tests -p test_run_file_activity.py -v
+      - run: node --test tests/run_output_changes.test.cjs
       - run: python3 -m unittest discover -s tests -p test_export_debug_log.py -v
       - run: cargo test --locked --manifest-path openhuman/tests/session-receipts/Cargo.toml
 

@@ -78,7 +78,7 @@ func (h *monitoringHandler) selectTargets(ctx context.Context, worker string) ([
 
 	rows := make([]monitoringTarget, 0, len(workers.Items)+len(managers.Items)+2)
 	for _, m := range managers.Items {
-		rows = append(rows, monitoringTarget{Kind: "manager", Name: m.Name, Runtime: m.Spec.Runtime, Model: m.Spec.Model, Phase: m.Status.Phase, container: prefix.ManagerPodName(m.Name)})
+		rows = append(rows, monitoringTarget{Kind: "manager", Name: m.Name, Runtime: m.Spec.DeploymentRuntime(), Model: m.Spec.Model, Phase: m.Status.Phase, container: prefix.ManagerPodName(m.Name)})
 	}
 	for i := range workers.Items {
 		rows = append(rows, h.workerTarget(&workers.Items[i]))

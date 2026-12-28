@@ -62,7 +62,7 @@ func (r *WorkerReconciler) reconcileWorkerPromptMigration(ctx context.Context, w
 	}
 	return reconcileWorkspacePromptMigration(ctx, r.Client, workspacePromptMigrationRequest{
 		owner: w, backend: b, container: w.Name, storageName: m.RuntimeName, image: m.Spec.Image,
-		runtime: backend.ResolveRuntime(m.Spec.Runtime, r.DefaultRuntime),
+		runtime: backend.ResolveRuntime(m.Spec.DeploymentRuntime(), r.DefaultRuntime),
 		store:   agentconfig.UserPromptStore{Storage: r.RuntimeStore.Storage}, writers: writers,
 		inline: agentconfig.LegacyPromptFiles{Identity: w.Spec.Identity, Soul: w.Spec.Soul, Agents: w.Spec.Agents},
 		protect: func(ctx context.Context) error {

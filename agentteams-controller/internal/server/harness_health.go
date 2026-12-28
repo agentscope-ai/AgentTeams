@@ -31,14 +31,14 @@ func (h *harnessHealth) identity(w http.ResponseWriter, r *http.Request) (string
 			writeK8sError(w, "get manager", err)
 			return "", "", false
 		}
-		return "manager", m.Spec.Runtime, true
+		return "manager", m.Spec.DeploymentRuntime(), true
 	}
 	var worker v1beta1.Worker
 	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
 		writeK8sError(w, "get worker", err)
 		return "", "", false
 	}
-	return worker.Spec.EffectiveWorkerName(worker.Name), worker.Spec.Runtime, true
+	return worker.Spec.EffectiveWorkerName(worker.Name), worker.Spec.DeploymentRuntime(), true
 }
 
 func (h *harnessHealth) Get(w http.ResponseWriter, r *http.Request) {

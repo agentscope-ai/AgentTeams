@@ -193,7 +193,7 @@ func (h *ProjectHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		leader, err := h.coordination.worker(r.Context(), coordinationString(task, "assigned_to"))
-		if err != nil || !supportsInternalTaskWake(leader.Spec.Runtime) {
+		if err != nil || !supportsInternalTaskWake(leader.Spec.DeploymentRuntime()) {
 			writeError(w, 409, "Persist requires a Leader with internal task wake support")
 			return
 		}

@@ -250,9 +250,10 @@ type WorkerSpec struct {
 	LlmRateLimitPause  string                     `json:"llmRateLimitPause,omitempty"`
 	LlmRateLimitJitter string                     `json:"llmRateLimitJitter,omitempty"`
 	LlmAcquireTimeout  string                     `json:"llmAcquireTimeout,omitempty"`
-	Runtime            string                     `json:"runtime,omitempty"`    // openclaw | copaw | hermes | qwenpaw | deepseek-harness | codex | opencode | qoder-subscription | claudecode (default: codex)
-	Image              string                     `json:"image,omitempty"`      // custom Docker image
-	WorkerName         string                     `json:"workerName,omitempty"` // business/runtime identity (Matrix localpart, OSS path key)
+	Runtime            string                     `json:"runtime,omitempty"`      // Harness identity
+	Subscription       string                     `json:"subscription,omitempty"` // Account service, empty for gateway connections
+	Image              string                     `json:"image,omitempty"`        // custom Docker image
+	WorkerName         string                     `json:"workerName,omitempty"`   // business/runtime identity (Matrix localpart, OSS path key)
 	Identity           string                     `json:"identity,omitempty"`
 	Soul               string                     `json:"soul,omitempty"`
 	Agents             string                     `json:"agents,omitempty"`
@@ -963,13 +964,14 @@ type ManagerSpec struct {
 	ModelProvider string                     `json:"modelProvider,omitempty"` // APIG Model API name for per-manager LLM provider
 	NativeModel   string                     `json:"nativeModel,omitempty"`
 	NativeEffort  string                     `json:"nativeEffort,omitempty"`
-	Runtime       string                     `json:"runtime,omitempty"`    // Harness runtime; independent of the Manager role
-	Image         string                     `json:"image,omitempty"`      // custom Docker image
-	Soul          string                     `json:"soul,omitempty"`       // custom SOUL.md content
-	Agents        string                     `json:"agents,omitempty"`     // custom AGENTS.md content
-	Skills        []string                   `json:"skills,omitempty"`     // on-demand skills to enable
-	McpServers    []MCPServer                `json:"mcpServers,omitempty"` // MCP servers callable by the Manager via mcporter
-	Package       string                     `json:"package,omitempty"`    // file://, http(s)://, or nacos://; optional ?authType= for Nacos
+	Runtime       string                     `json:"runtime,omitempty"`      // Harness identity
+	Subscription  string                     `json:"subscription,omitempty"` // Account service, empty for gateway connections
+	Image         string                     `json:"image,omitempty"`        // custom Docker image
+	Soul          string                     `json:"soul,omitempty"`         // custom SOUL.md content
+	Agents        string                     `json:"agents,omitempty"`       // custom AGENTS.md content
+	Skills        []string                   `json:"skills,omitempty"`       // on-demand skills to enable
+	McpServers    []MCPServer                `json:"mcpServers,omitempty"`   // MCP servers callable by the Manager via mcporter
+	Package       string                     `json:"package,omitempty"`      // file://, http(s)://, or nacos://; optional ?authType= for Nacos
 	Config        ManagerConfig              `json:"config,omitempty"`
 	Resources     *AgentResourceRequirements `json:"resources,omitempty"`
 

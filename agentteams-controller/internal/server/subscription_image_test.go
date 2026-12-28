@@ -103,7 +103,7 @@ func TestSubscriptionImageChange(t *testing.T) {
 	h.backend = subscriptionRegistry(backend.DockerConfig{})
 	call("PUT", `{"runtime":"qwenpaw-chatgpt","approvalMode":"ask"}`, 200)
 	var member v1.Worker
-	if err := c.Get(context.Background(), client.ObjectKey{Name: "dev", Namespace: "default"}, &member); err != nil || member.Spec.Image != "operator/qw:1" || member.Spec.Runtime != backend.RuntimeQwenChatGPT {
+	if err := c.Get(context.Background(), client.ObjectKey{Name: "dev", Namespace: "default"}, &member); err != nil || member.Spec.Image != "operator/qw:1" || member.Spec.Runtime != backend.RuntimeQwenPaw || member.Spec.Subscription != "chatgpt" || member.Spec.DeploymentRuntime() != backend.RuntimeQwenChatGPT {
 		t.Fatalf("binding changed: %v", err)
 	}
 	call("PUT", `{"runtime":"codex","model":"gateway-model"}`, 200)

@@ -97,9 +97,9 @@ func (h *ResourceHandler) agentPrompt(manager bool) http.HandlerFunc {
 			}
 			response.CanEdit = writable
 			runtimeName = worker.Spec.EffectiveWorkerName(name)
-			runtime = backend.ResolveRuntime(worker.Spec.Runtime, h.defaultWorkerRuntime)
+			runtime = backend.ResolveRuntime(worker.Spec.DeploymentRuntime(), h.defaultWorkerRuntime)
 		} else {
-			runtime = backend.ResolveRuntime(target.(*v1beta1.Manager).Spec.Runtime, h.defaultManagerRuntime)
+			runtime = backend.ResolveRuntime(target.(*v1beta1.Manager).Spec.DeploymentRuntime(), h.defaultManagerRuntime)
 			if runtime == backend.RuntimeCopaw {
 				runtime = backend.RuntimeQwenPaw
 			}

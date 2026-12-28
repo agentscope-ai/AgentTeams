@@ -82,7 +82,7 @@ func (h *chatContextHandler) resolveAgent(ctx context.Context, id string, includ
 				if a.name != "" {
 					return contextAgent{}, errors.New("ambiguous agent identity")
 				}
-				a = contextAgent{"manager", m.Name, auth.ResourcePrefix(h.deps.ResourcePrefix).ManagerPodName(m.Name), service.ManagerConsolePort(backend.ResolveRuntime(m.Spec.Runtime, h.deps.DefaultManagerRuntime))}
+				a = contextAgent{"manager", m.Name, auth.ResourcePrefix(h.deps.ResourcePrefix).ManagerPodName(m.Name), service.ManagerConsolePort(backend.ResolveRuntime(m.Spec.DeploymentRuntime(), h.deps.DefaultManagerRuntime))}
 			}
 		}
 	}

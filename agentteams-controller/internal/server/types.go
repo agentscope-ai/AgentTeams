@@ -26,6 +26,7 @@ type CreateWorkerRequest struct {
 	NativeModel                  string                             `json:"nativeModel,omitempty"`
 	NativeEffort                 string                             `json:"nativeEffort,omitempty"`
 	Runtime                      string                             `json:"runtime,omitempty"`
+	Subscription                 string                             `json:"subscription,omitempty"`
 	Image                        string                             `json:"image,omitempty"`
 	Identity                     string                             `json:"identity,omitempty"`
 	Soul                         string                             `json:"soul,omitempty"`
@@ -84,6 +85,7 @@ type UpdateWorkerRequest struct {
 	NativeModel                  *string                            `json:"nativeModel,omitempty"`
 	NativeEffort                 *string                            `json:"nativeEffort,omitempty"`
 	Runtime                      string                             `json:"runtime,omitempty"`
+	Subscription                 *string                            `json:"subscription,omitempty"`
 	Image                        string                             `json:"image,omitempty"`
 	Identity                     string                             `json:"identity,omitempty"`
 	Soul                         string                             `json:"soul,omitempty"`
@@ -143,6 +145,7 @@ type WorkerResponse struct {
 	LlmRateLimitJitter           string `json:"llmRateLimitJitter,omitempty"`
 	LlmAcquireTimeout            string `json:"llmAcquireTimeout,omitempty"`
 	Runtime                      string `json:"runtime,omitempty"`
+	Subscription                 string `json:"subscription,omitempty"`
 	PromptSource                 string `json:"promptSource,omitempty"`
 	// RuntimeDeprecated marks legacy runtimes that are upgrade-compat
 	// only (CoPaw): new creation is rejected; migrate to QwenPaw.
@@ -247,6 +250,7 @@ type WorkerSpecView struct {
 	LlmRateLimitJitter           string            `json:"llmRateLimitJitter,omitempty"`
 	LlmAcquireTimeout            string            `json:"llmAcquireTimeout,omitempty"`
 	Runtime                      string            `json:"runtime,omitempty"`
+	Subscription                 string            `json:"subscription,omitempty"`
 	RuntimeDeprecated            bool              `json:"runtimeDeprecated,omitempty"`
 	Image                        string            `json:"image,omitempty"`
 	Identity                     string            `json:"identity,omitempty"`
@@ -314,6 +318,7 @@ type WorkerSpecStatusView struct {
 	LlmRateLimitJitter           string            `json:"llmRateLimitJitter,omitempty"`
 	LlmAcquireTimeout            string            `json:"llmAcquireTimeout,omitempty"`
 	Runtime                      string            `json:"runtime,omitempty"`
+	Subscription                 string            `json:"subscription,omitempty"`
 	RuntimeDeprecated            bool              `json:"runtimeDeprecated,omitempty"`
 	Image                        string            `json:"image,omitempty"`
 	Identity                     string            `json:"identity,omitempty"`
@@ -364,6 +369,7 @@ func (r WorkerResponse) SpecView() WorkerSpecView {
 		LlmRateLimitJitter:           r.LlmRateLimitJitter,
 		LlmAcquireTimeout:            r.LlmAcquireTimeout,
 		Runtime:                      r.Runtime,
+		Subscription:                 r.Subscription,
 		RuntimeDeprecated:            r.RuntimeDeprecated,
 		Image:                        r.Image,
 		Identity:                     r.Identity,
@@ -434,6 +440,7 @@ func (r WorkerResponse) SpecStatusView() WorkerSpecStatusView {
 		LlmRateLimitJitter:           r.LlmRateLimitJitter,
 		LlmAcquireTimeout:            r.LlmAcquireTimeout,
 		Runtime:                      r.Runtime,
+		Subscription:                 r.Subscription,
 		RuntimeDeprecated:            r.RuntimeDeprecated,
 		Image:                        r.Image,
 		Identity:                     r.Identity,
@@ -573,6 +580,7 @@ type TeamMemberView struct {
 	Role                        string   `json:"role"`
 	MatrixUserID                string   `json:"matrixUserID,omitempty"`
 	Runtime                     string   `json:"runtime,omitempty"`
+	Subscription                string   `json:"subscription,omitempty"`
 	Phase                       string   `json:"phase"`
 	State                       string   `json:"state,omitempty"`
 	Skills                      []string `json:"skills,omitempty"`
@@ -760,6 +768,7 @@ type CreateManagerRequest struct {
 	NativeModel   string                             `json:"nativeModel,omitempty"`
 	NativeEffort  string                             `json:"nativeEffort,omitempty"`
 	Runtime       string                             `json:"runtime,omitempty"`
+	Subscription  string                             `json:"subscription,omitempty"`
 	Image         string                             `json:"image,omitempty"`
 	Soul          string                             `json:"soul,omitempty"`
 	Agents        string                             `json:"agents,omitempty"`
@@ -780,6 +789,7 @@ type UpdateManagerRequest struct {
 	NativeModel   *string                            `json:"nativeModel,omitempty"`
 	NativeEffort  *string                            `json:"nativeEffort,omitempty"`
 	Runtime       string                             `json:"runtime,omitempty"`
+	Subscription  *string                            `json:"subscription,omitempty"`
 	Image         string                             `json:"image,omitempty"`
 	Soul          string                             `json:"soul,omitempty"`
 	Agents        string                             `json:"agents,omitempty"`
@@ -806,6 +816,7 @@ type ManagerResponse struct {
 	NativeModel   string `json:"nativeModel,omitempty"`
 	NativeEffort  string `json:"nativeEffort,omitempty"`
 	Runtime       string `json:"runtime,omitempty"`
+	Subscription  string `json:"subscription,omitempty"`
 	// RuntimeDeprecated marks legacy runtimes that are upgrade-compat
 	// only (CoPaw): new creation is rejected; migrate to QwenPaw.
 	RuntimeDeprecated bool   `json:"runtimeDeprecated,omitempty"`

@@ -14,7 +14,7 @@ var nativeModelID = regexp.MustCompile("^[a-z0-9][a-z0-9._-]{0,95}$")
 
 func validateNativeSelection(w http.ResponseWriter, runtime, model, effort string) bool {
 	if strings.EqualFold(strings.TrimSpace(runtime), backend.RuntimeQoder) {
-		httputil.WriteError(w, 400, "Qoder requires qoder-subscription and individual account login")
+		httputil.WriteError(w, 400, "Qoder requires subscription qoder and individual account login")
 		return false
 	}
 	if runtime == backend.RuntimeQoderSubscription && ((model != "" && model != "auto") || effort != "") {
@@ -26,7 +26,7 @@ func validateNativeSelection(w http.ResponseWriter, runtime, model, effort strin
 		return false
 	}
 	if model != "" && (!nativeModelID.MatchString(model) ||
-		(runtime == backend.RuntimeChatGPT && strings.HasPrefix(model, "gemini-")) ||
+		((runtime == backend.RuntimeChatGPT || backend.BrowserSubscription(runtime)) && strings.HasPrefix(model, "gemini-")) ||
 		(runtime == backend.RuntimeAntigravity && strings.HasPrefix(model, "gpt-"))) {
 		httputil.WriteError(w, 400, "invalid native model identifier")
 		return false

@@ -63,7 +63,7 @@ func (r *ManagerReconciler) ensureManagerContainerPresent(ctx context.Context, s
 	desiredHash := r.managerContainerHash(m, wb)
 	specChanged := r.managerSpecChanged(m, wb, desiredHash)
 	removeForReplacement := func() error {
-		runtime := resolveManagerRuntime(m.Spec.Runtime, r.DefaultRuntime)
+		runtime := resolveManagerRuntime(m.Spec.DeploymentRuntime(), r.DefaultRuntime)
 		if _, err := backend.WorkspacePromptTargetImage(ctx, wb, m, runtime, m.Spec.Image); err != nil {
 			return err
 		}
@@ -170,7 +170,7 @@ func (r *ManagerReconciler) createManagerContainer(ctx context.Context, s *manag
 	logger := log.FromContext(ctx)
 
 	effectiveSpec := m.Spec
-	effectiveSpec.Runtime = resolveManagerRuntime(m.Spec.Runtime, r.DefaultRuntime)
+	effectiveSpec.Runtime, effectiveSpec.Subscription = resolveManagerRuntime(m.Spec.DeploymentRuntime(), r.DefaultRuntime), ""
 	image, err := backend.WorkspacePromptTargetImage(ctx, wb, m, effectiveSpec.Runtime, effectiveSpec.Image)
 	if err != nil {
 		return reconcile.Result{}, err
@@ -307,7 +307,7 @@ func (r *ManagerReconciler) applyEmbeddedConfig(req *backend.CreateRequest, wb b
 func (r *ManagerReconciler) managerContainerHash(m *v1beta1.Manager, wb backend.WorkerBackend) string {
 	spec := m.Spec
 	// Codex pins the model and gateway from runtime.yaml for each turn.
-	if resolveManagerRuntime(spec.Runtime, r.DefaultRuntime) == backend.RuntimeCodex {
+	if resolveManagerRuntime(spec.DeploymentRuntime(), r.DefaultRuntime) == backend.RuntimeCodex {
 		spec.Model, spec.ModelProvider = "", ""
 	}
 	return r.managerStartupHash(spec, wb)

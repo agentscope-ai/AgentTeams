@@ -207,10 +207,10 @@ func (h *CoordinationHandler) memberTeam(ctx context.Context, worker, role, scop
 	return found, nil
 }
 func (h *CoordinationHandler) targetWorker(e *coordinationEvent, w *v1beta1.Worker) error {
-	if !coordinationRuntimeSupported(w.Spec.Runtime) || w.Status.MatrixUserID == "" {
+	if !coordinationRuntimeSupported(w.Spec.DeploymentRuntime()) || w.Status.MatrixUserID == "" {
 		return fmt.Errorf("coordination runtime adapter unavailable")
 	}
-	e.RecipientRuntime = w.Spec.Runtime
+	e.RecipientRuntime = w.Spec.DeploymentRuntime()
 	e.Recipient = w.Status.MatrixUserID
 	e.RecipientName = w.Name
 	e.RecipientKind = "worker"
@@ -306,7 +306,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 			if err != nil {
 				return e, err
 			}
-			if coordinationRuntimeSupported(w.Spec.Runtime) && w.Status.MatrixUserID != "" {
+			if coordinationRuntimeSupported(w.Spec.DeploymentRuntime()) && w.Status.MatrixUserID != "" {
 				e.EligibleAssignees = append(e.EligibleAssignees, w.Name)
 			}
 		}
@@ -594,10 +594,10 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 				e.External = true
 				return e, nil
 			}
-			if !coordinationRuntimeSupported(recipient.Spec.Runtime) || !strings.HasPrefix(coordinationString(e.RequesterRoute, "target_session"), "!") {
+			if !coordinationRuntimeSupported(recipient.Spec.DeploymentRuntime()) || !strings.HasPrefix(coordinationString(e.RequesterRoute, "target_session"), "!") {
 				return reject()
 			}
-			e.RecipientRuntime = recipient.Spec.Runtime
+			e.RecipientRuntime = recipient.Spec.DeploymentRuntime()
 			e.Recipient = recipient.Status.MatrixUserID
 			e.RecipientKind = "manager"
 			e.RecipientName = recipient.Name

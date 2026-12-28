@@ -125,10 +125,10 @@ func (h *CoordinationHandler) resolveAssistant(ctx context.Context, e coordinati
 	}
 	if route.kind == "manager" {
 		manager, err := h.manager(ctx, route.name)
-		if err != nil || !coordinationRuntimeSupported(manager.Spec.Runtime) {
+		if err != nil || !coordinationRuntimeSupported(manager.Spec.DeploymentRuntime()) {
 			return e, errCoordinationRejected
 		}
-		e.Recipient, e.RecipientRuntime = manager.Status.MatrixUserID, manager.Spec.Runtime
+		e.Recipient, e.RecipientRuntime = manager.Status.MatrixUserID, manager.Spec.DeploymentRuntime()
 	} else {
 		worker, err := h.worker(ctx, route.name)
 		if err != nil || h.targetWorker(&e, worker) != nil {

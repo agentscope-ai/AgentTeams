@@ -132,6 +132,13 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
 
+	if worker.DeletionTimestamp.IsZero() {
+		_, err := v1beta1.ResolveProfile(worker.Spec.Runtime, worker.Spec.Subscription)
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+
+	}
 	patchBase := client.MergeFrom(worker.DeepCopy())
 
 	// Shared MemberState captured by the defer so phase computation can
@@ -228,7 +235,7 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 				return r.reconcileHandoffSource(ctx, w, op, etag, state)
 			case "creating", "recovering":
 				if w.Spec.DesiredState() == "Running" && w.Spec.DesiredContainerMan() {
-					if w.Spec.Runtime != op.TargetRuntime {
+					if w.Spec.DeploymentRuntime() != op.TargetRuntime {
 						return reconcile.Result{RequeueAfter: handoffPoll}, r.applyHandoffTargetSpec(ctx, w, op)
 					}
 					if w.Spec.Image != "" && w.Spec.Image != op.TargetImage {
@@ -291,7 +298,7 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 	// the standalone infrastructure owner. Include startup-only identity in the
 	// applied hash so joining, changing role, and leaving converge once.
 	skillBaseHash := ""
-	workerRuntime := backend.ResolveRuntime(effectiveSpec.Runtime, r.DefaultRuntime)
+	workerRuntime := backend.ResolveRuntime(effectiveSpec.DeploymentRuntime(), r.DefaultRuntime)
 	if workerRuntime == backend.RuntimeHermes || workerRuntime == backend.RuntimeOpenHuman {
 		withoutSkills := effectiveSpec
 		withoutSkills.Skills = nil
@@ -320,7 +327,7 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 			return reconcile.Result{RequeueAfter: handoffPoll}, err
 		}
 	}
-	effectiveRuntime := backend.ResolveRuntime(effectiveSpec.Runtime, r.DefaultRuntime)
+	effectiveRuntime := backend.ResolveRuntime(effectiveSpec.DeploymentRuntime(), r.DefaultRuntime)
 	configOwnedByTeam := inTeam && backend.UsesMemberRuntimeConfig(effectiveRuntime)
 	skillsBeforeConfig := backend.UsesMemberRuntimeConfig(effectiveRuntime)
 
@@ -952,7 +959,7 @@ func workerCanApplySkillUpdate(status v1beta1.WorkerStatus, skillBaseHash string
 // MemberContext.TeamLlmTuning / resolveLlmTuningEnv).
 func (r *WorkerReconciler) workerMemberContextWithSpec(w *v1beta1.Worker, spec v1beta1.WorkerSpec, resourceSpec *v1beta1.AgentResourceRequirements, updateStrategy string, teamLlmTuning map[string]string) MemberContext {
 	runtimeName := spec.EffectiveWorkerName(w.Name)
-	effectiveRuntime := backend.ResolveRuntime(spec.Runtime, r.DefaultRuntime)
+	effectiveRuntime := backend.ResolveRuntime(spec.DeploymentRuntime(), r.DefaultRuntime)
 	backendRuntime := spec.GetBackendRuntime()
 	if backendRuntime == "" {
 		backendRuntime = r.DefaultBackendRuntime
@@ -1203,7 +1210,7 @@ func hashAppliedWorkerSpec(spec v1beta1.WorkerSpec) string {
 
 func hashAppliedWorkerSpecForRuntime(spec v1beta1.WorkerSpec, runtime string) string {
 	if backend.UsesMemberRuntimeConfig(runtime) {
-		if spec.Runtime == "" {
+		if spec.DeploymentRuntime() == "" {
 			spec.Runtime = runtime
 		}
 		return hashMemberRuntimePodSpec(spec)
@@ -1213,7 +1220,7 @@ func hashAppliedWorkerSpecForRuntime(spec v1beta1.WorkerSpec, runtime string) st
 
 func hashAppliedWorkerSpecForRuntimeAndResources(spec v1beta1.WorkerSpec, runtime string, resources *v1beta1.AgentResourceRequirements) string {
 	if backend.UsesMemberRuntimeConfig(runtime) {
-		if spec.Runtime == "" {
+		if spec.DeploymentRuntime() == "" {
 			spec.Runtime = runtime
 		}
 		return hashMemberRuntimePodSpecWithResources(spec, resources)
@@ -1311,7 +1318,7 @@ func hashMemberRuntimePodSpecWithResources(spec v1beta1.WorkerSpec, resources *v
 		WorkerDepsLayout   string `json:"workerDepsLayout,omitempty"`
 	}
 	payload := memberRuntimePodSpec{
-		Runtime:            spec.Runtime,
+		Runtime:            spec.DeploymentRuntime(),
 		Image:              spec.Image,
 		WorkerName:         spec.WorkerName,
 		ContainerManaged:   spec.ContainerManaged,

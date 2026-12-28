@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 )
 
 func BrowserSubscription(runtime string) bool {
@@ -20,11 +22,12 @@ func BrowserSubscription(runtime string) bool {
 
 // WorkerSubscription identifies account adapters without a Manager entry point.
 func WorkerSubscription(runtime string) bool {
-	return runtime == RuntimeQoderSubscription || BrowserSubscription(runtime)
+	return v1beta1.WorkerOnlyProfile(runtime)
 }
 
 func IsSubscription(runtime string) bool {
-	return WorkerSubscription(runtime) || runtime == RuntimeAntigravity || runtime == RuntimeChatGPT
+	_, service := v1beta1.RuntimeFields(runtime)
+	return service != ""
 }
 
 func (d *DockerBackend) subscriptionImage(runtime string) (image, setting string) {

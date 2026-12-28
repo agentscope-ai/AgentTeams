@@ -24,7 +24,7 @@ func (r *ManagerReconciler) reconcileManagerConfig(ctx context.Context, s *manag
 	logger := log.FromContext(ctx)
 	isUpdate := m.Status.Phase != "" && m.Status.Phase != "Pending" && m.Status.Phase != "Failed"
 
-	runtime := resolveManagerRuntime(m.Spec.Runtime, r.DefaultRuntime)
+	runtime := resolveManagerRuntime(m.Spec.DeploymentRuntime(), r.DefaultRuntime)
 	promptSource := m.Annotations[v1beta1.AnnotationPromptSource]
 	workspacePrompt := promptSource == v1beta1.PromptSourceWorkspace
 	if workspacePrompt && !backend.SupportsWorkspacePrompt(runtime) {
@@ -41,7 +41,7 @@ func (r *ManagerReconciler) reconcileManagerConfig(ctx context.Context, s *manag
 		aiGatewayURL = s.modelProviderInfo.IntranetURL
 	}
 	spec := m.Spec
-	spec.Runtime = runtime
+	spec.Runtime, spec.Subscription = v1beta1.RuntimeFields(runtime)
 	tracing, err := observability.ReadRuntimeSettings(ctx, r.ObservabilityReader, m.Namespace)
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("read Manager observability settings: %w", err)

@@ -349,7 +349,7 @@ func (h *WorkspaceFilesHandler) proxyWorkspaceFiles(w http.ResponseWriter, r *ht
 	// runtime-aware: workspace file inspection is qwenpaw-specific. This
 	// runs after the team-scope check above so an out-of-scope caller sees
 	// 404 (existence hidden) regardless of the worker's runtime.
-	if rt := worker.Spec.Runtime; rt != "" && rt != "qwenpaw" {
+	if rt := worker.Spec.DeploymentRuntime(); rt != "" && rt != "qwenpaw" {
 		httputil.WriteError(w, http.StatusBadRequest, "workspace files are only supported for qwenpaw workers")
 		return
 	}
@@ -502,7 +502,7 @@ func (h *WorkspaceFilesHandler) proxyWorkspaceFileWrite(w http.ResponseWriter, r
 	// runtime-aware: workspace file inspection is qwenpaw-specific. This
 	// runs after the team-scope check above so an out-of-scope caller sees
 	// 404 (existence hidden) regardless of the worker's runtime.
-	if rt := worker.Spec.Runtime; rt != "" && rt != "qwenpaw" {
+	if rt := worker.Spec.DeploymentRuntime(); rt != "" && rt != "qwenpaw" {
 		httputil.WriteError(w, http.StatusBadRequest, "workspace files are only supported for qwenpaw workers")
 		return
 	}

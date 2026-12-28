@@ -18,7 +18,8 @@ const stallCheckKind = "execution-check"
 // once per active generation. Never revoke a lease or infer completion here.
 // False keeps a changing or not-yet-due snapshot out of the settled cache.
 func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, body []byte, task map[string]json.RawMessage, intents map[string]taskNotificationIntent, now time.Time) bool {
-	if string(task["task_kind"]) != `"execution"` || string(task["status"]) != `"in_progress"` {
+	preparing := string(task["status"]) == `"assigned"`
+	if string(task["task_kind"]) != `"execution"` || (!preparing && string(task["status"]) != `"in_progress"`) {
 		return true
 	}
 	for _, k := range []string{"submission_id", "task_submission", "task_revision", "task_review", "task_cancellation", "task_handoff"} {
@@ -28,9 +29,13 @@ func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, 
 	}
 	var child map[string]any
 	var run taskExecution
-	if json.Unmarshal(body, &child) != nil || json.Unmarshal(task["execution"], &run) != nil ||
-		run.Generation == 0 || run.State != "active" || run.Verification != nil ||
-		run.Interrupted != nil || intents[stallCheckKind].CheckedGeneration >= run.Generation {
+	unclaimed := preparing && len(task["execution"]) == 0
+	if json.Unmarshal(body, &child) != nil {
+		return true
+	}
+	if !unclaimed && (json.Unmarshal(task["execution"], &run) != nil ||
+		run.Generation == 0 || (run.State != "active" && run.State != "needs_verification") || run.Verification != nil ||
+		(preparing && run.ClaimedAt == "") || intents[stallCheckKind].CheckedGeneration >= run.Generation) {
 		return true
 	}
 	session := coordinationString(child, "session_state")
@@ -48,13 +53,22 @@ func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, 
 	if json.Unmarshal(task["history"], &history) != nil || len(history) == 0 {
 		return true
 	}
-	cutoff := now.Add(-15 * time.Minute)
+	cutoff := now.Add(-10 * time.Minute)
 	quiet := func(s string) bool {
 		t, err := time.Parse(time.RFC3339Nano, s)
 		return err == nil && !t.IsZero() && !t.After(cutoff)
 	}
+	if unclaimed {
+		if intents[stallCheckKind].Event.DeliveryID == ev.DeliveryID {
+			return true
+		}
+		// Older queued notifications have only the assignment history timestamp.
+		if assigned.UpdatedAt != "" && !quiet(assigned.UpdatedAt) {
+			return false
+		}
+	}
 	if cp := run.Checkpoint; cp != nil {
-		if cp.Result != nil || cp.Delivery != "" || cp.ReplyEvent != "" || unresolvedOperation(cp) {
+		if cp.Result != nil || cp.Delivery != "" || cp.ReplyEvent != "" || (unresolvedOperation(cp) && run.State != "needs_verification") {
 			return true
 		}
 		if !quiet(cp.SavedAt) {
@@ -75,17 +89,18 @@ func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, 
 		return false
 	}
 	worker, err := h.coordination.worker(ctx, assigned.Recipient)
-	if err != nil || worker == nil || (worker.Status.AgentStatus != "running" && worker.Status.AgentStatus != "") ||
+	// Per-execution evidence takes priority over unrelated worker heartbeats.
+	if err != nil || worker == nil || (!unclaimed && run.Checkpoint == nil && run.ClaimedAt == "" && ((worker.Status.AgentStatus != "running" && worker.Status.AgentStatus != "") ||
 		worker.Status.RunningTaskCount == nil || *worker.Status.RunningTaskCount < 1 || !quiet(worker.Status.LastActiveAt) ||
 		(worker.Status.LastRunAt != "" && !quiet(worker.Status.LastRunAt)) ||
-		(worker.Status.LastWakeAt != "" && !quiet(worker.Status.LastWakeAt)) {
+		(worker.Status.LastWakeAt != "" && !quiet(worker.Status.LastWakeAt)))) {
 		return false
 	}
 	room := coordinationString(child, "room_id")
 	mainKey := path.Join(path.Dir(path.Dir(key)), ev.MainTaskID, "meta.json")
 	main, plan, _, err := h.readTaskPlan(ctx, mainKey, coordinationString(child, "task_plan_id"))
 	if err != nil || room == "" || plan.RoomID != room || main["task_id"] != ev.MainTaskID ||
-		main["status"] != "in_progress" || main["task_cancellation"] != nil || main["task_completion"] != nil ||
+		(main["status"] != "in_progress" && !(preparing && (main["status"] == "planned" || main["status"] == "assigned"))) || main["task_cancellation"] != nil || main["task_completion"] != nil ||
 		!taskReviewMembership(main, child) || coordinationMap(coordinationMap(main, "task_attempts"), ev.TaskID) != nil {
 		return false
 	}
@@ -111,19 +126,33 @@ func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, 
 	if err != nil || !bytes.Equal(current, body) {
 		return false
 	}
+	guidance := "确认旧执行已结束、依赖已恢复且可安全重试后，仅对该节点使用 agt task retry-execution。"
+	phase := fmt.Sprintf("第 %d 代", run.Generation)
+	if unclaimed {
+		phase = "尚未认领，"
+		guidance = "请核对分派通知和 Worker 可用性，勿重复派发。"
+	} else if preparing {
+		guidance = "任务已认领，尚未完成准备。请检查输入和依赖，勿重复派发。"
+	} else if run.Interrupted != nil || unresolvedOperation(run.Checkpoint) {
+		guidance = "工具结果尚未确认。核对已有回执，禁止重复执行。仅在 recovery.reviewToken 可用时申请阻塞验收。"
+	}
 	content := map[string]any{
 		"msgtype": "m.text", "m.mentions": map[string]any{"user_ids": []string{event.Actor}},
-		"body": fmt.Sprintf("%s 系统核对请求：执行节点 %s 第 %d 代至少 15 分钟未观察到新进展。%s 请核对当前代次、工具进程、审批和副作用。正常运行则等待，勿重复催办。确认旧执行已结束、依赖已恢复且可安全重试后，仅对该节点使用 agt task retry-execution。需要重启时由有权限的管理员处理并确认结果。", event.Actor, event.TaskID, run.Generation, evidence),
+		"body": fmt.Sprintf("%s 执行节点 %s %s至少 10 分钟未观察到新进展。%s 请核对当前代次、工具进程、审批和副作用。正常运行则等待，勿重复催办。%s", event.Actor, event.TaskID, phase, evidence, guidance),
 	}
 	txn := fmt.Sprintf("%s-%s-%d", stallCheckKind, event.ID, run.Generation)
 	id, err := h.coordination.sendMatrixContent(ctx, authpkg.RoleWorker, event.RecipientName, room, txn, content, false)
 	if err != nil || id == "" {
 		return false
 	}
-	intents[stallCheckKind] = taskNotificationIntent{ProgressEvidence: evidence, CheckedGeneration: run.Generation, Event: coordinationEvent{DeliveryID: event.DeliveryID}, ActorRole: authpkg.RoleWorker, ActorName: event.RecipientName, Team: assigned.Team, Status: "queued", Recipient: event.ActorName, EventID: id}
+	intents[stallCheckKind] = taskNotificationIntent{UpdatedAt: now.UTC().Format(time.RFC3339Nano), ProgressEvidence: evidence, CheckedGeneration: run.Generation, Event: coordinationEvent{DeliveryID: event.DeliveryID}, ActorRole: authpkg.RoleWorker, ActorName: event.RecipientName, Team: assigned.Team, Status: "queued", Recipient: event.ActorName, EventID: id}
 	task["task_notifications"], _ = json.Marshal(intents)
 	next, _ := json.Marshal(task)
-	return strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)) == nil
+	if strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)) != nil {
+		return false
+	}
+	run.recordRecovery("notify_leader", noProgress)
+	return true
 }
 
 // Read only the common run envelope. Never include arbitrary commands,

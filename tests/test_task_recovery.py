@@ -25,6 +25,20 @@ class RecoveryTests(unittest.TestCase):
         self.request = Mock(return_value=self.snapshot)
         self.recovery = Recovery(request=self.request)
 
+    def test_preparation_failure_bound_to_unique_current_claim(self):
+        self.task.update(task_plan_id="plan", status="assigned")
+        self.task["execution"]["state"] = "active"
+        self.recovery.preparation_failed("stable-task")
+        self.request.assert_called_with("POST", "tasks/stable-task/execution?team=team",
+            {"action": "preparation_failed", "instance_id": "container/started-at",
+             "process_id": "actual-start"}, "read-version")
+        self.request.reset_mock()
+        self.snapshot["tasks"].append(dict(self.snapshot["tasks"][0], team_id="other"))
+        self.recovery.preparation_failed("stable-task")
+        self.task["execution"]["process_id"] = "replacement"
+        self.recovery.preparation_failed("stable-task", "team")
+        self.assertTrue(all(c.args[0] == "GET" for c in self.request.call_args_list))
+
     def test_completed_handoff_cannot_start_another_tool_but_can_settle_owned_return(self):
         self.task['status'] = 'completed'
         self.task['execution']['state'] = 'needs_verification'

@@ -440,6 +440,41 @@ python3 tests/task-protocol/summarize_runs.py /path/to/evidence/runs --source FU
 
 ### Managed Task recovery context
 
+#### 执行停滞与工具重试
+
+每种 Harness 都要在原生工具执行前提交 `tools:` 操作，收到确认回执后通过共享
+`finish_tools` 保存结果。每项回执携带对应调用 ID 和原生内容。已确认失败使用
+`status=error` 或 `isError=true`。不要从工具输出文本推断成功、失败或无副作用。
+未知结果保留在原操作上等待核验。收到 checkpoint 冲突时重新读取执行，禁止继续调用被拒绝的工具。
+
+- Controller 只统计整批都已确认失败的回执。按工具名和参数摘要识别相同调用，忽略原生调用 ID。
+  连续三次失败后拒绝下一次相同请求，允许换方法。坚持原方法则停止本轮。
+  即使参数或工具变化，连续九批失败后也会阻止下一批工具。成功或部分成功的回执重置计数。
+- 任务执行耗尽预算时沿用 `BLOCKED` 提交和 Leader 验收流程。普通消息只结束该条消息，
+  重新认领只投递已保存的失败回复。尚未确认需要回复的 Leader intake 静默结束。
+  同一消息重复请求另一任务尚未核验的操作，累计三次拒绝后结束该消息，保留原任务证据。
+- 共享 Task 工具在 `begin` 失败时按当前实例、进程、任务和 ETag 上报 `preparation_failed`。
+  连续三次进入阻塞验收。成功 begin 清除准备失败计数。连续三轮释放执行却没有新增完成步骤、
+  制品或结果时，同样转入阻塞验收。切换代次不清零，运行时迁移不计入。未认领的分派按 delivery ID 检查，
+  已认领的按 generation 检查。至少十分钟无进展时提醒 Leader 一次，不推断工具已经退出。
+  等待审批、暂停、取消和已保存待投递的结果继续走各自流程。
+- Leader 读取执行节点的 `recovery.issue` 和 `executionGeneration`。只有取得当前
+  `recovery.reviewToken` 才能通过 `request_blocker_review` 申请阻塞验收。
+  该请求保留工具证据，不重放操作。核对外部回执后，用原 submissionId 验收并按需返工。
+  未知写入仍需核实。权限不包含 Worker 重启、休眠或唤醒。
+
+接入验收时注入相同与交替失败、准备失败、回执上传中断、旧进程迟到写入和消息重投。
+核对拒绝发生在工具调用前，原任务只产生一份阻塞提交，重复返工只产生一个替代节点，
+替代节点能提交成功。另验证同一条消息恢复时只投递一次，下一条消息能独立开始。
+共享协议用例位于 `execution_guard_test.go`、`task_blocker_test.go`、
+`task_submission_check_test.go` 和 `tests/test_worker_matrix_execution.py`。
+
+通过 `agentteams_execution_recovery_events_total` 按 runtime、action 和 cause 汇总已提交的恢复动作。
+用 `sum by (runtime, action, cause) (increase(agentteams_execution_recovery_events_total[24h]))`
+查看过去一天的提醒、阻塞验收和消息终止次数。一次故障可能触发多个不同动作，不能将总数视为故障任务数。
+
+#### Resume projection
+
 Keep the durable checkpoint in the runtime and Controller. The model's managed Task resume message contains the current Task/team identity, status, completed/remaining business steps when present, and resolved Human decisions. It does not repeat the Task specification, result/report snapshots, operation records or delivery transaction fields. Prepare the current assignment with the common Task tool and read other files on demand. This projection must not erase authoritative recovery evidence or relax unknown-effect fences. Legacy taskflow recovery retains its existing contract.
 
 Apply the same model projection to nonterminal native Task tool results, including begin: retain the current assignment, exact input/artifact references and real local/output paths, but omit execution checkpoints/generations and upstream file previews. Framework-generated tools: operation hashes are control evidence, not business steps. Keep them in durable runtime storage, not in resume prose. Explicit files_read content and primary/extra receipt identities remain available.

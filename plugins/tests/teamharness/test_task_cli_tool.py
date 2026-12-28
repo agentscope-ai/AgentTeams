@@ -19,6 +19,39 @@ def load(monkeypatch):
     return module
 
 
+def test_preparation_failure_report_preserves_original_error(monkeypatch):
+    tool = load(monkeypatch)
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller.invalid")
+    monkeypatch.setenv("AGENTTEAMS_PROCESS_ID", "process")
+    failed = dict(ok=False, retryable=True, error="preparation unavailable")
+    monkeypatch.setitem(sys.modules, "task_canonical", SimpleNamespace(run=lambda *a, **kw: failed))
+    reports = []
+    def report(task, team):
+        reports.append((task, team))
+        raise OSError("controller disconnected")
+    monkeypatch.setitem(sys.modules, "task_recovery", SimpleNamespace(Recovery=lambda: SimpleNamespace(preparation_failed=report)))
+    assert tool.run(dict(action="begin", taskId="exec", team="alpha")) == dict(failed, recoveryReportPending=True)
+    assert tool.run(dict(action="get", taskId="exec")) == failed
+    assert reports == [("exec", "alpha")]
+
+
+def test_execution_recovery_is_leader_only_and_review_requires_token(monkeypatch):
+    tool = load(monkeypatch)
+    for role in ("manager", "worker", "remote-member", "leader"):
+        actions = tool.schema(role)["inputSchema"]["properties"]["action"]["enum"]
+        for action in ("request_blocker_review", "retry_execution"):
+            assert (action in actions) == (role == "leader")
+    args = dict(action="request_blocker_review", taskId="exec", main="main", team="team",
+                generation="3", reason="unknown effect")
+    with pytest.raises(ValueError):
+        tool.command(args)
+    argv, _ = tool.command(dict(args, reviewToken="current"))
+    assert argv[-2:] == ["--review-token", "current"]
+    assert "--instructions" not in argv
+    argv, _ = tool.command(dict(args, action="retry_execution", instructions="use saved result"))
+    assert argv[2:4] == ["retry-execution", "exec"] and "--review-token" not in argv
+
+
 def test_persist_is_leader_only_and_cannot_report_an_observation(monkeypatch):
     tool = load(monkeypatch)
     for role in ("manager", "worker", "remote-member", "leader"):

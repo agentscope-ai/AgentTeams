@@ -53,7 +53,7 @@ func taskCmd() *cobra.Command {
 }
 
 func taskRetryExecutionCmd() *cobra.Command {
-	var team, mainID, reason, instructions string
+	var team, mainID, reason, instructions, reviewToken string
 	var generation uint64
 	cmd := &cobra.Command{
 		Use: "retry-execution <execution-id>", Short: "Retry one stalled execution after verifying prior effects and approvals", Args: cobra.ExactArgs(1),
@@ -64,6 +64,12 @@ func taskRetryExecutionCmd() *cobra.Command {
 			endpoint := "/api/v1/tasks/" + url.PathEscape(args[0]) + "/retry-execution?" + url.Values{"team": {team}}.Encode()
 			var result json.RawMessage
 			payload := map[string]any{"mainTaskId": mainID, "generation": generation, "reason": reason}
+			if cmd.Flags().Changed("review-token") {
+				if reviewToken == "" || instructions != "" {
+					return fmt.Errorf("blocker review requires a nonempty token and no replacement instructions")
+				}
+				payload["reviewToken"] = reviewToken
+			}
 			if strings.TrimSpace(instructions) != "" {
 				payload["instructions"] = instructions
 			}
@@ -77,6 +83,7 @@ func taskRetryExecutionCmd() *cobra.Command {
 	cmd.Flags().StringVar(&mainID, "main", "", "Main task ID")
 	cmd.Flags().Uint64Var(&generation, "generation", 0, "Observed executionGeneration from agt task get")
 	cmd.Flags().StringVar(&reason, "reason", "", "Reason for the retry")
+	cmd.Flags().StringVar(&reviewToken, "review-token", "", "Request BLOCKED review only, using recovery.reviewToken from task get")
 	cmd.Flags().StringVar(&instructions, "instructions", "", "Owning Leader only: append recovery context to the replacement assignment")
 	return cmd
 }

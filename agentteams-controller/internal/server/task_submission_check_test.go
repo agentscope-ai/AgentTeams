@@ -337,7 +337,12 @@ func TestStalledExecutionNotifiesOwningLeaderOnce(t *testing.T) {
 		var content map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&content)
 		mentions, _ := coordinationMap(content, "m.mentions")["user_ids"].([]any)
-		if len(mentions) != 1 || mentions[0] != "@lead:test" || !strings.Contains(coordinationString(content, "body"), "retry-execution") || !strings.Contains(coordinationString(content, "body"), "第 7 代") {
+		text := coordinationString(content, "body")
+		valid := strings.Contains(text, "尚未认领") && !strings.Contains(text, "retry-execution") ||
+			strings.Contains(text, "第 7 代") && strings.Contains(text, "retry-execution") ||
+			strings.Contains(text, "第 8 代") && strings.Contains(text, "尚未完成准备") ||
+			(strings.Contains(text, "第 9 代") || strings.Contains(text, "第 10 代")) && strings.Contains(text, "禁止重复执行") && !strings.Contains(text, "retry-execution")
+		if len(mentions) != 1 || mentions[0] != "@lead:test" || !valid {
 			t.Errorf("wrong escalation %+v", content)
 		}
 		_, _ = w.Write([]byte(`{"event_id":"$stall"}`))
@@ -370,6 +375,7 @@ func TestStalledExecutionNotifiesOwningLeaderOnce(t *testing.T) {
 		t.Fatal("new generation inherited the prior timeout")
 	}
 	run.ClaimedAt = old
+	setActive(fresh) // another execution on the same Worker is making progress
 	delete(n, "amend_notification")
 	delete(intents, "amended-new")
 	n["history"] = []any{map[string]any{"action": "ack_task", "ts": old}}
@@ -378,6 +384,34 @@ func TestStalledExecutionNotifiesOwningLeaderOnce(t *testing.T) {
 	after := load(key)
 	if calls.Load() != 1 || after["status"] != "in_progress" || coordinationMap(after, "execution")["generation"] != float64(7) || coordinationMap(coordinationMap(after, "task_notifications"), stallCheckKind)["checked_generation"] != float64(7) {
 		t.Fatalf("calls=%d intents=%v", calls.Load(), after["task_notifications"])
+	}
+	for _, generation := range []uint64{8, 9, 10} {
+		run.Generation = generation
+		switch generation {
+		case 8:
+			n["status"] = "assigned"
+		case 9:
+			n["status"] = "in_progress"
+			run.State = "needs_verification"
+			run.Checkpoint = &taskCheckpoint{SavedAt: old, Operation: &taskOperation{ID: "tools:pending", State: "started"}}
+		case 10:
+			run.State = "active"
+			run.Interrupted = run.Checkpoint.Operation
+			run.Checkpoint.Operation = nil
+		}
+		scan()
+		h.recoverTaskNotifications(t.Context())
+		if calls.Load() != int32(generation-6) {
+			t.Fatalf("generation %d: got %d checks", generation, calls.Load())
+		}
+	}
+	delete(n, "execution")
+	n["status"] = "assigned"
+	coordinationMap(intents, "assigned")["updated_at"] = old
+	scan()
+	h.recoverTaskNotifications(t.Context())
+	if calls.Load() != 5 || stalledIssue(load(key), taskExecution{}) == nil {
+		t.Fatal("unclaimed assignment was not flagged exactly once")
 	}
 }
 

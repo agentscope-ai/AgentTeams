@@ -263,9 +263,15 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 409, err.Error())
 			return
 		}
-		if status == "assigned" {
-			task["status"] = "in_progress"
-			appendTaskOperationHistory(task, "assigned", "in_progress", "ack_task", authzActor(authpkg.CallerFromContext(r.Context())))
+		if status == "assigned" || execution.Guard != nil && execution.Guard.Preparation > 0 {
+			if status == "assigned" {
+				task["status"] = "in_progress"
+				appendTaskOperationHistory(task, "assigned", "in_progress", "ack_task", authzActor(authpkg.CallerFromContext(r.Context())))
+			}
+			if execution.Guard != nil && execution.Guard.Preparation > 0 {
+				execution.Guard.Preparation = 0
+				task["execution"] = execution
+			}
 			next, err := json.Marshal(task)
 			strict, supported := h.oss.(conditionalWriter)
 			if err != nil || !supported {

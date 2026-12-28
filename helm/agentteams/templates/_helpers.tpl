@@ -211,3 +211,15 @@ app.kubernetes.io/component: {{ .component }}
 {{- $tag := default (include "agentteams.globalImageTag" .) .Values.worker.defaultImage.codex.tag }}
 {{- printf "%s:%s" .Values.worker.defaultImage.codex.repository $tag }}
 {{- end }}
+
+{{- define "agentteams.dashboard.fullname" -}}
+{{- printf "%s-dashboard" (include "agentteams.fullname" . | trunc 53 | trimSuffix "-") -}}
+{{- end }}
+
+{{- define "agentteams.dashboard.url" -}}
+{{- if .Values.dashboard.enabled -}}
+{{- printf "http://%s.%s.svc.cluster.local:3000" (include "agentteams.dashboard.fullname" .) (include "agentteams.namespace" .) -}}
+{{- else -}}
+{{- .Values.unifiedEntry.dashboardURL -}}
+{{- end -}}
+{{- end -}}

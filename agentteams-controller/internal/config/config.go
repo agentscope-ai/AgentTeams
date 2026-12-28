@@ -556,7 +556,10 @@ func LoadConfig() *Config {
 		ServiceURL:           os.Getenv("AGENTTEAMS_SERVICE_URL"),
 		ReMeServiceURL:       os.Getenv("AGENTTEAMS_CONTROLLER_REME_SERVICE_URL"),
 
-		ReconcileDriverEnabled: envBoolDefault("AGENTTEAMS_RECONCILE_DRIVER_ENABLED", false),
+		// With AGENTTEAMS_KINE=off the reconcile driver is the only
+		// reconcile event source (R3-2 P4/P7); default it on in that
+		// mode unless explicitly set.
+		ReconcileDriverEnabled: envBoolDefault("AGENTTEAMS_RECONCILE_DRIVER_ENABLED", kineOffDefault()),
 		ReconcilePollInterval:  parseReconcilePollInterval(os.Getenv("AGENTTEAMS_RECONCILE_POLL_INTERVAL")),
 		ResourceProjectorEnabled: envBoolDefault("AGENTTEAMS_RESOURCE_PROJECTOR_ENABLED", true),
 
@@ -1319,5 +1322,16 @@ func (c *Config) AgentConfig() agentconfig.Config {
 		CMSProject:         c.CMSProject,
 		CMSWorkspace:       c.CMSWorkspace,
 		CMSServiceName:     c.CMSServiceName,
+	}
+}
+
+// kineOffDefault reports whether AGENTTEAMS_KINE is explicitly set to an
+// off token (off/0/false/no); empty or unrecognized values keep kine on.
+func kineOffDefault() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AGENTTEAMS_KINE"))) {
+	case "off", "0", "false", "no":
+		return true
+	default:
+		return false
 	}
 }

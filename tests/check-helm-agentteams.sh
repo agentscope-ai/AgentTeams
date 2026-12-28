@@ -348,3 +348,14 @@ if ! grep -qE "storage.provider=s3 requires storage.mode=existing|unsupported st
 fi
 
 echo "PASS: s3 provider failure modes fail the render with explicit errors"
+
+# The local Higress mode silently omits resources, even if limits are set.
+helm template agentteams "${CHART}" -f "${CHART}/values-aliyun.yaml" "${COMMON_ARGS[@]}" > "${upg_render}"
+test "$(grep -Fc 'storageClassName: "alicloud-disk-topology-alltype"' "${upg_render}")" -eq 2
+awk '
+  /^# Source:/ { core = /higress-core\/templates\/(controller-)?deployment.yaml$/ }
+  core && /^ +limits:$/ { limits++ }
+  /^  type: LoadBalancer$/ { public_lb = 1 }
+  END { exit !(limits == 3 && !public_lb) }
+' "${upg_render}"
+echo "PASS: ACS profile binds both data volumes and sizes all three Higress core containers without a public load balancer"

@@ -583,3 +583,86 @@ def test_taskflow_pull_failure_blocks_submit(tmp_path: Path, monkeypatch) -> Non
 
     task = server._read_json(server._task_state_path(_arguments(workspace, "submit_task"), "t1"))
     assert task["status"] == "in_progress"
+
+
+class MissingProjectFilesync(FakeFilesync):
+    """Filesync fake where the remote project object does not exist: a project
+    that has no shared project state (not file-backed). mc reports a missing
+    object as an error; the pull gate must not call that a retryable storage
+    failure."""
+
+    def __call__(self, arguments: dict):
+        self.calls.append(dict(arguments))
+        action = arguments.get("action")
+        path = str(arguments.get("path") or "").rstrip("/")
+        if action in {"pull", "stat"}:
+            return {
+                "ok": False,
+                "tool": "filesync",
+                "action": action,
+                "path": path,
+                "error": f"mc: <ERROR> `{path}` does not exist.",
+            }
+        return {"ok": True, "tool": "filesync", "action": action, "path": path}
+
+
+def test_pull_project_missing_is_told_apart_from_storage_failure(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """A project without shared state is terminal; a storage failure is not."""
+    workspace = tmp_path / "agent"
+    _write_project(workspace, "p1", {"project_id": "p1", "title": "P1", "status": "active", "tasks": []})
+    args = _arguments(workspace, "resolve_project")
+
+    missing = _load_server()
+    monkeypatch.setattr(missing, "_filesync", MissingProjectFilesync())
+    assert missing._pull_project(args, "p1") is False
+    assert missing._pull_project_missing(args, "p1") is True
+
+    failing = _load_server()
+    monkeypatch.setattr(failing, "_filesync", FailingFilesync())
+    assert failing._pull_project(args, "p1") is False
+    assert failing._pull_project_missing(args, "p1") is False
+
+
+def test_taskflow_delegate_missing_project_state_is_terminal(tmp_path: Path, monkeypatch) -> None:
+    """delegate_task on a project with no shared state must not tell the caller
+    to retry: the authoritative pull can never succeed."""
+    server = _load_server()
+    monkeypatch.setattr(server, "_filesync", MissingProjectFilesync())
+
+    workspace = tmp_path / "agent"
+    _write_task(workspace, "t1", {"task_id": "t1", "project_id": "p1", "status": "planned"})
+    args = _arguments(
+        workspace, "delegate_task", taskId="t1", projectId="p1",
+        assignedTo="worker-a", roomId="!room:example",
+    )
+    args["role"] = "leader"
+    resp = server._taskflow(args)
+
+    assert resp.get("ok") is False
+    assert resp.get("retryable") is False
+    assert resp.get("errorCode") == "project_state_missing"
+    assert "no shared project state" in resp.get("error", "")
+    assert "retry" not in resp.get("error", "").replace("not retryable", "")
+
+
+def test_projectflow_missing_project_state_is_terminal(tmp_path: Path, monkeypatch) -> None:
+    """A mutating projectflow action on a project with no shared state is
+    terminal too (the storage-failure path stays retryable, see above)."""
+    server = _load_server()
+    monkeypatch.setattr(server, "_filesync", MissingProjectFilesync())
+
+    workspace = tmp_path / "agent"
+    _write_project(workspace, "p1", {
+        "project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "tasks": [],
+    })
+    resp = server._projectflow(_arguments(workspace, "pause_project", projectId="p1"))
+
+    assert resp.get("ok") is False
+    assert resp.get("retryable") is False
+    assert resp.get("errorCode") == "project_state_missing"
+    assert "no shared project state" in resp.get("error", "")
+    local = server._read_json(server._project_state_path(_arguments(workspace, "resolve_project"), "p1"))
+    assert local["status"] == "active"

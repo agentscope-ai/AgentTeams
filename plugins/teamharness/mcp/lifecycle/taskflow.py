@@ -17,6 +17,7 @@ from mcp.common.config import _protocol_enforce_enabled
 from mcp.common.constants import ALLOWED_TASK_RESULT_STATUSES, LOOP_STATUSES_BLOCKING_DISPATCH
 from mcp.common.errors import (
     _persisted_state_failure_result,
+    _project_state_missing_response,
     _pull_failed_response,
     _sync_failure_result,
     _uncommitted_state_failure_result,
@@ -76,6 +77,7 @@ _task_result_digest = refs.proxy("_task_result_digest")
 _validate_task_redelegation = refs.proxy("_validate_task_redelegation")
 _publish_task_artifacts = refs.proxy("_publish_task_artifacts")
 _pull_project = refs.proxy("_pull_project")
+_pull_project_missing = refs.proxy("_pull_project_missing")
 _pull_task = refs.proxy("_pull_task")
 _send_delegate_notification = refs.proxy("_send_delegate_notification")
 _sync_task = refs.proxy("_sync_task")
@@ -444,8 +446,12 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
         if pid and not _pull_project(arguments, pid):
             # Same rationale as _projectflow: ack/submit/cancel write the
             # project node status back — proceeding on stale local state
-            # could clobber a Controller intervention.
+            # could clobber a Controller intervention. A project that has
+            # no shared project state at all (not file-backed) cannot be
+            # fixed by retrying; report it as terminal instead of "retry".
             if action in _TASKFLOW_MUTATING_ACTIONS:
+                if _pull_project_missing(arguments, pid):
+                    return _project_state_missing_response("taskflow", action, pid)
                 return _pull_failed_response("taskflow", action)
         if action == "delegate_task":
             if role != "leader":
@@ -926,6 +932,8 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             preview_budget = 16384
             project_id = str(task.get("project_id") or "")
             if project_id and project_id != pid and not _pull_project(arguments, project_id):
+                if _pull_project_missing(arguments, project_id):
+                    return _project_state_missing_response("taskflow", action, project_id)
                 return _pull_failed_response("taskflow", action)
             if task.get("main_task_id"):
                 from .plans import _load_main_plan

@@ -558,11 +558,13 @@ else
     fail "assert_eq predicate count changed: want 6, got ${P_COUNT:-0}"
 fi
 M_COUNT="$(count_in_file '^minio_presence_check ' "${TEST29}")"
-if [ "${M_COUNT:-0}" = "5" ]; then
-    pass "5 minio presence predicates intact"
+if [ "${M_COUNT:-0}" = "4" ]; then
+    pass "4 non-secret minio presence predicates intact"
 else
-    fail "minio_presence_check count changed: want 5, got ${M_COUNT:-0}"
+    fail "minio_presence_check count changed: want 4, got ${M_COUNT:-0}"
 fi
+assert_present 'if test29_remote_secrets_absent "$(minio_storage_prefix)/agents/${TEST_WORKER}/"; then' "${TEST29}"
+assert_present 'assert_eq "COPAW_SECRET_STATE_23" "${MIG_SECRET}"' "${TEST29}"
 assert_present 'READINESS_TIMEOUT=240' "${TEST29}"
 assert_present 'MIGRATION_TIMEOUT=180' "${TEST29}"
 assert_present 'MINIO_MIGRATION_TIMEOUT=120' "${TEST29}"

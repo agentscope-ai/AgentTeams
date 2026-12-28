@@ -439,7 +439,6 @@ MINIO_MIGRATION_TIMEOUT=120
 MINIO_M_STATE="absent"
 MINIO_M_CHATS="absent"
 MINIO_M_SESSIONS="absent"
-MINIO_M_SECRET="absent"
 MINIO_M_MARKER="absent"
 MINIO_M_ALL_OK=0
 
@@ -448,14 +447,12 @@ while [ "$(date +%s)" -lt "${MINIO_MIGRATION_DEADLINE}" ]; do
     minio_file_exists "agents/${TEST_WORKER}/.qwenpaw/workspaces/default/runtime-switch-state.txt" && MINIO_M_STATE="present" || MINIO_M_STATE="absent"
     minio_file_exists "agents/${TEST_WORKER}/.qwenpaw/workspaces/default/chats.json" && MINIO_M_CHATS="present" || MINIO_M_CHATS="absent"
     minio_file_exists "agents/${TEST_WORKER}/.qwenpaw/workspaces/default/sessions/runtime-switch.jsonl" && MINIO_M_SESSIONS="present" || MINIO_M_SESSIONS="absent"
-    minio_file_exists "agents/${TEST_WORKER}/.qwenpaw.secret/runtime-switch-secret.txt" && MINIO_M_SECRET="present" || MINIO_M_SECRET="absent"
     minio_file_exists "agents/${TEST_WORKER}/.qwenpaw/.copaw-migrated" && MINIO_M_MARKER="present" || MINIO_M_MARKER="absent"
 
     MINIO_M_ALL_OK=1
     [ "${MINIO_M_STATE}" = "present" ] || MINIO_M_ALL_OK=0
     [ "${MINIO_M_CHATS}" = "present" ] || MINIO_M_ALL_OK=0
     [ "${MINIO_M_SESSIONS}" = "present" ] || MINIO_M_ALL_OK=0
-    [ "${MINIO_M_SECRET}" = "present" ] || MINIO_M_ALL_OK=0
     [ "${MINIO_M_MARKER}" = "present" ] || MINIO_M_ALL_OK=0
     if [ "${MINIO_M_ALL_OK}" -eq 1 ]; then
         break
@@ -466,10 +463,14 @@ done
 minio_presence_check "agents/${TEST_WORKER}/.qwenpaw/workspaces/default/runtime-switch-state.txt" "${MINIO_M_STATE}"
 minio_presence_check "agents/${TEST_WORKER}/.qwenpaw/workspaces/default/chats.json" "${MINIO_M_CHATS}"
 minio_presence_check "agents/${TEST_WORKER}/.qwenpaw/workspaces/default/sessions/runtime-switch.jsonl" "${MINIO_M_SESSIONS}"
-minio_presence_check "agents/${TEST_WORKER}/.qwenpaw.secret/runtime-switch-secret.txt" "${MINIO_M_SECRET}"
+if test29_remote_secrets_absent "$(minio_storage_prefix)/agents/${TEST_WORKER}/"; then
+    log_pass "Migrated QwenPaw credentials stayed local"
+else
+    log_fail "MinIO: unexpected QwenPaw credential objects or unverifiable worker listing"
+fi
 minio_presence_check "agents/${TEST_WORKER}/.qwenpaw/.copaw-migrated" "${MINIO_M_MARKER}"
 if [ "${MINIO_M_ALL_OK}" -ne 1 ]; then
-    log_fail "Migrated QwenPaw state incomplete in MinIO after ${MINIO_MIGRATION_TIMEOUT}s (last observed: state='${MINIO_M_STATE}' chats='${MINIO_M_CHATS}' sessions='${MINIO_M_SESSIONS}' secret='${MINIO_M_SECRET}' marker='${MINIO_M_MARKER}')"
+    log_fail "Migrated QwenPaw state incomplete in MinIO after ${MINIO_MIGRATION_TIMEOUT}s (last observed: state='${MINIO_M_STATE}' chats='${MINIO_M_CHATS}' sessions='${MINIO_M_SESSIONS}' marker='${MINIO_M_MARKER}')"
 fi
 
 # ============================================================

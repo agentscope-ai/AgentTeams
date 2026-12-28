@@ -62,6 +62,24 @@ run_case "A,A,,B,B ready@4 exits poll 5"    0 5 "B" 4 A A "" B B
 run_case "A,A,,B,B ready@2 exits poll 2"    0 2 "A" 2 A A "" B B
 run_case "probes never ready times out"     1 - "-" 99 A A A A
 
+# A failed remote probe must not satisfy the local-only credential rule.
+exec_in_manager(){ printf '%s\n' "$fixture"; return "$rc"; }
+check_listing(){
+    local label=$1 expected=$2 rc=$3 fixture=$4 actual=1
+    test29_remote_secrets_absent "trial/bucket/agents/worker/" && actual=0
+    if [ "$actual" = "$expected" ]; then pass "$label"; else fail "$label"; fi
+}
+marker='{"status":"success","key":".qwenpaw/.copaw-migrated"}'
+check_listing "migration marker, no new credential store" 0 0 "$marker"
+check_listing "missing migration marker" 1 0 '{"status":"success","key":"workspace"}'
+check_listing "empty remote listing" 1 0 ""
+check_listing "incomplete remote probe" 1 1 "$marker"
+check_listing "invalid listing" 1 0 "not-json"
+check_listing "remote credentials detected" 1 0 "$marker
+"'{"status":"success","key":".qwenpaw.secret/providers/test"}'
+check_listing "remote listing error" 1 0 "$marker
+"'{"status":"error"}'
+
 echo
 if [ "${FAILS}" -eq 0 ]; then
     echo "ALL PASS: test-29 readiness gate (${PASSES} cases)"

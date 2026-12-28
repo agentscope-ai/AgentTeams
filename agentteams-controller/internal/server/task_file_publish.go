@@ -202,40 +202,9 @@ func (h *ProjectHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request)
 		}
 		if !exists {
 			artifact.Sensitive = artifactSensitive(name, artifactMediaType(name), data.Sample)
-			create, createOK := h.oss.(createIfAbsentWriter)
-			if !createOK {
-				writeError(w, 503, "conditional artifact storage required")
+			if err := h.storeTaskBlob(r.Context(), path.Dir(key)+"/artifacts/"+digest, data); err != nil {
+				writeError(w, 503, err.Error())
 				return
-			}
-			blob := path.Dir(key) + "/artifacts/" + digest
-			if data.Size <= taskblob.SampleBytes {
-				err = create.PutObjectIfNoneMatchStrict(r.Context(), blob, data.Sample)
-			} else if writer, ok := h.oss.(interface {
-				PutStreamIfNoneMatchStrict(context.Context, string, io.Reader, int64) error
-			}); ok {
-				err = writer.PutStreamIfNoneMatchStrict(r.Context(), blob, data.Reader(), data.Size)
-			} else if data.Size <= taskblob.DefaultMaxBytes {
-				// Preserve support for legacy storage adapters within the former limit.
-				var buf []byte
-				buf, err = io.ReadAll(data.Reader())
-				if err == nil && int64(len(buf)) == data.Size {
-					err = create.PutObjectIfNoneMatchStrict(r.Context(), blob, buf)
-				} else {
-					err = io.ErrUnexpectedEOF
-				}
-			} else {
-				writeError(w, 503, "streaming artifact storage required")
-				return
-			}
-			if err != nil {
-				if !errors.Is(err, oss.ErrPreconditionFailed) {
-					writeError(w, 503, "artifact upload unavailable")
-					return
-				}
-				if h.verifyTaskFileContent(r.Context(), key, artifact) != nil {
-					writeError(w, 503, "artifact content verification failed")
-					return
-				}
 			}
 		}
 		index.Artifacts[artifact.ArtifactID], index.Heads[name] = artifact, artifact.ArtifactID
@@ -301,6 +270,42 @@ func verifyBlob(ctx context.Context, store oss.StorageClient, key string, size i
 	sum := sha256.Sum256(data)
 	if err != nil || int64(len(data)) != size || hex.EncodeToString(sum[:]) != digest {
 		return errors.New("artifact content unavailable or changed")
+	}
+	return nil
+}
+
+func (h *ProjectHandler) storeTaskBlob(ctx context.Context, blob string, data *taskblob.Snapshot) error {
+	var err error
+	create, createOK := h.oss.(createIfAbsentWriter)
+	if !createOK {
+		return errors.New("conditional artifact storage required")
+	}
+
+	if data.Size <= taskblob.SampleBytes {
+		err = create.PutObjectIfNoneMatchStrict(ctx, blob, data.Sample)
+	} else if writer, ok := h.oss.(interface {
+		PutStreamIfNoneMatchStrict(context.Context, string, io.Reader, int64) error
+	}); ok {
+		err = writer.PutStreamIfNoneMatchStrict(ctx, blob, data.Reader(), data.Size)
+	} else if data.Size <= taskblob.DefaultMaxBytes {
+		// Preserve support for legacy storage adapters within the former limit.
+		var buf []byte
+		buf, err = io.ReadAll(data.Reader())
+		if err == nil && int64(len(buf)) == data.Size {
+			err = create.PutObjectIfNoneMatchStrict(ctx, blob, buf)
+		} else {
+			err = io.ErrUnexpectedEOF
+		}
+	} else {
+		return errors.New("streaming artifact storage required")
+	}
+	if err != nil {
+		if !errors.Is(err, oss.ErrPreconditionFailed) {
+			return errors.New("artifact upload unavailable")
+		}
+		if verifyBlob(ctx, h.oss, blob, data.Size, data.Digest) != nil {
+			return errors.New("artifact content verification failed")
+		}
 	}
 	return nil
 }

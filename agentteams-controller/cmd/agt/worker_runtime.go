@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"net/http"
 	"net/url"
 
@@ -12,12 +13,13 @@ import (
 )
 
 func workerRuntimeCmd(switchRuntime bool) *cobra.Command {
-	var name, target, id, output string
+	var name, target, subscription, id, output string
 	cmd := &cobra.Command{Use: "runtime-status", Short: "Read the current Worker Harness handoff", Args: cobra.NoArgs}
 	if switchRuntime {
 		cmd.Use, cmd.Short = "switch-runtime", "Stop the current Worker instance and start it with a different Harness"
 		cmd.Flags().StringVar(&target, "runtime", "", "Target Harness (required)")
 		cmd.MarkFlagRequired("runtime")
+		cmd.Flags().StringVar(&subscription, "subscription", "", "Target account service")
 		cmd.Flags().StringVar(&id, "request-id", "", "Stable handoff ID for retrying a specific request")
 	}
 	cmd.Flags().StringVar(&name, "name", "", "Worker name (required)")
@@ -44,13 +46,17 @@ func workerRuntimeCmd(switchRuntime bool) *cobra.Command {
 		if switchRuntime {
 			requestID := id
 			if requestID == "" {
-				if op := state.Handoff; op != nil && op.TargetRuntime == target {
+				if op := state.Handoff; op != nil && op.TargetRuntime == target && op.TargetSubscription == subscription {
 					requestID = op.ID
 				} else {
 					requestID = uuid.NewString()
 				}
 			}
-			if !service.ValidWorkerHandoffRequest(requestID, target) {
+			profile, err := v1.ResolveProfile(target, subscription)
+			if err != nil {
+				return err
+			}
+			if !service.ValidWorkerHandoffRequest(requestID, profile) {
 				return fmt.Errorf("invalid handoff ID or target Harness %q", target)
 			}
 			headers := make(http.Header)
@@ -59,7 +65,7 @@ func workerRuntimeCmd(switchRuntime bool) *cobra.Command {
 			} else {
 				headers.Set("If-Match", etag)
 			}
-			resp, err = client.doWithHeaders(http.MethodPost, path, map[string]string{"request_id": requestID, "target_runtime": target}, headers)
+			resp, err = client.doWithHeaders(http.MethodPost, path, map[string]string{"request_id": requestID, "target_runtime": target, "target_subscription": subscription}, headers)
 			if err != nil {
 				return fmt.Errorf("handoff %s: %w", requestID, err)
 			}

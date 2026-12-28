@@ -173,7 +173,7 @@ func TestManagerModelSwitchPreflight(t *testing.T) {
 					if err := os.WriteFile(path, buildZip(t, map[string]string{"manifest.json": `{"worker":{"model":"new"}}`}), 0600); err != nil {
 						t.Fatal(err)
 					}
-					err = applyWorkerZip("alpha", path, "")
+					err = applyWorkerZip("alpha", path, "", "")
 				case "apply":
 					err = applyOneResource(NewAPIClient(), yamlResource{Kind: "Worker", Metadata: yamlMetadata{Name: "alpha"}, Spec: map[string]any{"model": "new"}})
 				case "bind":
@@ -203,14 +203,14 @@ func TestManagerCreatesNativeWorkerWithoutGatewayOrReadyPoll(t *testing.T) {
 		if body["model"] != "" || body["modelProvider"] != nil {
 			t.Error("unexpected model binding")
 		}
-		fmt.Fprint(w, `{"name":"alpha","phase":"Pending","runtime":"antigravity"}`)
+		fmt.Fprint(w, `{"name":"alpha","phase":"Pending","runtime":"antigravity","subscription":"google-ai"}`)
 	}))
 	defer srv.Close()
 	t.Setenv("AGENTTEAMS_CONTROLLER_URL", srv.URL)
 	t.Setenv("AGENTTEAMS_AGENT_ROLE", "manager")
 	t.Setenv("AGENTTEAMS_DEFAULT_MODEL", "gateway-only")
 	t.Setenv("AGENTTEAMS_DEFAULT_WORKER_RUNTIME", "antigravity")
-	for _, args := range [][]string{{"--name", "alpha", "--runtime", "antigravity"}, {"--name", "alpha"}} {
+	for _, args := range [][]string{{"--name", "alpha", "--runtime", "antigravity", "--subscription", "google-ai"}, {"--name", "alpha"}} {
 		cmd := createWorkerCmd()
 		cmd.SetArgs(args)
 		if err := cmd.Execute(); err != nil {
@@ -241,11 +241,11 @@ func TestChatGPTPrivateCatalogCLI(t *testing.T) {
 }
 
 func TestNativeMemberCLISelection(t *testing.T) {
-	t.Run("ChatGPT", func(t *testing.T) { checkMemberCLISelection(t, "codex-chatgpt", "gpt-6.3-astra") })
-	t.Run("Google", func(t *testing.T) { checkMemberCLISelection(t, "antigravity", "gemini-helium") })
+	t.Run("ChatGPT", func(t *testing.T) { checkMemberCLISelection(t, "codex", "chatgpt", "gpt-6.3-astra") })
+	t.Run("Google", func(t *testing.T) { checkMemberCLISelection(t, "antigravity", "google-ai", "gemini-helium") })
 }
 
-func checkMemberCLISelection(t *testing.T, runtime, model string) {
+func checkMemberCLISelection(t *testing.T, runtime, subscription, model string) {
 	t.Setenv("AGENTTEAMS_AGENT_ROLE", "manager")
 	for _, role := range []string{"manager", "worker"} {
 		for _, op := range []string{"create", "update"} {
@@ -271,7 +271,7 @@ func checkMemberCLISelection(t *testing.T, runtime, model string) {
 				cmd := createCmd()
 				args := []string{role, "--name", "dev"}
 				if op == "create" {
-					args = append(args, "--runtime", runtime, "--native-model="+model, "--native-effort=low")
+					args = append(args, "--runtime", runtime, "--subscription", subscription, "--native-model="+model, "--native-effort=low")
 				} else {
 					cmd = updateCmd()
 					args = append(args, "--native-effort=")
@@ -280,7 +280,7 @@ func checkMemberCLISelection(t *testing.T, runtime, model string) {
 				if err := cmd.Execute(); err != nil {
 					t.Fatal(err)
 				}
-				if op == "create" && (body["nativeModel"] != model || body["nativeEffort"] != "low" || body["model"] != "") {
+				if op == "create" && (body["runtime"] != runtime || body["subscription"] != subscription || body["nativeModel"] != model || body["nativeEffort"] != "low" || body["model"] != "") {
 					t.Fatal(body)
 				}
 				if op == "update" && (len(body) != 1 || body["nativeEffort"] != "") {

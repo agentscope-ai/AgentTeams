@@ -25,7 +25,7 @@ func updateWorkerCmd() *cobra.Command {
 	var (
 		name                    string
 		model                   string
-		runtime                 string
+		runtime, subscription   string
 		image                   string
 		identity                string
 		soul                    string
@@ -73,6 +73,9 @@ func updateWorkerCmd() *cobra.Command {
 			setIfNotEmpty(req, "model", model)
 			nativeFlagsToRequest(cmd, req)
 			setIfNotEmpty(req, "runtime", runtime)
+			if cmd.Flags().Changed("subscription") {
+				req["subscription"] = subscription
+			}
 			setIfNotEmpty(req, "image", image)
 			setIfNotEmpty(req, "identity", identity)
 			setIfNotEmpty(req, "soul", soul)
@@ -111,7 +114,8 @@ func updateWorkerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&idleTimeout, "idle-timeout", "", "Auto-sleep after an idle duration (e.g. 30m, 2h). Use --idle-timeout= to disable")
 	cmd.Flags().BoolVar(&llmHeartbeatEnabled, "llm-heartbeat-enabled", false, "Compatibility alias for autonomous checks")
 	cmd.Flags().StringVar(&model, "model", "", "LLM model ID")
-	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|antigravity|codex-chatgpt|qwenpaw-chatgpt|deepseek-harness-chatgpt|qoder-subscription|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
+	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|antigravity|qoder|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
+	cmd.Flags().StringVar(&subscription, "subscription", "", "Account service for the selected Harness (chatgpt, google-ai or qoder)")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&identity, "identity", "", "Worker identity description")
 	cmd.Flags().StringVar(&soul, "soul", "", "Worker SOUL.md content")
@@ -210,12 +214,12 @@ Create or update each Worker separately to configure its runtime fields.`,
 
 func updateManagerCmd() *cobra.Command {
 	var (
-		name          string
-		model         string
-		modelProvider string
-		runtime       string
-		image         string
-		soul          string
+		name                  string
+		model                 string
+		modelProvider         string
+		runtime, subscription string
+		image                 string
+		soul                  string
 	)
 
 	cmd := &cobra.Command{
@@ -239,6 +243,9 @@ func updateManagerCmd() *cobra.Command {
 			}
 			nativeFlagsToRequest(cmd, req)
 			setIfNotEmpty(req, "runtime", runtime)
+			if cmd.Flags().Changed("subscription") {
+				req["subscription"] = subscription
+			}
 			setIfNotEmpty(req, "image", image)
 			setIfNotEmpty(req, "soul", soul)
 
@@ -259,7 +266,8 @@ func updateManagerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&name, "name", "", "Manager name (required)")
 	cmd.Flags().StringVar(&model, "model", "", "LLM model ID")
 	cmd.Flags().StringVar(&modelProvider, "model-provider", "", "LLM provider name (empty clears the binding)")
-	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (openclaw|copaw|qwenpaw|hermes|deepseek-harness|openhuman|codex|antigravity|codex-chatgpt|claudecode)")
+	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (openclaw|copaw|qwenpaw|hermes|deepseek-harness|openhuman|codex|antigravity|claudecode)")
+	cmd.Flags().StringVar(&subscription, "subscription", "", "Account service for the selected Harness (chatgpt, google-ai or qoder)")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&soul, "soul", "", "Manager SOUL.md content")
 	addNativeFlags(cmd)

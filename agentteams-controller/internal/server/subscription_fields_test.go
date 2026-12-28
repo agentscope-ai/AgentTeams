@@ -18,7 +18,7 @@ func TestSubscriptionFields(t *testing.T) {
 		{"qwenpaw", "chatgpt", "qwenpaw-chatgpt"},
 		{"deepseek-harness", "chatgpt", "deepseek-harness-chatgpt"},
 		{"qoder", "qoder", "qoder-subscription"},
-		{"antigravity", "antigravity", "antigravity"},
+		{"antigravity", "google-ai", "antigravity"},
 	} {
 		t.Run(tc.harness, func(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).Build()
@@ -48,6 +48,7 @@ func TestSubscriptionFields(t *testing.T) {
 			}
 			base := `{"name":"dev","runtime":"` + tc.harness + `"`
 			call("POST", base+`,"subscription":"unknown"}`, 400)
+			call("POST", `{"name":"dev","runtime":"`+tc.profile+`"}`, 400)
 			got := call("POST", base+`,"subscription":"`+tc.account+`"}`, 201)
 			check := func(w WorkerResponse) {
 				t.Helper()
@@ -56,7 +57,7 @@ func TestSubscriptionFields(t *testing.T) {
 				}
 			}
 			check(got)
-			check(workerToResponse(&v1.Worker{Spec: v1.WorkerSpec{Runtime: tc.profile}}))
+			call("PUT", `{"runtime":"`+tc.profile+`","subscription":"unknown"}`, 400)
 			check(call("PUT", `{"runtime":"`+tc.harness+`","approvalMode":"ask"}`, 200))
 			call("PUT", `{"subscription":"unknown"}`, 400)
 			var w v1.Worker

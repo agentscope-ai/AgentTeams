@@ -181,7 +181,7 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 	if req.ContainerManaged != nil {
 		containerManaged = *req.ContainerManaged
 	}
-	runtime, profileErr := v1beta1.ResolveProfile(backend.ResolveRuntime(req.Runtime, h.defaultWorkerRuntime), req.Subscription)
+	runtime, profileErr := createRuntime(req.Runtime, req.Subscription, h.defaultWorkerRuntime)
 	if profileErr != nil {
 		httputil.WriteError(w, http.StatusBadRequest, profileErr.Error())
 		return
@@ -647,7 +647,7 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 		// Resolve against the fresh spec on each optimistic retry.
 		req := original
 		currentRuntime := backend.ResolveRuntime(worker.Spec.DeploymentRuntime(), h.defaultWorkerRuntime)
-		profile, profileErr := patchRuntime(currentRuntime, req.Runtime, req.Subscription, req.Model)
+		profile, profileErr := patchRuntime(currentRuntime, req.Runtime, req.Subscription)
 		if profileErr != nil {
 			httputil.WriteError(w, http.StatusBadRequest, profileErr.Error())
 			return
@@ -1887,7 +1887,7 @@ func (h *ResourceHandler) CreateManager(w http.ResponseWriter, r *http.Request) 
 		httputil.WriteError(w, http.StatusBadRequest, "name is required")
 		return
 	}
-	runtime, profileErr := v1beta1.ResolveProfile(backend.ResolveRuntime(req.Runtime, h.defaultManagerRuntime), req.Subscription)
+	runtime, profileErr := createRuntime(req.Runtime, req.Subscription, h.defaultManagerRuntime)
 	if profileErr != nil {
 		httputil.WriteError(w, http.StatusBadRequest, profileErr.Error())
 		return
@@ -2033,7 +2033,7 @@ func (h *ResourceHandler) UpdateManager(w http.ResponseWriter, r *http.Request) 
 		// Resolve against the fresh spec on each optimistic retry.
 		req := original
 		currentRuntime := backend.ResolveRuntime(mgr.Spec.DeploymentRuntime(), h.defaultManagerRuntime)
-		profile, profileErr := patchRuntime(currentRuntime, req.Runtime, req.Subscription, req.Model)
+		profile, profileErr := patchRuntime(currentRuntime, req.Runtime, req.Subscription)
 		if profileErr != nil {
 			httputil.WriteError(w, http.StatusBadRequest, profileErr.Error())
 			return
@@ -2778,16 +2778,23 @@ func validateWorkerIdleTimeout(w http.ResponseWriter, r *http.Request, value str
 	return true
 }
 
+// Installation defaults are already resolved by the deployment backend.
+func createRuntime(runtime, subscription, fallback string) (string, error) {
+	if runtime == "" && subscription == "" {
+		return backend.ResolveRuntime("", fallback), nil
+	}
+	return v1beta1.ResolveProfile(backend.ResolveRuntime(runtime, fallback), subscription)
+}
+
 // Omission keeps the connection for a same-Harness edit. An explicit empty
-// subscription selects the gateway. Legacy clients can still send a profile.
-func patchRuntime(current, runtime string, subscription *string, gatewayModel string) (string, error) {
+// subscription selects the gateway.
+func patchRuntime(current, runtime string, subscription *string) (string, error) {
 	harness, _ := v1beta1.RuntimeFields(current)
 	if subscription == nil {
 		if runtime == "" {
 			return "", nil
 		}
-		// A legacy switch back to the gateway supplied the model and Harness together.
-		if runtime == harness && gatewayModel == "" {
+		if runtime == harness {
 			return current, nil
 		}
 		return v1beta1.ResolveProfile(runtime, "")

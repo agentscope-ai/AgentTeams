@@ -162,17 +162,17 @@ func splitYAMLDocs(content string) []string {
 
 func applyWorkerSubCmd() *cobra.Command {
 	var (
-		name       string
-		model      string
-		zipFile    string
-		runtime    string
-		image      string
-		identity   string
-		soul       string
-		soulFile   string
-		skills     string
-		packageURI string
-		expose     string
+		name                  string
+		model                 string
+		zipFile               string
+		runtime, subscription string
+		image                 string
+		identity              string
+		soul                  string
+		soulFile              string
+		skills                string
+		packageURI            string
+		expose                string
 	)
 
 	cmd := &cobra.Command{
@@ -192,10 +192,10 @@ func applyWorkerSubCmd() *cobra.Command {
 			}
 
 			if zipFile != "" {
-				return applyWorkerZip(name, zipFile, runtime)
+				return applyWorkerZip(name, zipFile, runtime, subscription)
 			}
 
-			return applyWorkerParams(name, model, runtime, image, identity, soul, soulFile,
+			return applyWorkerParams(name, model, runtime, subscription, image, identity, soul, soulFile,
 				skills, packageURI, expose)
 		},
 	}
@@ -203,7 +203,8 @@ func applyWorkerSubCmd() *cobra.Command {
 	cmd.Flags().StringVar(&name, "name", "", "Worker name (required)")
 	cmd.Flags().StringVar(&model, "model", "", "LLM model ID (defaults on creation, preserved on update)")
 	cmd.Flags().StringVar(&zipFile, "zip", "", "Local ZIP package (manifest.json)")
-	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|antigravity|codex-chatgpt|qwenpaw-chatgpt|deepseek-harness-chatgpt|qoder-subscription|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
+	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|antigravity|qoder|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
+	cmd.Flags().StringVar(&subscription, "subscription", "", "Account service for the selected Harness (chatgpt, google-ai or qoder)")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&identity, "identity", "", "Worker identity description")
 	cmd.Flags().StringVar(&soul, "soul", "", "Worker SOUL.md content (inline)")
@@ -219,7 +220,7 @@ func applyWorkerSubCmd() *cobra.Command {
 // runtimeOverride wins over whatever the ZIP's manifest declares; both win over
 // the controller's defaultRuntime() (which falls back to codex and
 // hides cross-runtime test coverage gaps — see fix in this commit).
-func applyWorkerZip(name, zipPath, runtimeOverride string) error {
+func applyWorkerZip(name, zipPath, runtimeOverride, subscription string) error {
 	zipData, err := os.ReadFile(zipPath)
 	if err != nil {
 		return fmt.Errorf("read ZIP %s: %w", zipPath, err)
@@ -244,10 +245,11 @@ func applyWorkerZip(name, zipPath, runtimeOverride string) error {
 	if exists {
 		setIfNotEmpty(updateBody, "model", model)
 		setIfNotEmpty(updateBody, "runtime", runtime)
+		setIfNotEmpty(updateBody, "subscription", subscription)
 		if err := client.preflightWorkerSwitch(name, updateBody, "modelProvider"); err != nil {
 			return err
 		}
-	} else if model == "" && runtime != "" && workerLoginProvider(runtime) == "" {
+	} else if model == "" && runtime != "" && subscription == "" {
 		model = defaultWorkerModel()
 	}
 
@@ -274,6 +276,7 @@ func applyWorkerZip(name, zipPath, runtimeOverride string) error {
 			"package": pkgResp.PackageUri,
 		}
 		setIfNotEmpty(createBody, "runtime", runtime)
+		setIfNotEmpty(createBody, "subscription", subscription)
 		if err := client.createWorker(createBody, &resp); err != nil {
 			return fmt.Errorf("create worker/%s: %w", name, err)
 		}
@@ -284,7 +287,7 @@ func applyWorkerZip(name, zipPath, runtimeOverride string) error {
 }
 
 // applyWorkerParams creates or updates a Worker from CLI flags (upsert semantics).
-func applyWorkerParams(name, model, runtime, image, identity, soul, soulFile,
+func applyWorkerParams(name, model, runtime, subscription, image, identity, soul, soulFile,
 	skills, packageURI, expose string) error {
 
 	if soulFile != "" {
@@ -317,12 +320,13 @@ func applyWorkerParams(name, model, runtime, image, identity, soul, soulFile,
 		return fmt.Errorf("check worker/%s: %w", name, err)
 	}
 
-	if !exists && model == "" && runtime != "" && workerLoginProvider(runtime) == "" {
+	if !exists && model == "" && runtime != "" && subscription == "" {
 		model = defaultWorkerModel()
 	}
 	req := map[string]interface{}{}
 	setIfNotEmpty(req, "model", model)
 	setIfNotEmpty(req, "runtime", runtime)
+	setIfNotEmpty(req, "subscription", subscription)
 	setIfNotEmpty(req, "image", image)
 	setIfNotEmpty(req, "identity", identity)
 	setIfNotEmpty(req, "soul", soul)

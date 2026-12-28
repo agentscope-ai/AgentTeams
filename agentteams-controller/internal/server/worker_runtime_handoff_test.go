@@ -406,13 +406,13 @@ func TestAccountHandoffPreservesTargetPreferences(t *testing.T) {
 			t.Fatalf("status %d, want %d: %s", w.Code, want, w.Body)
 		}
 	}
-	const body = `{"request_id":"switch","target_runtime":"antigravity","nativeModel":"gemini-helium","nativeEffort":"low"}`
+	const body = `{"request_id":"switch","target_runtime":"antigravity","target_subscription":"google-ai","nativeModel":"gemini-helium","nativeEffort":"low"}`
 	post(strings.Replace(body, "antigravity", "codex", 1), 400)
 	post(strings.Replace(body, "low", "unknown", 1), 400)
 	post(strings.Replace(body, "antigravity", "codex-chatgpt", 1), 400)
 	post(strings.Replace(body, "gemini-helium", "gpt-6.3-astra", 1), 400)
-	post(strings.Replace(body, `"nativeModel"`, `"target_subscription":"chatgpt","nativeModel"`, 1), 400)
-	post(strings.Replace(body, `"nativeModel"`, `"target_subscription":"antigravity","nativeModel"`, 1), 200)
+	post(strings.Replace(body, "google-ai", "chatgpt", 1), 400)
+	post(strings.Replace(body, `"target_subscription":"google-ai",`, "", 1), 400)
 	post(body, 200)
 	post(strings.Replace(body, "low", "high", 1), 409)
 	state, _, err := (service.WorkerRuntimeStore{Storage: store}).Load(t.Context(), "member")

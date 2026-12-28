@@ -851,7 +851,7 @@ Polling recovery tests must supply a finite sequence of failures followed by suc
 ### 运行时、模型连接和授权
 
 - 成员 API 和 CR 的 `runtime` 标识 Harness，`subscription` 标识账号服务。网关创建请求省略订阅。同一 Harness 编辑时，省略字段保留订阅，显式传空字符串切回网关。交接请求使用 `target_runtime` 和 `target_subscription`。先升级 CRD 和 Controller，再升级客户端。
-- ChatGPT 可用于 Codex、QwenPaw 和 DeepSeek Harness，后两者仅支持 Worker。Qoder 仅支持 Worker，使用 `runtime=qoder` 和 `subscription=qoder`。Google Antigravity 使用 `runtime=antigravity` 和 `subscription=antigravity`。单个服务可有多种原生授权流程，部署标识和授权适配器留在内部。新增接入时先复用已有服务，按角色验证支持矩阵，禁止不支持的组合回退到网关。
+- ChatGPT 可用于 Codex、QwenPaw 和 DeepSeek Harness，后两者仅支持 Worker。Qoder 仅支持 Worker，使用 `runtime=qoder` 和 `subscription=qoder`。Google AI 订阅使用 `runtime=antigravity` 和 `subscription=google-ai`，Gemini 是模型。CLI 使用 `--runtime` 和 `--subscription` 分别指定两项，禁止将部署标识作为运行时传入。单个服务可有多种原生授权流程，部署标识和授权适配器留在内部。新增接入时先复用已有服务，按角色验证支持矩阵，禁止不支持的组合回退到网关。
 - 对每个组合验证创建、完整读取、列表投影、编辑、交接重试与重启。比较实际镜像、授权目标、成员 UID、模型与思考强度。同一服务的不同 Harness 在运行时菜单中各出现一次。管理授权打开时只读查询，区分已授权、待授权、未运行和查询失败。验证同名 Manager 和 Worker、休眠成员、旧配置与切换服务时的凭据隔离。
 
 ### 订阅授权卡的跨端验收

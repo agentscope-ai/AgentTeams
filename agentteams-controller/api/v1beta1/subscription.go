@@ -4,7 +4,6 @@ import "fmt"
 
 // The resource identity is a Harness plus an optional account service.
 // Profile IDs are private to deployment, image selection and login adapters.
-// Reading a pre-split resource never changes its image or account volume.
 type accountProfile struct {
 	harness, service, profile string
 	workerOnly                bool
@@ -15,7 +14,7 @@ var accountProfiles = [...]accountProfile{
 	{"qwenpaw", "chatgpt", "qwenpaw-chatgpt", true},
 	{"deepseek-harness", "chatgpt", "deepseek-harness-chatgpt", true},
 	{"qoder", "qoder", "qoder-subscription", true},
-	{"antigravity", "antigravity", "antigravity", false},
+	{"antigravity", "google-ai", "antigravity", false},
 }
 
 func RuntimeFields(profile string) (runtime, subscription string) {
@@ -27,12 +26,15 @@ func RuntimeFields(profile string) (runtime, subscription string) {
 	return profile, ""
 }
 
-// ResolveProfile accepts legacy profile IDs when no service was supplied.
+// ResolveProfile maps the two public fields to a private deployment profile.
 // Reject unknown combinations before they can fall back to gateway credentials.
 func ResolveProfile(runtime, subscription string) (string, error) {
 	if subscription == "" {
-		if runtime == "qoder" {
-			return "", fmt.Errorf("Qoder requires subscription qoder and individual account login")
+		if runtime == "qoder" || runtime == "antigravity" {
+			return "", fmt.Errorf("%s requires a subscription and individual account login", runtime)
+		}
+		if harness, service := RuntimeFields(runtime); service != "" {
+			return "", fmt.Errorf("use runtime %q with subscription %q", harness, service)
 		}
 		return runtime, nil
 	}
@@ -56,6 +58,9 @@ func WorkerOnlyProfile(profile string) bool {
 // Controllers validate the pair at admission and again before reconciliation.
 // Never dispatch an invalid pair as an empty (default) runtime.
 func deploymentRuntime(runtime, subscription string) string {
+	if subscription == "" && runtime != "qoder" {
+		return runtime
+	}
 	profile, err := ResolveProfile(runtime, subscription)
 	if err != nil {
 		return "invalid-subscription"

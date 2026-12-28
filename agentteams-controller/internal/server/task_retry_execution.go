@@ -29,6 +29,7 @@ func (h *ProjectHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Reque
 		Generation   uint64 `json:"generation"`
 		Instructions string `json:"instructions,omitempty"`
 		Reason       string `json:"reason"`
+		ReviewToken  string `json:"reviewToken,omitempty"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
 	decoder.DisallowUnknownFields()
@@ -41,6 +42,10 @@ func (h *ProjectHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Reque
 	}
 	input.Reason = strings.TrimSpace(input.Reason)
 	input.Instructions = strings.TrimSpace(input.Instructions)
+	if input.ReviewToken != "" && (caller.Role != authpkg.RoleTeamLeader || input.Instructions != "") {
+		writeError(w, 403, "only the owning leader can request blocker review without replacement instructions")
+		return
+	}
 	if input.Instructions != "" && caller.Role != authpkg.RoleTeamLeader {
 		writeError(w, 403, "only the owning leader may add recovery instructions")
 		return
@@ -116,6 +121,16 @@ func (h *ProjectHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	mainKey := path.Join(path.Dir(path.Dir(key)), input.MainTaskID, "meta.json")
+	if input.ReviewToken != "" {
+		var run taskExecution
+		raw, _ := json.Marshal(task["execution"])
+		if json.Unmarshal(raw, &run) != nil || run.Generation != input.Generation || input.ReviewToken != blockerReviewToken(task, run) {
+			writeError(w, 409, "blocker changed or is not eligible for review")
+			return
+		}
+		h.reportExecutionBlocker(w, r, key, team, body, task, run, actor, input.Reason, false)
+		return
+	}
 	if saved := coordinationMap(task, "task_revision"); saved != nil {
 		if saved["id"] != revision.ID || task["status"] != "revision" {
 			writeError(w, 409, "execution already replaced")

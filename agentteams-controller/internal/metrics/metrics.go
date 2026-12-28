@@ -203,6 +203,15 @@ var (
 		[]string{"method", "route", "result"},
 	)
 
+	ExecutionRecoveryEvents = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "execution_recovery_events_total",
+			Help:      "Committed execution recovery actions by Harness, action and cause.",
+		},
+		[]string{"runtime", "action", "cause"},
+	)
+
 	// ControllerHTTPRequests counts inbound controller HTTP API requests.
 	ControllerHTTPRequests = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -268,6 +277,7 @@ func init() {
 		ControllerCRCount,
 		ControllerHTTPRequestDuration,
 		ControllerHTTPRequests,
+		ExecutionRecoveryEvents,
 		ControllerHTTPErrors,
 		UpstreamRequestDuration,
 		UpstreamRequests,

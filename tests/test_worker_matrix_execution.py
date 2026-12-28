@@ -25,11 +25,18 @@ def identity():
     return {"event_key": "event-key", "generation": 2, "instance_id": "current-start", "process_id": "current-process"}
 
 
+RUNTIMES = ["hermes", "qwenpaw", "claudecode", "codex", "deepseek-harness", "openhuman",
+            "openclaw", "qoder", "antigravity", "opencode", "copaw", "codex-chatgpt",
+            "qwenpaw-chatgpt", "deepseek-harness-chatgpt", "qoder-subscription"]
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
 @pytest.mark.parametrize('deliver_result', [False, True])
-def test_claim_reconciles_a_staged_native_return_after_receipt_connection_failure(tmp_path, deliver_result):
+def test_claim_reconciles_a_staged_native_return_after_receipt_connection_failure(tmp_path, deliver_result, runtime):
     from task_operation import begin
     from native_tool_returns import load
     source = entry()
+    source["runtime"] = source["execution"]["runtime"] = runtime
     op, cp = begin(source['execution']['checkpoint'], 'event-key',
                    [{'id':'call','name':'external','arguments':{'value':1}}])
     if deliver_result:
@@ -42,7 +49,7 @@ def test_claim_reconciles_a_staged_native_return_after_receipt_connection_failur
             source['recovery'] = 'deliver' if deliver_result else 'resume'
         return copy.deepcopy(source)
     recovery = Mock(process='current-process',request=Mock(side_effect=request))
-    matrix = WorkerMatrix('hermes',recovery=recovery)
+    matrix = WorkerMatrix(runtime,recovery=recovery)
     results = [{'id':'call','content':'actual return'}]
     with patch.dict(os.environ, TEAMHARNESS_RUNTIME_CONFIG=str(tmp_path / 'runtime.yaml')):
         with patch.object(matrix,'message_pending_tools',side_effect=RecoveryUnavailable('connection')):
@@ -316,7 +323,7 @@ def test_three_confirmed_tool_failures_allow_an_alternative_without_task_escalat
         matrix.message_begin_tools(identity(), [{'id':'alternative','name':'mcp__other__search','arguments':{}}])
     assert all('/submit' not in call.args[1] for call in recovery.request.call_args_list)
 
-@pytest.mark.parametrize("runtime", ["hermes", "qwenpaw", "claudecode", "codex", "deepseek-harness", "openhuman"])
+@pytest.mark.parametrize("runtime", RUNTIMES)
 def test_recovery_failure_reports_only_actionable_message_errors(runtime):
     recovery = Mock(process="current-process")
     matrix = WorkerMatrix(runtime, recovery=recovery)

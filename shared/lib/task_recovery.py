@@ -135,6 +135,23 @@ class Recovery:
     def task_path(task_id, team):
         return "tasks/" + urllib.parse.quote(task_id, safe="") + "/execution?team=" + urllib.parse.quote(team, safe="")
 
+    def preparation_failed(self, task_id, team=None):
+        snapshot = self.discover()
+        matches = [entry for entry in snapshot["tasks"] if entry["task"]["task_id"] == task_id
+                   and (not team or team == entry["team_id"])]
+        if len(matches) != 1:
+            return
+        entry = matches[0]
+        task = entry["task"]
+        run = task.get("execution") or {}
+        if (not task.get("task_plan_id") or run.get("state") != "active"
+                or run.get("process_id") != self.process or run.get("instance_id") != snapshot["instance_id"]
+                or task["status"] not in {"assigned", "in_progress"}):
+            return
+        return self.request("POST", self.task_path(task_id, entry["team_id"]),
+            {"action": "preparation_failed", "instance_id": snapshot["instance_id"],
+             "process_id": self.process}, entry["etag"])
+
     def claim(self, snapshot, entry):
         claimed = self.request("POST", self.task_path(entry["task"]["task_id"], entry["team_id"]),
             {"action": "claim", "instance_id": snapshot["instance_id"], "process_id": self.process}, entry["etag"])

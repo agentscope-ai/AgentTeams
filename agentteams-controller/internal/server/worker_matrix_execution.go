@@ -208,6 +208,8 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		writeError(w, 409, "this saved result requires device-scoped Matrix delivery")
 		return
 	}
+	var denied string
+	var stopReason string
 	switch request.Action {
 	case "recovery_failed":
 		// Count actual dispatch errors only. Polls, unavailable history and
@@ -220,6 +222,7 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		execution.RecoveryFailures++
 		if execution.RecoveryFailures > maxMatrixExecutionRetries {
 			execution.State = "failed"
+			stopReason = "DISPATCH_FAILED"
 		}
 	case "claim":
 		mode, err := h.messageRecoveryMode(r.Context(), account, state, input, execution)
@@ -256,12 +259,8 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 			// The shared CAS below fences the budget across processes and Harnesses.
 			if execution.MessageAttempts < 1+maxMatrixExecutionRetries {
 				execution.MessageAttempts++
-			} else if input.Work != nil && input.Work.LeaderIntake {
-				// Triage has not established that this Human message expects a reply.
-				execution.State = "completed"
-			} else if err := h.saveMessageAttemptFailure(r.Context(), input, &execution, r.Header.Get("X-AgentTeams-Reply-Scope") == "device-v1"); err != nil {
-				writeError(w, 503, "unable to save the message failure reply")
-				return
+			} else {
+				stopReason = "MESSAGE_REPLAY"
 			}
 		}
 	case "checkpoint", "release", "cancel", "complete":
@@ -306,16 +305,38 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 			writeError(w, 409, err.Error())
 			return
 		}
-		if next := request.Checkpoint.Operation; next != nil && next.State == "started" && strings.HasPrefix(next.ID, "tools:") {
+		warn, stop := execution.guardTool(request.Checkpoint)
+		if warn {
+			denied = toolWarning
+			break
+		}
+		if next := request.Checkpoint.Operation; !stop && next != nil && next.State == "started" && strings.HasPrefix(next.ID, "tools:") {
 			repeats, err := h.recovery.repeatsPendingRoomTool(r.Context(), input.RoomID, request.Checkpoint)
 			if err != nil {
 				writeError(w, 503, "Task context authority unavailable")
 				return
 			}
 			if repeats {
-				writeError(w, 409, "verify the previous Task tool result before repeating the same input")
-				return
+				// Count refused proposals on this message only. The separate
+				// Task operation remains untouched and still needs verification.
+				if execution.Guard == nil {
+					execution.Guard = &executionGuard{}
+				}
+				execution.Guard.PendingDenials++
+				stop = execution.Guard.PendingDenials >= failureLimit
+				if !stop {
+					denied = "verify the previous Task tool result before repeating the same input"
+					break
+				}
 			}
+		}
+		if stop {
+			stopReason = retryExhausted
+			if execution.Guard.PendingDenials >= failureLimit {
+				stopReason = verificationRequired
+			}
+			denied = "Tool retry budget exhausted. Reload this message before continuing."
+			break
 		}
 		execution.Checkpoint = request.Checkpoint
 		execution.State = "active"
@@ -332,6 +353,15 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	default:
 		writeError(w, 400, "unsupported message execution action")
 		return
+	}
+	if stopReason != "" && execution.State != "failed" {
+		if input.Work != nil && input.Work.LeaderIntake {
+			// Triage has not established that this Human message expects a reply.
+			execution.State = "completed"
+		} else if err := h.saveMessageAttemptFailure(r.Context(), input, &execution, r.Header.Get("X-AgentTeams-Reply-Scope") == "device-v1"); err != nil {
+			writeError(w, 503, "unable to save the message failure reply")
+			return
+		}
 	}
 	recoveryMode, err := h.messageRecoveryMode(r.Context(), account, state, input, execution)
 	if err != nil {
@@ -373,11 +403,18 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		}
 		return
 	}
+	if stopReason != "" {
+		execution.recordRecovery("stop_message", stopReason)
+	}
 	if request.Action == "claim" && !handoffClaimStillOpen(w, r, h.deps.OSS, name, start) {
 		return
 	}
 	if matrixRecoveryMode(execution) == "done" {
 		_ = h.store.Retire(r.Context(), name, start, r.PathValue("key"))
+	}
+	if denied != "" {
+		writeError(w, 409, denied)
+		return
 	}
 	w.Header().Set("ETag", contentETag(body))
 	httputil.WriteJSON(w, 200, map[string]any{"input": input, "execution": execution, "etag": contentETag(body), "recovery": recoveryMode, "saved_result": savedResult})

@@ -409,6 +409,23 @@ Start admitted work directly. Do not send separate received, starting, submissio
 
 ## Retry a stalled execution as its Leader
 
+Use the current execution's `recovery.issue` and `executionGeneration`.
+For VERIFICATION_REQUIRED or EXECUTION_INTERRUPTED, check existing receipts
+and whether work is still running. If you must take over, use
+`request_blocker_review` with taskId, main, team, generation (as a string),
+reason and the current recovery.reviewToken. Leave live tools alone when
+there is no token. This requests a BLOCKED review and preserves uncertainty.
+It does not stop an external process or authorize repeating a write.
+
+For PREPARATION_FAILED, check access and input versions. For RETRY_EXHAUSTED,
+identify a different method. For NO_PROGRESS, check the current operation
+before intervening. Never infer failure from a quiet interval alone.
+For a submitted blocker, use the exact submissionId and reject with a note.
+Supply replacementSpec only for safe work. Ask the Human when an outcome
+cannot be established. Never bypass approval or send duplicate reminders.
+For a safe active retry you can use `retry_execution` with taskId, main,
+team, generation, reason and instructions. Refresh after any conflict.
+
 Own recovery through acceptance and main Task completion, including when
 persist is off. Use these checks whenever execution stops progressing.
 

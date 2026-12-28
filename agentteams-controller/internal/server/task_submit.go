@@ -27,6 +27,7 @@ type taskSubmitRequest struct {
 }
 
 type taskSubmission struct {
+	RecoveryIssue      *executionIssue   `json:"recovery_issue,omitempty"`
 	ID                 string            `json:"id"`
 	Digest             string            `json:"digest"`
 	Request            taskSubmitRequest `json:"request"`

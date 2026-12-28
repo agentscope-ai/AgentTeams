@@ -201,6 +201,9 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 		}
 		result := taskNotificationStatus{Status: "queued", EventID: admitted.EventID, Recipient: admitted.Recipient}
 		intent.Status, intent.EventID, intent.Recipient = "queued", admitted.EventID, admitted.Recipient
+		if kind == "assigned" {
+			intent.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		}
 		intents[kind] = intent
 		task["task_notifications"], _ = json.Marshal(intents)
 		next, _ := json.Marshal(task)

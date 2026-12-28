@@ -1,5 +1,12 @@
 ## Task-first execution boundary
 
+For execution stalls, follow the [shared Harness recovery contract](harness-integration-guide.md#managed-task-recovery-context).
+An owning Leader may send the observed `reviewToken` to the existing
+`retry-execution` endpoint with the main task ID, generation and reason.
+This mode creates a BLOCKED submission for review and forbids replacement
+instructions. A stale token requires a fresh read. Omit the token only for
+an independently verified safe replacement.
+
 Ordinary single-team work uses `taskflow start_task`, not start_project.
 Create a Project only at an explicit user request. Do not infer Project creation
 from a request's complexity, number of Workers or a possible cross-team need;

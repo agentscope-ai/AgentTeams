@@ -32,6 +32,7 @@ type taskRetiredRun struct {
 }
 
 type taskExecution struct {
+	Guard        *executionGuard   `json:"guard,omitempty"`
 	ClaimedAt    string            `json:"claimed_at,omitempty"`
 	Interrupted  *taskOperation    `json:"interrupted_operation,omitempty"`
 	Verification *taskVerification `json:"verification,omitempty"`
@@ -69,6 +70,7 @@ type matrixReplyAttempt struct {
 }
 
 type taskCheckpoint struct {
+	failedBatch    bool                // derived only from validated evidence, never wire input
 	Version        uint64              `json:"version"`
 	CompletedSteps []string            `json:"completed_steps"`
 	RemainingSteps []string            `json:"remaining_steps"`
@@ -230,6 +232,10 @@ func recoveryStatus(task map[string]json.RawMessage) bool {
 	}
 	var execution taskExecution
 	if json.Unmarshal(task["execution"], &execution) != nil || execution.Generation == 0 {
+		return false
+	}
+	var report taskSubmission
+	if json.Unmarshal(task["task_submission"], &report) == nil && report.RecoveryIssue != nil && report.Generation == execution.Generation {
 		return false
 	}
 	if unresolvedOperation(execution.Checkpoint) {
@@ -473,7 +479,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		writeError(w, 400, "invalid execution request")
 		return
 	}
-	key, _, ok := h.project.resolveTaskMetaCommitKey(w, r, r.PathValue("id"))
+	key, team, ok := h.project.resolveTaskMetaCommitKey(w, r, r.PathValue("id"))
 	if !ok {
 		return
 	}
@@ -556,6 +562,36 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		return
 	}
 	sameProcess := execution.InstanceID == instance && execution.ProcessID == input.ProcessID
+	if input.Action == "preparation_failed" {
+		var child map[string]any
+		if !sameProcess || input.Checkpoint != nil || (status != "assigned" && status != "in_progress") ||
+			execution.State != "active" || unresolvedOperation(execution.Checkpoint) || json.Unmarshal(data, &child) != nil {
+			writeError(w, 409, "preparation failure no longer matches the claim")
+			return
+		}
+		if !canReportBlocker(child, execution) || coordinationString(child, "task_plan_id") == "" || execution.Interrupted != nil {
+			writeError(w, 409, "execution requires a different recovery path")
+			return
+		}
+		if execution.Guard == nil {
+			execution.Guard = &executionGuard{}
+		}
+		execution.Guard.Preparation++
+		if execution.Guard.Preparation < failureLimit {
+			task["execution"], _ = json.Marshal(execution)
+			next, _ := json.Marshal(task)
+			strict, ok := h.project.oss.(conditionalWriter)
+			if !ok || strict.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(data)) != nil {
+				writeMetaConflict(w)
+				return
+			}
+			httputil.WriteJSON(w, 200, map[string]any{"issue": executionProblem(execution)})
+			return
+		}
+		child["execution"] = execution
+		h.project.reportExecutionBlocker(w, r, key, team, data, child, execution, authzActor(caller), "", false)
+		return
+	}
 	spec, err := h.project.oss.GetObject(r.Context(), path.Dir(key)+"/spec.md")
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		writeError(w, 503, "task description unavailable")
@@ -635,6 +671,36 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		if err := h.validateCheckpoint(r.Context(), key, execution.Checkpoint, input.Checkpoint); err != nil {
 			writeError(w, 409, err.Error())
 			return
+		}
+		if warn, stop := execution.guardTool(input.Checkpoint); warn || stop {
+			if warn {
+				task["execution"], _ = json.Marshal(execution)
+				next, _ := json.Marshal(task)
+				strict, ok := h.project.oss.(conditionalWriter)
+				if !ok || strict.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(data)) != nil {
+					writeMetaConflict(w)
+					return
+				}
+				writeError(w, 409, toolWarning)
+				return
+			}
+			var child map[string]any
+			if json.Unmarshal(data, &child) != nil || status != "in_progress" {
+				writeError(w, 409, "execution changed")
+				return
+			}
+			h.project.reportExecutionBlocker(w, r, key, team, data, child, execution, authzActor(caller), "", true)
+			return
+		}
+		if op == nil && (status == "assigned" || status == "in_progress") && execution.observeTurn(input.Checkpoint, input.Action == "release") {
+			var child map[string]any
+			if json.Unmarshal(data, &child) == nil && canReportBlocker(child, execution) && coordinationString(child, "task_plan_id") != "" {
+				execution.Checkpoint = input.Checkpoint
+				execution.State = "released"
+				child["execution"] = execution
+				h.project.reportExecutionBlocker(w, r, key, team, data, child, execution, authzActor(caller), "", false)
+				return
+			}
 		}
 		if previous := execution.Checkpoint; previous == nil || previous.Delivery != "pending" {
 			execution.ReplyGeneration = 0

@@ -95,33 +95,48 @@ func (h *ProjectHandler) reconcileVerification(ctx context.Context, key string, 
 	if err != nil || main["status"] != "in_progress" || main["task_cancellation"] != nil || !taskReviewMembership(main, task) {
 		return true
 	}
+	caller := &authpkg.CallerIdentity{Role: v.Role, Username: v.Actor, Team: v.Team}
+	h.submitRecoveryBlocker(ctx, key, body, task, run, team, caller, fmt.Sprintf("Worker recovery could not confirm operation %s. Check the existing receipt, output or external state. Continue from confirmed work. Do not repeat an uncertain action. Request a human decision if required.", v.Operation))
+	return true
+}
+
+// Preserve the original execution and its evidence. The submission uses the
+// existing review outbox and never dispatches a replacement on its own.
+func (h *ProjectHandler) submitRecoveryBlocker(ctx context.Context, key string, body []byte, task map[string]any, run taskExecution, team string, caller *authpkg.CallerIdentity, summary string) bool {
+	id := path.Base(path.Dir(key))
 	strict, ok := h.oss.(conditionalWriter)
 	create, canCreate := h.oss.(createIfAbsentWriter)
 	if !ok || !canCreate {
-		return true
+		return false
 	}
-	input := taskSubmitRequest{Status: "BLOCKED", Summary: fmt.Sprintf("Worker recovery could not confirm operation %s. Check the existing receipt, output or external state. Continue from confirmed work. Do not repeat an uncertain action. Request a human decision if required.", v.Operation)}
+	input := taskSubmitRequest{Status: "BLOCKED", Summary: summary}
 	report := []byte(input.Summary)
 	hash := sha256.Sum256(report)
 	reportDigest := fmt.Sprintf("%x", hash)
 	blob := path.Join(path.Dir(key), "artifacts", reportDigest)
 	if err := create.PutObjectIfNoneMatchStrict(ctx, blob, report); err != nil {
 		if !errors.Is(err, oss.ErrPreconditionFailed) {
-			return true
+			return false
 		}
 		saved, err := h.oss.GetObject(ctx, blob)
 		if err != nil || sha256.Sum256(saved) != hash {
-			return true
+			return false
 		}
 	}
-	caller := &authpkg.CallerIdentity{Role: v.Role, Username: v.Actor, Team: v.Team}
 	canonical, _ := json.Marshal(input)
-	if _, err := recordTaskSubmission(task, team, id, run, input, fmt.Sprintf("%x", sha256.Sum256(canonical)), reportDigest, []string{}, caller); err != nil {
-		return true
+	submission, err := recordTaskSubmission(task, team, id, run, input, fmt.Sprintf("%x", sha256.Sum256(canonical)), reportDigest, []string{}, caller)
+	if err != nil {
+		return false
 	}
+	submission.RecoveryIssue = executionProblem(run)
+	task["task_submission"] = submission
 	next, err := json.Marshal(task)
 	if err == nil && len(next) <= taskMetaCommitMaxBytes && strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)) == nil {
+		if issue := submission.RecoveryIssue; issue != nil {
+			run.recordRecovery("blocker_review", issue.Kind)
+		}
 		h.flushTaskNotification(ctx, key, "submitted")
+		return true
 	}
-	return true
+	return false
 }

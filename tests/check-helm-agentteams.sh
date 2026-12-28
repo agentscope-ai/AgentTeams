@@ -25,6 +25,12 @@ grep -q 'app.kubernetes.io/name: agentteams' "${render}"
 
 echo "PASS: AgentTeams Helm release renders canonical resource names"
 
+# Pause/resume resolves a Loop with the controller-runtime cached client.
+controller_role="$(awk '/^# Source: agentteams\/templates\/controller\/rbac.yaml$/ {src=1} /^---/ {src=role=0} src && /^kind: Role$/ {role=1} role' "${render}")"
+grep -F -B1 -A1 'resources: ["loops"]' <<< "${controller_role}" | grep -Fq 'apiGroups: ["agentteams.io"]'
+grep -F -A1 'resources: ["loops"]' <<< "${controller_role}" | grep -Fq 'verbs: ["get", "list", "watch"]'
+echo "PASS: controller Role allows read-only Loop cache access"
+
 grep -qF '# Source: agentteams/templates/matrix/tuwunel-statefulset.yaml' "${render}"
 grep -qF '# Source: agentteams/templates/matrix/tuwunel-service.yaml' "${render}"
 

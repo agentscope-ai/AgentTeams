@@ -63,7 +63,7 @@ func TestAccountLifecycle(t *testing.T) {
 		if err := v1.AddToScheme(scheme); err != nil {
 			t.Fatal(err)
 		}
-		k, err := NewK8sBackend(K8sConfig{Namespace: "default", ControllerName: "ctl", AccountImages: map[string]string{RuntimeChatGPT: image}, AccountStorageClass: "standard", AccountSize: "1Gi", WorkerCPU: "100m", WorkerMemory: "128Mi"}, prefix, scheme)
+		k, err := NewK8sBackend(K8sConfig{Namespace: "default", ControllerName: "ctl", AccountImages: map[string]string{RuntimeChatGPT: image}, AccountStorageClass: "standard", AccountSize: "1Gi", WorkerCPU: "100m", WorkerMemory: "256Mi"}, prefix, scheme)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskbranch"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestObserveBranch(t *testing.T) {
@@ -38,7 +40,7 @@ func TestObserveBranch(t *testing.T) {
 	commit := func() { run("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-am", "test") }
 	commit()
 	s := taskbranch.Snapshot{Repo: "org/repo", Directory: "repo", Base: "main", BaseSHA: run("rev-parse", "HEAD")}
-	observe := func(files ...string) error { return observeBranch(context.Background(), root, "t1", &s, files) }
+	observe := func(files ...string) error { return observeBranch(context.Background(), root, "t1", &s, files, false) }
 	if observe() == nil {
 		t.Fatal("source branch accepted")
 	}
@@ -46,6 +48,47 @@ func TestObserveBranch(t *testing.T) {
 	if e := observe(); e != nil || s.Dirty || len(s.Files) != 0 || s.Head != s.BaseSHA {
 		t.Fatalf("initial: %+v %v", s, e)
 	}
+	t.Run("follow authorized tracked changes only", func(t *testing.T) {
+		for _, path := range []string{"missing", "*", "../repo", "."} {
+			if observeBranch(context.Background(), root, "t1", &s, []string{path}, true) == nil {
+				t.Fatalf("watched invalid path %s", path)
+			}
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		calls := 0
+		err := reportBranch(ctx, root, "t1", s, []string{"a file"}, 5*time.Second, time.Millisecond, func(next taskbranch.Snapshot) error {
+			calls++
+			switch calls {
+			case 1:
+				if next.Dirty || len(next.Files) > 0 {
+					t.Fatal("expected clean registration")
+				}
+				write("a file", "edited\n")
+			case 2:
+				if !next.Dirty || len(next.Files) != 1 || !strings.Contains(next.Files[0].Diff, "+edited") {
+					t.Fatal("missing live edit")
+				}
+				write("a file", "start\n")
+			case 3:
+				if next.Dirty || len(next.Files) > 0 {
+					t.Fatal("reverted change still visible")
+				}
+				run("switch", "-c", "other")
+			default:
+				t.Fatal("published a different branch")
+			}
+			return nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "branch changed") || calls != 3 {
+			t.Fatalf("%d %v", calls, err)
+		}
+		run("switch", "dev/t1")
+		cancel()
+		if err := reportBranch(ctx, root, "t1", s, nil, 5*time.Second, time.Millisecond, nil); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
 	write("a file", "new\n")
 	write(".env", "untracked\n")
 	if e := observe(); e != nil || !s.Dirty || len(s.Files) != 1 || s.Files[0].Diff != "" || s.Files[0].Additions != 1 || s.Files[0].Deletions != 1 {
@@ -65,5 +108,23 @@ func TestObserveBranch(t *testing.T) {
 	s.Directory = "../repo"
 	if observe() == nil {
 		t.Fatal("path traversal allowed")
+	}
+}
+
+func TestBranchSharingScopes(t *testing.T) {
+	t.Setenv("AGENTTEAMS_PROCESS_ID", "test")
+	for _, flags := range [][]string{
+		{"--watch-for", "5m", "--include-diff", "file"},
+		{"--watch-diff", "file"},
+		{"--watch-for", "2h"},
+		{"--watch-for", "-1s"},
+	} {
+		c := taskBranchCmd()
+		c.SilenceErrors = true
+		c.SilenceUsage = true
+		c.SetArgs(append([]string{"t1"}, flags...))
+		if err := c.Execute(); err == nil || !strings.Contains(err.Error(), "one report") {
+			t.Fatalf("unexpected scope %v: %v", flags, err)
+		}
 	}
 }

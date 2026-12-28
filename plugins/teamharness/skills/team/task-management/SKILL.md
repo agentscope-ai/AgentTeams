@@ -198,6 +198,12 @@ Check the returned task, worker, branch and HEAD against your assignment. Stop
 and report a mismatch. You share tracked change counts and a dirty flag by
 default. Add `--include-diff <relative-file>` only for a reviewed, non-sensitive
 change authorized for the team. Keep credentials and unreviewed content private.
+For an editing session, start the same command with `--watch-for 15m` before
+editing. Keep it running alongside your edits, monitor failures, stop it before
+handoff and verify a final one-shot report. It refreshes changed observations
+every five seconds. Only when the team explicitly permits **all subsequent
+edits** to a specific baseline file, add `--watch-diff <relative-file>`.
+Never convert one-time review permission into ongoing sharing.
 This observation does not transfer commits. For handoff, use the approved Git
 remote and have the receiver independently verify the exact reviewed SHA.
 If you lack that access, report the block before QA or publication. Never

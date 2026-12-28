@@ -114,7 +114,7 @@ spec:
                     empty inherits, else default (300).
                 subscription:
                   type: string
-                  enum: [chatgpt, antigravity, qoder]
+                  enum: [chatgpt, google-ai, qoder]
                   description: Account service used by this Harness. Omit for a gateway connection.
                 runtime:
                   type: string

@@ -473,3 +473,39 @@ func TestLoop_DeepCopy(t *testing.T) {
 		t.Fatalf("DeepCopy allocated nil status pointers: %+v", cpNil.Status)
 	}
 }
+
+// API fake clients skip CRD validation. Check the service enum against the same
+// registry that maps public Harness / service pairs to deployment profiles.
+func TestAccountServiceSchema(t *testing.T) {
+	for _, role := range []string{"workers", "managers"} {
+		doc := loadCRDDoc(t, "../../config/crd/"+role+".agentteams.io.yaml")
+		versions := doc["spec"].(map[string]any)["versions"].([]any)
+		for _, version := range versions {
+			fields := version.(map[string]any)["schema"]
+			for _, key := range []string{"openAPIV3Schema", "properties", "spec", "properties"} {
+				fields = fields.(map[string]any)[key]
+			}
+			values := func(field string) map[string]bool {
+				result := map[string]bool{}
+				for _, item := range fields.(map[string]any)[field].(map[string]any)["enum"].([]any) {
+					result[item.(string)] = true
+				}
+				return result
+			}
+			want := map[string]bool{}
+			runtimes := values("runtime")
+			for _, profile := range accountProfiles {
+				if role == "managers" && profile.workerOnly {
+					continue
+				}
+				want[profile.service] = true
+				if !runtimes[profile.harness] {
+					t.Errorf("%s missing Harness %s", role, profile.harness)
+				}
+			}
+			if got := values("subscription"); !reflect.DeepEqual(got, want) {
+				t.Errorf("%s subscription enum = %v, want %v", role, got, want)
+			}
+		}
+	}
+}

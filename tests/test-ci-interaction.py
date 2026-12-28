@@ -52,7 +52,16 @@ class MatrixReplyTests(unittest.TestCase):
     def test_immediate_reply_is_kept_with_explicit_pre_send_baseline(self):
         result = subprocess.run(['bash', '-c', r'''
 source tests/lib/matrix-client.sh
-matrix_read_messages() { echo '{"chunk":[{"sender":"@alice:test","type":"m.room.message","event_id":"$ready","content":{"body":"CURRENT_READY"}}]}'; }
+matrix_read_messages() {
+    cat <<'EVENTS'
+{"chunk":[
+  {"sender":"@alice:test","type":"m.room.message","event_id":"$ready",
+   "content":{"body":"CURRENT_READY"}},
+  {"sender":"@alice:test","type":"m.room.message","event_id":"$progress",
+   "content":{"body":"Thinking: reply CURRENT_READY","org.agentteams.progress_only":true}}
+]}
+EVENTS
+}
 sleep() { :; }
 matrix_wait_for_reply_matching token room @alice: CURRENT_READY 10 "" "" "" 600 ""
 '''], cwd=ROOT, capture_output=True, text=True, env={**os.environ,

@@ -826,6 +826,12 @@ Run Harness tests against the explicitly selected shared Core source, including 
 
 Polling recovery tests must supply a finite sequence of failures followed by success and an explicit test stop. Verify bounded backoff and preservation of the same process/state, rather than expecting the bridge to exit after three failures. A mocked sleep with a permanently failing poll can make a test spin indefinitely and does not demonstrate a runtime crash.
 
+### 多轮补充要求与历史恢复验收
+
+第一轮给出本次独有的默认值，要求成员只确认收到。等正式回复后，在同一房间另发一条补充要求，不重复默认值。思考过程和工具进度即使引用了确认词也不能算作回复。下载实际交付物，分别验证默认行为和追加行为，再替换默认值重复一次，排除固定答案和旧会话干扰。
+
+分别验证原生会话续接和从房间历史重建的路径。控制端在成功交付后可能回收输入正文。需要从 Matrix 恢复时，按持久化记录核对事件身份、发送者、时间、类型和内容摘要，继续执行原有房间和成员访问检查。已撤回、摘要不符或无权读取的内容不得进入模型输入，也不得把回收的正文写回台账。单条读取和批量读取都要覆盖。
+
 ### Docker Worker 项目执行与持久化工具验收
 
 订阅镜像要从官网安装器入口验证。Bash 和 PowerShell 分别覆盖显式镜像、升级恢复和本次覆盖。用实际安装的控制端创建成员，核对保存配置、控制端环境与容器镜像 ID。未配置专用镜像时，创建和切换必须在写入前返回缺失的配置项。确认新成员没有残留，原成员仍保留运行时与模型，其他已配置的订阅可以正常创建。登录链接、取消回执与登录后交付分别记录。

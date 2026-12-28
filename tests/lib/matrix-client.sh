@@ -341,7 +341,9 @@ matrix_wait_for_reply_matching() {
             ] as $msgs
             | ($msgs | map(.event_id) | index($baseline)) as $idx
             | (if $idx == null then $msgs else $msgs[0:$idx] end) | reverse
-            | .[] | "\(.event_id)\t\(.content.body | gsub("\n";" "))"
+            # Progress may quote the requested acknowledgment before the
+            # actual reply. Keep the baseline boundary, then skip display events.
+            | .[] | select(.content["org.agentteams.progress_only"] != true) | "\(.event_id)\t\(.content.body | gsub("\n";" "))"
         ' 2>/dev/null)
 
         if [ -z "${new_replies}" ]; then

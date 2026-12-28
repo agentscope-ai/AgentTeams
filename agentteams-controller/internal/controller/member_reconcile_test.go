@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -40,6 +41,58 @@ func TestWorkerImageUpgradeWaitsForRunningTaskAfterInboxDrains(t *testing.T) {
 			result, err := ReconcileMemberContainer(t.Context(), deps, member, &MemberState{ProvResult: &service.WorkerProvisionResult{}})
 			if err != nil || result.RequeueAfter <= 0 || len(wb.Calls.Delete) != 0 || len(wb.Calls.ProjectAuthToken) != 1 {
 				t.Fatalf("busy upgrade: result=%v err=%v deletes=%d token projections=%d", result, err, len(wb.Calls.Delete), len(wb.Calls.ProjectAuthToken))
+			}
+		})
+	}
+}
+
+func TestWorkerImageUpgradePendingMessage(t *testing.T) {
+	ctx := t.Context()
+	storage := ossfake.NewMemory()
+	store := &service.WorkerRuntimeStore{Storage: storage}
+	matrix := service.WorkerMatrixStore{Storage: storage}
+	start := service.WorkerStart{Runtime: "codex", InstanceID: "instance", ProcessID: "new"}
+	_, etag, err := matrix.Start(ctx, "alice", start, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := service.WorkerMatrixInput{RoomID: "!room:test", EventID: "$reply", Intent: "message", Work: &service.WorkerMatrixWork{Kind: "message"},
+		Input: service.WorkerMatrixContent{Sender: "@human:test", Type: "m.room.message", Content: map[string]any{"body": "check"}}}
+	state, _, err := matrix.Ingest(ctx, "alice", start, etag, service.WorkerMatrixConsumer{}, []service.WorkerMatrixInput{input}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := state.Pending[0]
+	saved, err := matrix.Input(ctx, "alice", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, execution string
+		busy, invalid   bool
+	}{
+		{"unclaimed", "", true, false},
+		{"running", `{"state":"active"}`, true, false},
+		{"unresolved", `{"state":"needs_verification"}`, true, false},
+		{"unsent", `{"state":"active","checkpoint":{"delivery":"pending"}}`, true, false},
+		{"delivered with stale state", `{"state":"active","checkpoint":{"delivery":"delivered"}}`, false, false},
+		{"completed", `{"state":"completed"}`, false, false},
+		{"failed", `{"state":"failed"}`, false, false},
+		{"cancelled", `{"state":"cancelled"}`, false, false},
+		{"unreadable", `{"checkpoint":42}`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saved.Execution = json.RawMessage(tc.execution)
+			data, err := json.Marshal(saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := storage.PutObject(ctx, "agents/alice/runtime/matrix/events/"+key+".json", data); err != nil {
+				t.Fatal(err)
+			}
+			busy, err := workerImageUpgradeBusy(ctx, store, "alice")
+			if (err != nil) != tc.invalid || (!tc.invalid && busy != tc.busy) {
+				t.Fatalf("busy=%v err=%v", busy, err)
 			}
 		})
 	}

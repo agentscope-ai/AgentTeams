@@ -45,7 +45,7 @@ func (s *WorkerMatrixStore) ReclaimHistory(ctx context.Context, name string, sta
 		if err != nil {
 			return err
 		}
-		pending, err := input.needsPending()
+		pending, err := input.NeedsPending()
 		if err != nil || pending {
 			continue
 		}

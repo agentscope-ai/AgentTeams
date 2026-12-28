@@ -2385,7 +2385,12 @@ func workerImageUpgradeBusy(ctx context.Context, store *service.WorkerRuntimeSto
 			return false, err
 		}
 		if input.Intent == "message" {
-			return true, nil
+			// A delivered reply may outlive its process in the pending index.
+			// Apply the same retirement rule as inbox recovery without mutating it.
+			if pending, err := input.NeedsPending(); err != nil || pending {
+				return true, err
+			}
+			continue
 		}
 		work := input.Work
 		if work == nil || input.NativeCommit != nil {

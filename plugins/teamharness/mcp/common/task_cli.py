@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 
 
 # Required fields, optional fields, and repeated flags. No caller-supplied
@@ -16,6 +17,8 @@ _ACTIONS = {
     "create": (("leader", "title"), ("spec", "inputId"), {"relatedInputIds": "related-input-id"}),
     "plan": (("nodes",), ("team", "overview", "workbenches"), {}),
     "recover_review": (("submissionId", "eventId"), ("team",), {}),
+    "retry_execution": (("team", "main", "generation", "reason"), ("instructions",), {}),
+    "request_blocker_review": (("team", "main", "generation", "reason", "reviewToken"), (), {}),
     "amend": (("spec", "note"), ("team", "replacementNodes", "remove"), {}),
     "rework": (("submissionId", "spec", "note"), ("team",), {}),
     "get": ((), ("team",), {}),
@@ -32,7 +35,7 @@ _ACTIONS = {
     "files_get": ((), ("team", "name", "artifactId", "version"), {}),
     "files_put": (("source", "name"), ("kind", "team", "optional"), {}),
 }
-_FLAGS = {"resolvedBy": "resolved-by", "resumeInput": "resume-input", "eventId": "event", "submissionId": "submission", "artifactId": "artifact", "replacementSpec": "replacement-spec", "inputId": "input-id"}
+_FLAGS = {"resolvedBy": "resolved-by", "resumeInput": "resume-input", "eventId": "event", "submissionId": "submission", "artifactId": "artifact", "replacementSpec": "replacement-spec", "inputId": "input-id", "reviewToken": "review-token"}
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _READ_ONLY_ACTIONS = {"get", "files_list", "files_read"}
 
@@ -53,7 +56,10 @@ TASK_SCHEMA = {
         "properties": {
             "action": {"type": "string", "enum": list(_ACTIONS)},
             "mode": {"type": "string", "enum": ["follow_up", "off"]},
-            "generation": {"type": "string", "description": "Current persist.generation for stopping a verified goal."},
+            "generation": {"type": "string", "description": "Observed executionGeneration for recovery or persist.generation for stopping a goal."},
+            "main": {"type": "string", "description": "Owning main Task ID for recovery."},
+            "reviewToken": {"type": "string", "description": "Current recovery.reviewToken from get."},
+            "instructions": {"type": "string", "description": "Changed method and evidence for a safe retry."},
             "goal": {"type": "string", "description": "The Human's goal, conditions, scope and restrictions in their own words. Omit when following the existing task."},
             "resolvedBy": {"type": "string", "description": "Leader amend only. For an already reviewed obsolete blocker, provide a completed successor execution ID from the same plan and a note explaining coverage. Omit spec."},
             "resumeInput": {"type": "string", "description": "Leader reject only. If the only blocker is one named main attachment, wait for that exact file and retry once. Omit replacementSpec."},
@@ -107,7 +113,7 @@ def schema(role: str) -> dict:
     """Present each runtime role's operations; API authorization remains final."""
     allowed = {
         "manager": {"create", "get", "cancel", "files_list", "files_read", "files_get"},
-        "leader": {"persist", "recover_review", "amend", "rework", "create", "plan", "get", "accept", "reject", "complete", "cancel", "force_finish", "files_list", "files_read", "files_get"},
+        "leader": {"persist", "recover_review", "retry_execution", "request_blocker_review", "amend", "rework", "create", "plan", "get", "accept", "reject", "complete", "cancel", "force_finish", "files_list", "files_read", "files_get"},
         "worker": {"begin", "get", "submit", "files_list", "files_read", "files_get", "files_put"},
         "remote-member": {"begin", "get", "submit", "files_list", "files_read", "files_get", "files_put"},
     }.get(role, set(_ACTIONS))
@@ -121,6 +127,7 @@ def schema(role: str) -> dict:
         )
     elif role == "leader":
         result["description"] = (
+            "Use request_blocker_review with the current reviewToken to preserve an uncertain interrupted operation for BLOCKED review. Use retry_execution only after confirming the old run stopped and replay is safe. "
             "In a Task room, enable or update persist on its main taskId only when the Human explicitly requests it. Use follow_up and preserve the original goal and conditions in goal. Never infer permission from monitoring. Use off for an explicit stop or verified goal attainment. Never change the goal from a scheduled turn. "
             "Use create for authorized work from your registered Team Admin in any non-Task conversation. "
             "Set leader to your own registered identity. Omit inputId for one input; for multiple inputs select only a current reference. "
@@ -183,7 +190,9 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
     if not binary:
         raise ValueError("task CLI unavailable in this runtime")
     argv = [binary, "task"]
-    if action == "recover_review":
+    if action in {"retry_execution", "request_blocker_review"}:
+        argv.append("retry-execution")
+    elif action == "recover_review":
         argv.append("recover-review")
     elif action == "force_finish":
         argv.append("complete")
@@ -411,6 +420,18 @@ def run(arguments: dict) -> dict:
     else:
         import task_canonical
     result = task_canonical.run(arguments, call, validate=_validate_mutation)
+    if (arguments.get("action") == "begin" and result.get("ok") is False
+            and os.getenv("AGENTTEAMS_PROCESS_ID") and arguments.get("taskId")):
+        try:
+            # Standalone native bridges run this script outside the supervisor's Python path.
+            lib = "/opt/agentteams/scripts/lib"
+            if lib not in sys.path and Path(lib).is_dir():
+                sys.path.insert(0, lib)
+            from task_recovery import Recovery
+            Recovery().preparation_failed(arguments["taskId"], arguments.get("team"))
+        except (ImportError, OSError, ValueError, KeyError):
+            # Keep the original failure. A stale claim cannot report for its successor.
+            result = {**result, "recoveryReportPending": True}
     if optional and result.get("ok") is False:
         return _skip_optional_upload(result)
     return result

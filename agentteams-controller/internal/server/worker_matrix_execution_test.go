@@ -22,6 +22,7 @@ import (
 )
 
 type matrixExecutionFixture struct {
+	team    string
 	t       *testing.T
 	h       *WorkerMatrixHandler
 	storage *ossfake.Memory
@@ -69,7 +70,7 @@ func (f *matrixExecutionFixture) call(action string, cp *taskCheckpoint) *httpte
 		}
 	}
 	body, _ := json.Marshal(map[string]any{"action": action, "instance_id": f.start.InstanceID, "process_id": f.start.ProcessID, "generation": execution.Generation, "checkpoint": cp})
-	r := withCaller(httptest.NewRequest(http.MethodPost, "/api/v1/runtime/matrix/events/"+f.key+"/execution", strings.NewReader(string(body))), &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alice"})
+	r := withCaller(httptest.NewRequest(http.MethodPost, "/api/v1/runtime/matrix/events/"+f.key+"/execution", strings.NewReader(string(body))), &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alice", Team: f.team})
 	r.SetPathValue("key", f.key)
 	r.Header.Set("X-AgentTeams-Process-ID", f.start.ProcessID)
 	r.Header.Set("If-Match", etag)

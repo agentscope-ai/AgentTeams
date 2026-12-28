@@ -126,12 +126,12 @@ func (h *ProjectHandler) GetTaskResource(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	resource := publicTaskResource(id, team, record)
-	if resource.Kind == "execution" && resource.Status == "in_progress" {
+	if resource.Kind == "execution" && (resource.Status == "in_progress" || resource.Status == "assigned") {
 		var execution taskExecution
 		raw, _ := json.Marshal(record["execution"])
 		if json.Unmarshal(raw, &execution) == nil {
 			resource.ExecutionGeneration = execution.Generation
-			if execution.Generation > 0 {
+			if execution.Generation > 0 || stalledIssue(record, execution) != nil {
 				resource.Recovery = executionRecoveryContext(record, execution)
 			}
 		}
@@ -327,18 +327,27 @@ func publicTaskResource(id, team string, record map[string]any) taskResource {
 // Expose task-level facts without native process IDs, tool arguments, storage
 // keys or checkpoint contents. Evidence is a snapshot of this generation only.
 type executionRecoveryView struct {
-	State               string `json:"state"`
-	ClaimedAt           string `json:"claimedAt,omitempty"`
-	CheckpointAt        string `json:"checkpointAt,omitempty"`
-	OperationPending    bool   `json:"operationPending"`
-	ResultSaved         bool   `json:"resultSaved"`
-	Delivery            string `json:"delivery,omitempty"`
-	ObservedProgress    string `json:"observedProgress,omitempty"`
-	PreviousGenerations int    `json:"previousGenerations"`
+	Issue               *executionIssue `json:"issue,omitempty"`
+	ReviewToken         string          `json:"reviewToken,omitempty"`
+	Interrupted         bool            `json:"interrupted,omitempty"`
+	State               string          `json:"state"`
+	ClaimedAt           string          `json:"claimedAt,omitempty"`
+	CheckpointAt        string          `json:"checkpointAt,omitempty"`
+	OperationPending    bool            `json:"operationPending"`
+	ResultSaved         bool            `json:"resultSaved"`
+	Delivery            string          `json:"delivery,omitempty"`
+	ObservedProgress    string          `json:"observedProgress,omitempty"`
+	PreviousGenerations int             `json:"previousGenerations"`
 }
 
 func executionRecoveryContext(record map[string]any, execution taskExecution) *executionRecoveryView {
 	view := &executionRecoveryView{State: execution.State, ClaimedAt: execution.ClaimedAt, PreviousGenerations: len(execution.RetiredRuns), OperationPending: unresolvedOperation(execution.Checkpoint) || execution.Interrupted != nil || execution.Verification != nil}
+	view.Interrupted = execution.Interrupted != nil
+	if execution.Generation == 0 && record["status"] == "assigned" {
+		view.State = "unclaimed"
+	}
+	view.Issue = stalledIssue(record, execution)
+	view.ReviewToken = blockerReviewToken(record, execution)
 	if cp := execution.Checkpoint; cp != nil {
 		view.CheckpointAt = cp.SavedAt
 		view.ResultSaved = cp.Result != nil

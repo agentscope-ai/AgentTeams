@@ -96,6 +96,9 @@ func validateWorkCheckpoint(ctx context.Context, store oss.StorageClient, key, a
 		if int64(len(data)) != artifact.Size || hex.EncodeToString(sum[:]) != artifact.SHA256 {
 			return fmt.Errorf("artifact digest mismatch: %s", artifact.Key)
 		}
+		if unresolvedOperation(old) && cp.Operation != nil && cp.Operation.Evidence == artifact.Key {
+			cp.failedBatch = failedBatch(old.Operation, data)
+		}
 	}
 	if cp.Delivery != "" && cp.Delivery != "pending" && cp.Delivery != "delivered" {
 		return fmt.Errorf("invalid delivery state")

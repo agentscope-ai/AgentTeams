@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskblob"
@@ -55,6 +56,11 @@ func (h *ProjectHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.URL.Query().Get("name")
 	if identity := r.URL.Query().Get("artifactId"); strings.HasPrefix(identity, mainInputRef) {
+		if caller := authpkg.CallerFromContext(r.Context()); caller == nil ||
+			(caller.Role == authpkg.RoleWorker && !h.mainInputAssignee(r, record["tasks"], caller)) {
+			writeError(w, 404, "task input not found")
+			return
+		}
 		prefix := mainInputPrefix(body, candidateTeam(metaKey), id)
 		decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(identity, mainInputRef))
 		if prefix == "" || err != nil || !validTaskFileName(string(decoded)) || (name != "" && name != string(decoded)) || r.URL.Query().Get("version") == "" {
@@ -244,4 +250,25 @@ func (h *ProjectHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(name)}))
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, data.Reader())
+}
+
+// A team match alone does not assign a Worker to the source material.
+func (h *ProjectHandler) mainInputAssignee(r *http.Request, raw json.RawMessage, caller *authpkg.CallerIdentity) bool {
+	var nodes []map[string]json.RawMessage
+	if json.Unmarshal(raw, &nodes) != nil {
+		return false
+	}
+	for _, node := range nodes {
+		var status, id string
+		if json.Unmarshal(node["task_id"], &id) != nil || id == "" || node["task_cancellation"] != nil {
+			continue
+		}
+		if v, ok := node["status"]; ok && (json.Unmarshal(v, &status) != nil || (status != "assigned" && status != "in_progress")) {
+			continue
+		}
+		if taskAssignedTo(node, caller.Username, caller.WorkerName, caller.MatrixUserID) || h.recovery != nil && h.recovery.owns(r.Context(), caller, node) {
+			return true
+		}
+	}
+	return false
 }

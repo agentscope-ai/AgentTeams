@@ -25,6 +25,12 @@ grep -q 'app.kubernetes.io/name: agentteams' "${render}"
 
 echo "PASS: AgentTeams Helm release renders canonical resource names"
 
+# Pause/resume resolves a Loop with the controller-runtime cached client.
+controller_role="$(awk '/^# Source: agentteams\/templates\/controller\/rbac.yaml$/ {src=1} /^---/ {src=role=0} src && /^kind: Role$/ {role=1} role' "${render}")"
+grep -F -B1 -A1 'resources: ["loops"]' <<< "${controller_role}" | grep -Fq 'apiGroups: ["agentteams.io"]'
+grep -F -A1 'resources: ["loops"]' <<< "${controller_role}" | grep -Fq 'verbs: ["get", "list", "watch"]'
+echo "PASS: controller Role allows read-only Loop cache access"
+
 grep -qF '# Source: agentteams/templates/matrix/tuwunel-statefulset.yaml' "${render}"
 grep -qF '# Source: agentteams/templates/matrix/tuwunel-service.yaml' "${render}"
 
@@ -342,3 +348,14 @@ if ! grep -qE "storage.provider=s3 requires storage.mode=existing|unsupported st
 fi
 
 echo "PASS: s3 provider failure modes fail the render with explicit errors"
+
+# The local Higress mode silently omits resources, even if limits are set.
+helm template agentteams "${CHART}" -f "${CHART}/values-aliyun.yaml" "${COMMON_ARGS[@]}" > "${upg_render}"
+test "$(grep -Fc 'storageClassName: "alicloud-disk-topology-alltype"' "${upg_render}")" -eq 2
+awk '
+  /^# Source:/ { core = /higress-core\/templates\/(controller-)?deployment.yaml$/ }
+  core && /^ +limits:$/ { limits++ }
+  /^  type: LoadBalancer$/ { public_lb = 1 }
+  END { exit !(limits == 3 && !public_lb) }
+' "${upg_render}"
+echo "PASS: ACS profile binds both data volumes and sizes all three Higress core containers without a public load balancer"

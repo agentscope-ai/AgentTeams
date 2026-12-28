@@ -44,6 +44,12 @@ helm version
 
 建议至少为首次体验准备 4 核 CPU、8 GiB 内存和 20 GiB 可动态分配存储。实际资源需求取决于 Worker 数量、runtime 和任务类型；并行 Worker、浏览器自动化或构建任务通常需要更多资源。
 
+### 在阿里云 ACS 上首次安装
+
+先启用集群 DNS（如托管 CoreDNS），并从集群内验证 `kubernetes.default.svc.cluster.local` 可以解析。仅使用 VPC DNS 时，Pod 可能已启动，但 Controller 无法找到 MinIO 和 Matrix。在已有集群上补装 DNS 后，检查旧 Pod 的 `/etc/resolv.conf`，按需滚动重建受影响的工作负载。
+
+如果没有默认存储类，请先执行 `kubectl get sc alicloud-disk-topology-alltype`。该存储类可用时，可在下方源码安装命令的自定义 values 参数前加上 `-f helm/agentteams/values-aliyun.yaml`。示例为 Matrix 和 MinIO 分别申请 20 GiB 和 40 GiB，并显式设置 Higress 容器资源，网关保持 ClusterIP。请根据负载调整。不要用该示例直接替换已有 StatefulSet 的卷模板。
+
 ## 3. 先确定部署方案
 
 ### 3.1 基础设施组合
@@ -520,12 +526,16 @@ kubectl get pods -n agentteams-system -l agentteams.io/role=standalone
 
 熟悉 CRD 后，也可以直接应用 YAML：
 
+直接提交 Worker 时，`agentteams.io/controller` 必须匹配目标 Controller 的 `AGENTTEAMS_CONTROLLER_NAME`。以下示例使用默认 Release 名 `agentteams`。如果自定义了 Release 名，请检查目标 Deployment 中的环境变量。缺少此标签时 Kubernetes 仍会保存 Worker，但 Controller 不会创建 Pod。
+
 ```yaml
 apiVersion: agentteams.io/v1beta1
 kind: Worker
 metadata:
   name: alice
   namespace: agentteams-system
+  labels:
+    agentteams.io/controller: agentteams-controller
 spec:
   model: gpt-5.4
   runtime: qwenpaw

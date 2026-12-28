@@ -34,6 +34,10 @@ rules:
   - apiGroups: ["agentteams.io"]
     resources: ["workers/status", "teams/status", "humans/status", "managers/status"]
     verbs: ["get", "update", "patch"]
+  # Pause/resume reads Loop metadata through the controller-runtime cache.
+  - apiGroups: ["agentteams.io"]
+    resources: ["loops"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

@@ -1,0 +1,37 @@
+# Optional ACS starting point for a small, self-managed installation.
+# Apply before your own values. Check StorageClass availability and size limits
+# before first install. Existing StatefulSet volume templates are immutable.
+matrix:
+  tuwunel:
+    persistence:
+      storageClassName: alicloud-disk-topology-alltype
+      size: 20Gi
+    resources:
+      limits:
+        cpu: 500m
+        memory: 1Gi
+storage:
+  minio:
+    persistence:
+      storageClassName: alicloud-disk-topology-alltype
+      size: 40Gi
+
+# ACS sizes Pods from container limits. Size both containers in the
+# Higress controller Pod and the separate gateway Pod explicitly.
+higress:
+  # Higress suppresses resource settings in local mode. Keep its Service private.
+  global:
+    local: false
+  higress-core:
+    controller:
+      resources:
+        requests: {cpu: 250m, memory: 512Mi}
+        limits: {cpu: 500m, memory: 1Gi}
+    pilot:
+      resources:
+        requests: {cpu: 250m, memory: 512Mi}
+        limits: {cpu: 500m, memory: 1Gi}
+    gateway:
+      resources:
+        requests: {cpu: 250m, memory: 512Mi}
+        limits: {cpu: 500m, memory: 1Gi}

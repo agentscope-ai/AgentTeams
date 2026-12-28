@@ -217,13 +217,19 @@ func TestTaskReviewRecoversCommittedDecisionAfterParentWriteFailure(t *testing.T
 }
 
 func TestTaskReviewApprovalUsesTrustedResolvedFieldsAndRejectsSelfApproval(t *testing.T) {
-	for _, scenario := range []string{"approved", "display-only", "self", "self-matrix-alias", "self-runtime-alias", "wrong-channel", "unresolved"} {
+	for _, scenario := range []string{"approved", "resolved-approve", "resolved-deny", "resolved-freeform", "display-only", "self", "self-matrix-alias", "self-runtime-alias", "wrong-channel", "unresolved"} {
 		t.Run(scenario, func(t *testing.T) {
 			h, store, caller, submission := taskReviewFixture(t)
 			key := "teams/alpha/shared/tasks/t1/meta.json"
 			child, _ := h.coordination.read(t.Context(), key)
 			record := map[string]any{"kind": "approval", "resolved": true, "resolvedRole": "human", "resolvedActor": "human:alice", "resolvedVia": "dashboard"}
 			switch scenario {
+			case "resolved-approve":
+				record["resolution"] = "approve"
+			case "resolved-deny":
+				record["resolution"] = "deny"
+			case "resolved-freeform":
+				record["resolution"] = "looks good to me"
 			case "display-only":
 				delete(record, "resolvedActor")
 				record["resolvedBy"] = "human:alice"
@@ -242,7 +248,7 @@ func TestTaskReviewApprovalUsesTrustedResolvedFieldsAndRejectsSelfApproval(t *te
 			putTask(store, key, child)
 			w := callTaskReview(h, caller, submission, "Validated business criteria", true)
 			want := 409
-			if scenario == "approved" {
+			if scenario == "approved" || scenario == "resolved-approve" {
 				want = 200
 			}
 			if w.Code != want {

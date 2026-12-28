@@ -16,8 +16,10 @@ import (
 //
 // The worker records in-flight attention requests (approval / decision /
 // escalation) into the per-task meta.json `attention` list (TeamHarness
-// taskflow request_attention); the answer still goes to the Task room as a
-// human Matrix message, never through the controller. This endpoint is the
+// taskflow request_attention). The dashboard answers them through the
+// task-level resolve endpoint (POST /api/v1/tasks/{id}/attention/resolve; the
+// legacy project-scoped write endpoint was retired), while a human Matrix
+// reply in the Task room remains a valid answer. This endpoint is the
 // read-only aggregate that lets the workbench pop the unanswered questions:
 // same team scope and 404/409/403 semantics as GetProjectSignalEvents,
 // filtered to the project's graph tasks.

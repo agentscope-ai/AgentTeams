@@ -196,3 +196,26 @@ class FileActivityTests(unittest.TestCase):
         self.assertEqual([t['path'] for t in targets],
                          ['目录/' + '长' * 200 + str(i) for i in range(32 - len(targets), 32)])
         self.assertNotIn('branch', targets[0])
+
+    @unittest.skipUnless(sys.platform == 'linux', 'inotify')
+    def test_separate_callbacks_preserve_write_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def query(operation, **kwargs):
+                data = dict(operation=operation, project=directory, **kwargs)
+                return json.loads(subprocess.check_output(
+                    [sys.executable, activity.__file__], input=json.dumps(data, sort_keys=True),
+                    text=True, timeout=3))
+
+            root = activity.Path(directory)
+            for name in ('z', 'attr', 'clock', 'a'):
+                (root / name).write_text('abc')
+                os.utime(root / name, (100, 100))
+            before = query('before')
+            (root / 'z').write_text('xyz')
+            os.utime(root / 'z', (100, 100))
+            os.utime(root / 'clock', (100, 100))
+            (root / 'attr').chmod(0o400)
+            report = query('after', before=before)
+            self.assertEqual(report['file_activity']['path'], 'z')
+            self.assertNotIn('additional_files', report)
+            self.assertEqual(query('after', before=before), {})

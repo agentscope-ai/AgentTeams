@@ -29,6 +29,10 @@ type Gateway struct {
 	Client *Client
 	Health *HealthCache
 	Now    func() time.Time
+
+	// HealthAudience is shared by all callers, including status checks without claims.
+	// Leave it empty for services that use legacy signing.
+	HealthAudience string
 }
 
 func NewGateway(client *Client) *Gateway {
@@ -547,11 +551,14 @@ func (g *Gateway) proxyWithQuery(w http.ResponseWriter, r *http.Request, method,
 	_, _ = w.Write(raw)
 }
 
-func (g *Gateway) Healthy(ctx context.Context, claims Claims) error {
+func (g *Gateway) Healthy(ctx context.Context, _ Claims) error {
 	if g.Health == nil {
 		return fmt.Errorf("taskforge: health cache is not configured")
 	}
-	healthClaims := Claims{ActorType: ActorSystem, ActorID: "controller", IssuedAt: g.now().Unix()}
+	healthClaims := Claims{
+		ActorType: ActorSystem, ActorID: "controller",
+		Audience: g.HealthAudience, IssuedAt: g.now().Unix(),
+	}
 	status, err := g.Health.Check(ctx, healthClaims)
 	if err != nil {
 		return err

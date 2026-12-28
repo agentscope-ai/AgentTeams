@@ -143,6 +143,7 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	if gw == nil {
 		return
 	}
+	gw.HealthAudience = claimsAudience
 	h := withTaskForgeClaims(gw.Handler(), claimsAudience)
 	id := func(r *http.Request) string { return r.PathValue("id") }
 	name := func(r *http.Request) string { return r.PathValue("name") }

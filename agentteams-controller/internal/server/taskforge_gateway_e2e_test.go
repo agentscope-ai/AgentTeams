@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
@@ -33,23 +34,19 @@ type stubTaskForge struct {
 	auth    string
 	sigOK   bool
 	headers http.Header
+	probes  []taskforge.Claims
 }
 
 func newStubTaskForge(t *testing.T) (*stubTaskForge, *httptest.Server) {
 	t.Helper()
+	return newStubTaskForgeForAudience(t, "agentteams-service")
+}
+
+func newStubTaskForgeForAudience(t *testing.T, audience string) (*stubTaskForge, *httptest.Server) {
+	t.Helper()
 	s := &stubTaskForge{}
 	s.healthy.Store(true)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/internal/v1/healthz" {
-			if !s.healthy.Load() {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
-			return
-		}
-		s.calls.Add(1)
-		raw, _ := io.ReadAll(r.Body)
 		issued, _ := strconv.ParseInt(r.Header.Get("X-Atf-Issued-At"), 10, 64)
 		cl := taskforge.Claims{
 			Audience:   r.Header.Get("X-Atf-Audience"),
@@ -65,6 +62,23 @@ func newStubTaskForge(t *testing.T) (*stubTaskForge, *httptest.Server) {
 			Human:      r.Header.Get("X-Atf-Human") == "1",
 		}
 		sigOK := taskforge.Sign(e2eClaimsSecret, cl) == r.Header.Get("X-Atf-Signature")
+		if r.URL.Path == "/internal/v1/healthz" {
+			if !sigOK || cl.Audience != audience {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			s.mu.Lock()
+			s.probes = append(s.probes, cl)
+			s.mu.Unlock()
+			if !s.healthy.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+			return
+		}
+		s.calls.Add(1)
+		raw, _ := io.ReadAll(r.Body)
 		s.mu.Lock()
 		s.path, s.method, s.query = r.URL.Path, r.Method, r.URL.RawQuery
 		s.body, s.auth, s.sigOK = string(raw), r.Header.Get("Authorization"), sigOK
@@ -97,9 +111,11 @@ func newStubTaskForge(t *testing.T) (*stubTaskForge, *httptest.Server) {
 	return s, up
 }
 
+const e2eAudience = "custom-service"
+
 func newTaskForgeE2E(t *testing.T, cutover, routesCutover bool) (*stubTaskForge, *httptest.Server) {
 	t.Helper()
-	stub, up := newStubTaskForge(t)
+	stub, up := newStubTaskForgeForAudience(t, e2eAudience)
 	client, err := taskforge.NewClient(up.URL, e2eClaimsSecret)
 	if err != nil {
 		t.Fatalf("client: %v", err)
@@ -118,7 +134,7 @@ func newTaskForgeE2E(t *testing.T, cutover, routesCutover bool) (*stubTaskForge,
 		Client: k8s, Namespace: "default", KubeMode: "embedded",
 		AuthMw: mw, TaskForgeGateway: gw, TaskForgeTaskListCutover: cutover,
 		TaskForgeRoutesCutover:  routesCutover,
-		TaskForgeClaimsAudience: "agentteams-service",
+		TaskForgeClaimsAudience: e2eAudience,
 	})
 	ts := httptest.NewServer(srv.Mux)
 	t.Cleanup(ts.Close)
@@ -323,7 +339,7 @@ func TestTaskForgeGatewayE2E_Unhealthy(t *testing.T) {
 }
 
 func TestTaskForgeGatewayE2E_Status(t *testing.T) {
-	_, ts := newTaskForgeE2E(t, true, false)
+	stub, ts := newTaskForgeE2E(t, true, false)
 	resp, body := e2eDo(t, ts, http.MethodGet, "/api/v1/runner-modules/taskforge/status", nil, map[string]string{"token": "1"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d body=%s", resp.StatusCode, body)
@@ -332,8 +348,72 @@ func TestTaskForgeGatewayE2E_Status(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &out); err != nil {
 		t.Fatalf("status body: %v", err)
 	}
-	if out["enabled"] != true || out["protocol"] != "v1" {
+	if out["enabled"] != true || out["protocol"] != "v1" || out["healthy"] != true {
 		t.Fatalf("status body = %s", body)
+	}
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	if len(stub.probes) != 1 || stub.probes[0].Audience != e2eAudience || stub.probes[0].TokenJTI == "" {
+		t.Fatalf("status probe = %+v", stub.probes)
+	}
+}
+
+func TestTaskForgeGatewayE2E_HealthClaims(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		audience string
+	}{
+		{"legacy", ""},
+		{"configured", "custom-service"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub, up := newStubTaskForgeForAudience(t, tc.audience)
+			client, err := taskforge.NewClient(up.URL, e2eClaimsSecret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gw := taskforge.NewGateway(client)
+			gw.HealthAudience = tc.audience
+			start := time.Unix(100, 0)
+			now := start
+			gw.Now = func() time.Time { return now }
+			gw.Health.Now = gw.Now
+			caller := taskforge.Claims{
+				ActorType: taskforge.ActorHuman, ActorID: "admin", Human: true,
+				TeamID: "team-a", ProjectUID: "p1", OnBehalfOf: "user",
+				Audience: "other", TokenJTI: "caller",
+			}
+			// The status request shares the first probe. The third request falls on the TTL boundary.
+			for _, cl := range []taskforge.Claims{caller, {}, caller} {
+				if err := gw.Healthy(t.Context(), cl); err != nil {
+					t.Fatal(err)
+				}
+				now = now.Add(gw.Health.TTL / 2)
+			}
+			stub.mu.Lock()
+			defer stub.mu.Unlock()
+			if len(stub.probes) != 2 {
+				t.Fatalf("probes = %d, want 2", len(stub.probes))
+			}
+			for i, probe := range stub.probes {
+				want := taskforge.Claims{
+					ActorType: taskforge.ActorSystem, ActorID: "controller", Audience: tc.audience,
+					IssuedAt: start.Add(time.Duration(i) * gw.Health.TTL).Unix(),
+				}
+				if tc.audience != "" {
+					if probe.TokenJTI == "" || probe.TokenJTI == caller.TokenJTI {
+						t.Fatalf("probe %d did not get its own JTI", i)
+					}
+					want.TokenJTI = probe.TokenJTI
+				}
+				if probe != want {
+					t.Fatalf("probe %d = %+v, want %+v", i, probe, want)
+				}
+			}
+			if tc.audience != "" && stub.probes[0].TokenJTI == stub.probes[1].TokenJTI {
+				t.Fatal("health probe reused the previous JTI after cache expiry")
+			}
+		})
 	}
 }
 

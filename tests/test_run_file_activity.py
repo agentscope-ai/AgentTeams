@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -99,6 +100,74 @@ class FileActivityTests(unittest.TestCase):
             (root / 'module.py').write_text('updated again')
             self.assertEqual(watch.finish('edit', succeeded=True), ['module.py'])
             self.assertEqual(watch.finish('edit', succeeded=True), [])
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux write events')
+    def test_restored_mtime_only_reports_the_written_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = activity.Path(directory)
+            folder = root / '输出'
+            folder.mkdir()
+            for name in ('changed', 'read', 'attr', 'opened', 'clock', '.hidden', 'ignored.tmp'):
+                (folder / name).write_text('before')
+                os.utime(folder / name, (100, 100))
+            watch = activity.OutputChanges(root)
+            watch.start('cmd', command=True)
+            for name in ('changed', '.hidden', 'ignored.tmp'):
+                (folder / name).write_text('inside')
+                os.utime(folder / name, (100, 100))
+            (folder / 'read').read_bytes()
+            (folder / 'attr').chmod(0o400)
+            (folder / 'opened').open('r+b').close()
+            os.utime(folder / 'clock', (100, 100))
+            self.assertEqual(watch.finish('cmd', succeeded=True), ['输出/changed'])
+            watch.start('next', command=True)
+            self.assertEqual(watch.finish('next', succeeded=True), [])
+
+    def test_write_events_do_not_survive_failure_overlap_or_removal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = activity.Path(directory)
+            path = root / 'a'
+            path.write_text('before')
+            watch = activity.OutputChanges(root)
+            for kind in ('failed', 'overlap', 'removed'):
+                watch.start(kind, command=True)
+                path.write_text('inside')
+                if kind == 'overlap':
+                    watch.start('edit', command=False)
+                    self.assertEqual(watch.finish('edit', succeeded=True), [])
+                if kind == 'removed':
+                    path.unlink()
+                self.assertEqual(watch.finish(kind, succeeded=kind != 'failed'), [])
+                watch.start('clean', command=True)
+                self.assertEqual(watch.finish('clean', succeeded=True), [])
+
+    def test_event_limit_keeps_metadata_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = activity.Path(directory)
+            path = root / 'file'
+            path.write_text('a')
+            watch = activity.OutputChanges(root)
+            with patch.object(activity._WriteEvents, 'open', return_value=None):
+                watch.start('cmd', command=True)
+                path.write_text('new size')
+                self.assertEqual(watch.finish('cmd', succeeded=True), ['file'])
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux write events')
+    def test_write_watch_is_released_on_overlap_and_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = activity.Path(directory)
+            (root / 'file').touch()
+            watch = activity.OutputChanges(root)
+            watch.start('first', command=True)
+            events = watch.events
+            watch.start('overlap', command=True)
+            self.assertFalse(events.close.alive)
+            watch.finish('first', succeeded=True)
+            watch.finish('overlap', succeeded=True)
+            watch.start('second', command=True)
+            events = watch.events
+            watch.finish('second', succeeded=False)
+            self.assertFalse(events.close.alive)
 
     def test_one_checkout_probe_per_directory_per_patch(self):
         with tempfile.TemporaryDirectory() as root:

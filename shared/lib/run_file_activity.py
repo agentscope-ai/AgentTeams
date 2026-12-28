@@ -3,6 +3,7 @@ import json
 import os
 import re
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -10,6 +11,7 @@ from contextvars import ContextVar
 from functools import lru_cache
 from itertools import islice
 from pathlib import Path
+from weakref import finalize
 
 from run_progress import progress_value as bounded
 
@@ -118,6 +120,60 @@ def text_layout(arguments):
     return {}
 
 
+class _WriteEvents:
+    """Optional Linux evidence for writes hidden by restoring the timestamp."""
+
+    # File watches have no variable-length name. Never subscribe to a directory
+    # tree, capture file contents, or depend on an event loop while the tool runs.
+    _event = struct.Struct("iIII")
+    _modify = 0x00000002
+    _dont_follow = 0x02000000
+
+    @classmethod
+    def open(cls):
+        if sys.platform != 'linux':
+            return None
+        try:
+            import ctypes
+            libc = ctypes.CDLL(None)
+            add = libc.inotify_add_watch
+            fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        except (ImportError, AttributeError, OSError):
+            return None
+        return cls(fd, add) if fd >= 0 else None
+
+    def __init__(self, fd, add):
+        self.fd = fd
+        self.close = finalize(self, os.close, fd)
+        self.add = add
+        self.paths = {}
+
+    def track(self, parent, name, path):
+        # Resolve relative to the scanned directory, never follow a swapped link.
+        target = os.fsencode(f'/proc/self/fd/{parent}/{name}')
+        wd = self.add(self.fd, target, self._modify | self._dont_follow)
+        if wd >= 0:
+            self.paths[wd] = path
+
+    def modified(self):
+        # A single bounded nonblocking read. Fall back to the metadata diff
+        # when the queue is full, unavailable or contains unexpected records.
+        limit = 1024 * self._event.size
+        try:
+            data = os.read(self.fd, limit)
+        except OSError:
+            return set()
+        if len(data) == limit or len(data) % self._event.size:
+            return set()
+        paths = set()
+        for wd, mask, _, length in self._event.iter_unpack(data):
+            if length or wd not in self.paths:
+                return set()
+            if mask & self._modify:
+                paths.add(self.paths[wd])
+        return paths
+
+
 class OutputChanges:
     """Observe metadata in one isolated task output directory, never shell text."""
 
@@ -126,8 +182,9 @@ class OutputChanges:
         self.disabled = not self.root.is_absolute() or self.root == self.root.parent
         self.active = set()
         self.before = None
+        self.events = None
 
-    def _scan(self):
+    def _scan(self, events=None):
         if self.disabled:
             return None
         deadline = time.monotonic() + 0.015
@@ -163,6 +220,8 @@ class OutputChanges:
                                     return
                         elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                             files[path] = (info.st_ino, info.st_size, info.st_mtime_ns)
+                            if events:
+                                events.track(fd, child, path)
             finally:
                 os.close(fd)
 
@@ -176,7 +235,14 @@ class OutputChanges:
         # Overlapping commands or native edits cannot be attributed safely.
         if key in self.active:
             return
-        self.before = self._scan() if command and not self.active else None
+        if self.events:
+            self.events.close()
+        single = command and not self.active and not self.disabled
+        self.events = _WriteEvents.open() if single else None
+        self.before = self._scan(self.events) if single else None
+        if self.events and not self.before:
+            self.events.close()
+            self.events = None
         self.active.add(key)
 
     def finish(self, key, *, succeeded):
@@ -184,12 +250,18 @@ class OutputChanges:
             return []
         self.active.remove(key)
         before, self.before = self.before, None
+        events, self.events = self.events, None
+        try:
+            written = events.modified() if events and succeeded else set()
+        finally:
+            if events:
+                events.close()
         if before is None or not succeeded:
             return []
         after = self._scan()
         if after is None:
             return []
-        changed = [path for path, value in after.items() if before.get(path) != value]
+        changed = [path for path, value in after.items() if before.get(path) != value or path in written]
         # The workbench follows the last target in a multi-file receipt.
         return sorted(changed, key=lambda p: (after[p][-1], p))[-32:]
 

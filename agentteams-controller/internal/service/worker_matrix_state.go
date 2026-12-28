@@ -388,7 +388,9 @@ func (input *WorkerMatrixInput) MatchesBody(body string) bool {
 	return input.Input.Content["body"] == body
 }
 
-func (input *WorkerMatrixInput) needsPending() (bool, error) {
+// NeedsPending reports whether this input still needs inbox recovery. A stale
+// queue entry alone does not prove its message is still running.
+func (input *WorkerMatrixInput) NeedsPending() (bool, error) {
 	if input.Intent == "control" && (input.Input.Type == GroupControlEvent || input.DirectExecutionControl() != nil) && len(input.Execution) != 0 {
 		var control WorkerMatrixGroupControl
 		if err := json.Unmarshal(input.Execution, &control); err != nil {
@@ -452,7 +454,7 @@ func (s *WorkerMatrixStore) persistInputs(ctx context.Context, name string, stat
 		if !sameWorkerMatrixInput(*stored, input) {
 			return nil, fmt.Errorf("%w: immutable Matrix input changed", ErrWorkerStateConflict)
 		}
-		pending, err := stored.needsPending()
+		pending, err := stored.NeedsPending()
 		if err != nil {
 			return nil, err
 		}
@@ -606,7 +608,7 @@ func (s *WorkerMatrixStore) Retire(ctx context.Context, name string, start Worke
 	if err != nil {
 		return err
 	}
-	pending, err := input.needsPending()
+	pending, err := input.NeedsPending()
 	if err != nil {
 		return err
 	}

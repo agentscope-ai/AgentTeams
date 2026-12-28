@@ -38,6 +38,7 @@ func taskCmd() *cobra.Command {
 	cmd.AddCommand(taskCreateCmd())
 	cmd.AddCommand(taskPlanCmd())
 	cmd.AddCommand(taskBeginCmd())
+	cmd.AddCommand(taskBranchCmd())
 	cmd.AddCommand(taskSubmitCmd())
 	cmd.AddCommand(taskReviewCmd(true))
 	cmd.AddCommand(taskReviewCmd(false))

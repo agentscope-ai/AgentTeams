@@ -7,7 +7,26 @@ module.exports = function outputChanges(root) {
   if (!root || !isAbsolute(root) || resolve(root) === '/' || process.platform !== 'linux') return
   const active = new Set()
   const oversized = Symbol('oversized output tree')
-  let before, disabled = false
+  let before, ticket, disabled = false
+  // Keep the synchronous native boundary. Unavailable optional observation
+  // falls back to the existing metadata comparison.
+  function evidence(request) {
+    try {
+      const result = require('node:child_process').spawnSync('python3',
+        [resolve(__dirname, 'run_file_activity.py')], {
+          input: JSON.stringify(request), encoding: 'utf8', timeout: 200,
+          killSignal: 'SIGKILL', maxBuffer: 256 * 1024,
+        })
+      if (result.status === 0) return JSON.parse(result.stdout)
+    } catch { /* optional evidence */ }
+  }
+  function collect() {
+    const previous = ticket
+    ticket = undefined
+    if (!previous) return new Set()
+    const paths = evidence({ operation: 'collect', ...previous })
+    return new Set(Array.isArray(paths) ? paths : [])
+  }
   function scan() {
     if (disabled) return
     const deadline = performance.now() + 15
@@ -46,16 +65,22 @@ module.exports = function outputChanges(root) {
   return {
     start(key, command) {
       if (!key || active.has(key)) return
+      if (ticket) collect()
       before = command && !active.size ? scan() : undefined
+      if (before?.size) {
+        const observation = evidence({ operation: 'observe', project: root })
+        if (observation?.ticket) ticket = { ticket: observation.ticket, paths: observation.order }
+      }
       active.add(key)
     },
     finish(key, success) {
       if (!active.delete(key)) return []
+      const written = collect()
       const previous = before
       before = undefined
       const after = success && previous && scan()
       if (!after) return []
-      return [...after].filter(([p, v]) => v.some((x, i) => previous.get(p)?.[i] !== x))
+      return [...after].filter(([p, v]) => written.has(p) || v.some((x, i) => previous.get(p)?.[i] !== x))
         // Match Python's (mtime_ns, path) order before truncation. UTF-8 byte
         // order follows Unicode code points, unlike JavaScript's UTF-16 order.
         .sort(([pathA, a], [pathB, b]) => Number(a[2] - b[2]) ||

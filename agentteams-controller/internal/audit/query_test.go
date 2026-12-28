@@ -408,3 +408,30 @@ func TestDayKeyAndStartOfDay(t *testing.T) {
 		t.Fatalf("dayKey = %s, want %s", dayName, want)
 	}
 }
+
+func TestTaskRoomDeletionRequiresTimestampAndIntactAudit(t *testing.T) {
+	ctx := t.Context()
+	sc := ossfake.NewMemory()
+	q := NewQuery(sc)
+	at := time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC)
+	body := seedEvent(t, Event{When: at, Action: "task_room_delete", TargetTeam: "alpha", Target: "!room:test"})
+	for _, tc := range []struct {
+		sent      int64
+		data      string
+		want      bool
+		malformed bool
+	}{
+		{0, body, false, false},
+		{at.UnixMilli(), body, false, false},
+		{at.UnixMilli() - 1, body, true, false},
+		{at.UnixMilli() - 1, body + "\n{", false, true},
+	} {
+		if err := sc.PutObject(ctx, dayKey(at), []byte(tc.data)); err != nil {
+			t.Fatal(err)
+		}
+		ok, err := q.TaskRoomDeletedAfter(ctx, "alpha", "!room:test", tc.sent)
+		if ok != tc.want || (err != nil) != tc.malformed || tc.malformed && !errors.Is(err, ErrMalformedObject) {
+			t.Fatalf("sent=%d deleted=%v err=%v", tc.sent, ok, err)
+		}
+	}
+}

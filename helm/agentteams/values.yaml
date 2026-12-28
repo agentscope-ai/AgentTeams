@@ -381,3 +381,18 @@ worker:
 # workers to QwenPaw. `helm upgrade --no-hooks` bypasses the gate entirely.
 copawGate:
   force: false
+
+# Optional in-cluster Dashboard behind the unified gateway. Use the build
+# compiled for /dashboard. The external dashboardURL remains supported.
+dashboard:
+  enabled: false
+  image:
+    repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-dashboard
+    tag: "" # defaults to <global image tag>-unified
+    pullPolicy: IfNotPresent
+  # Supply a Secret with DASHBOARD_SESSION_SECRET for GitOps installations.
+  existingSecret: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi

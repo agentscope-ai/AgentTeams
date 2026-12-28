@@ -245,7 +245,7 @@ class OutputChanges:
             self.events = None
         self.active.add(key)
 
-    def finish(self, key, *, succeeded):
+    def finish(self, key, *, succeeded, observed=()):
         if key not in self.active:
             return []
         self.active.remove(key)
@@ -261,7 +261,7 @@ class OutputChanges:
         after = self._scan()
         if after is None:
             return []
-        changed = [path for path, value in after.items() if before.get(path) != value or path in written]
+        changed = [path for path, value in after.items() if before.get(path) != value or path in written or path in observed]
         # The workbench follows the last target in a multi-file receipt.
         return sorted(changed, key=lambda p: (after[p][-1], p))[-32:]
 
@@ -353,16 +353,34 @@ if __name__ == '__main__':
     files = FileActivity()
     project = request.get('project')
     op = request.get('operation')
-    if op == 'before':
+    if op in ('before', 'observe'):
+        from run_write_ticket import retain
         watch = files.watch_output(project)
-        result = watch._scan() if watch else None
+        result = None
+        if watch:
+            watch.start('shell', command=True)
+            if watch.before is not None:
+                result = {'files': watch.before, 'ticket': None}
+                try:
+                    result['ticket'] = retain(watch.events, sorted(watch.before))
+                except OSError:
+                    pass
+                if op == 'observe':
+                    result = {'order': sorted(watch.before), 'ticket': result['ticket']}
+    elif op == 'collect':
+        from run_write_ticket import collect
+        result = list(collect(request.get('ticket'), request.get('paths', [])))
     elif op == 'after':
         result = {}
         watch = files.watch_output(project)
         if watch and isinstance(request.get('before'), dict):
-            watch.before = {path: tuple(value) for path, value in request['before'].items()}
+            from run_write_ticket import collect
+            baseline = request['before']
+            prior = baseline['files'] if isinstance(baseline.get('files'), dict) else baseline
+            watch.before = {path: tuple(value) for path, value in prior.items()}
+            observed = collect(baseline.get('ticket'), sorted(prior))
             watch.active.add('shell')
-            attach(result, files.snapshots(watch.finish('shell', succeeded=True), project))
+            attach(result, files.snapshots(watch.finish('shell', succeeded=True, observed=observed), project))
     elif op == 'paths':
         result = {}
         attach(result, files.snapshots(request['paths'], project))

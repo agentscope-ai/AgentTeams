@@ -130,6 +130,42 @@ func NewQuery(sc oss.StorageClient) *Query {
 	return &Query{sc: sc}
 }
 
+func (q *Query) readDay(ctx context.Context, key string) ([]storedEvent, error) {
+	data, err := q.sc.GetObject(ctx, key)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: get %s: %v", ErrStorageUnavailable, key, err)
+	}
+	return parseDailyObject(key, data)
+}
+
+// TaskRoomDeletedAfter requires a successful permanent deletion for this exact
+// team and Matrix room. Read one day at a time, starting at the notification.
+func (q *Query) TaskRoomDeletedAfter(ctx context.Context, team, room string, sentMillis int64) (bool, error) {
+	if team == "" || room == "" || sentMillis <= 0 {
+		return false, nil
+	}
+	sent := time.UnixMilli(sentMillis).UTC()
+	keys, err := q.dailyKeys(ctx, sent, time.Time{})
+	if err != nil {
+		return false, err
+	}
+	for _, key := range keys {
+		rows, err := q.readDay(ctx, key)
+		if err != nil {
+			return false, err
+		}
+		for _, row := range rows {
+			if row.Action == "task_room_delete" && row.TargetTeam == team && row.Target == room && row.When.After(sent) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // List returns one newest-first page of events matching opts.
 func (q *Query) List(ctx context.Context, opts QueryOptions) (*QueryResult, error) {
 	if opts.Limit < 1 {
@@ -142,15 +178,7 @@ func (q *Query) List(ctx context.Context, opts QueryOptions) (*QueryResult, erro
 
 	var events []storedEvent
 	for _, key := range keys {
-		data, gerr := q.sc.GetObject(ctx, key)
-		switch {
-		case gerr == nil:
-		case errors.Is(gerr, os.ErrNotExist):
-			continue // nothing recorded that day
-		default:
-			return nil, fmt.Errorf("%w: get %s: %v", ErrStorageUnavailable, key, gerr)
-		}
-		parsed, err := parseDailyObject(key, data)
+		parsed, err := q.readDay(ctx, key)
 		if err != nil {
 			return nil, err
 		}

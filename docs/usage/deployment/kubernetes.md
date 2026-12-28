@@ -44,6 +44,12 @@ helm version
 
 For an initial evaluation, allocate at least 4 CPU cores, 8 GiB of memory, and 20 GiB of dynamically provisioned storage. Actual requirements depend on the number of Workers, their runtimes, and their tasks. Parallel Workers, browser automation, and build workloads generally require more resources.
 
+### First install on Alibaba Cloud ACS
+
+Enable cluster DNS (for example, managed CoreDNS) and verify that a Pod can resolve `kubernetes.default.svc.cluster.local`. With only VPC DNS, Pods may start while the Controller cannot reach MinIO or Matrix. If you enable DNS after deployment, check existing Pods' `/etc/resolv.conf` and roll out affected workloads as needed.
+
+If there is no default StorageClass, check `kubectl get sc alicloud-disk-topology-alltype`. If available, add `-f helm/agentteams/values-aliyun.yaml` before your own values file in the source install command below. This example requests 20 GiB for Matrix and 40 GiB for MinIO, sets explicit Higress container resources and keeps the gateway on ClusterIP. Adjust for your workload. Do not apply this example over existing StatefulSet volume templates.
+
 ## 3. Choose a deployment profile
 
 ### 3.1 Infrastructure combinations
@@ -532,12 +538,16 @@ kubectl get pods -n agentteams-system -l agentteams.io/role=standalone
 
 After learning the CRDs, you can also apply YAML directly:
 
+When applying a Worker directly, match `agentteams.io/controller` to the target Controller's `AGENTTEAMS_CONTROLLER_NAME`. The example uses the default release name `agentteams`. For other releases, inspect the environment variable on the target Deployment. Without this label Kubernetes accepts the Worker but the Controller does not create its Pod.
+
 ```yaml
 apiVersion: agentteams.io/v1beta1
 kind: Worker
 metadata:
   name: alice
   namespace: agentteams-system
+  labels:
+    agentteams.io/controller: agentteams-controller
 spec:
   model: gpt-5.4
   runtime: qwenpaw

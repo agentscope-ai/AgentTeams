@@ -84,3 +84,21 @@ test('only successful isolated writes are attributed', { skip: process.platform 
   assert.equal(watch('/'), undefined)
   assert.equal(watch('relative'), undefined)
 })
+
+test('reports restored-time writes without reporting chmod or touch', { skip: process.platform !== 'linux' }, t => {
+  const root = fs.mkdtempSync('/tmp/output-')
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  for (const name of ['1', 'attr', '2', 'clock']) {
+    fs.writeFileSync(root + '/' + name, 'abc')
+    fs.utimesSync(root + '/' + name, 100, 100)
+  }
+  const changes = watch(root)
+  changes.start('a', true)
+  fs.writeFileSync(root + '/2', 'xyz')
+  fs.utimesSync(root + '/2', 100, 100)
+  fs.chmodSync(root + '/attr', 0o400)
+  fs.utimesSync(root + '/clock', 100, 100)
+  assert.deepEqual(changes.finish('a', true), ['2'])
+  changes.start('b', true)
+  assert.deepEqual(changes.finish('b', true), [])
+})

@@ -1,22 +1,22 @@
-name: Stage 1.3.2 connection fixes
+name: Stage 1.3.2 Codex host
 on:
   workflow_dispatch:
     inputs:
       runtime:
         type: choice
-        options: [all, codex, qwenpaw, deepseek]
-        default: all
+        options: [codex]
+        default: codex
 permissions:
   contents: read
 env:
   REGISTRY: higress-registry.cn-hangzhou.cr.aliyuncs.com
-  CODEX_REF: f9b1c80ab65666881f55522a85524aeaa6c3eda4
+  CODEX_REF: d41598d7e3345cafc674292e19b87c9d2613f238
 jobs:
   stage:
     strategy:
       fail-fast: false
       matrix:
-        runtime: ${{ fromJSON(inputs.runtime == 'all' && '["qwenpaw","codex","deepseek"]' || format('["{0}"]', inputs.runtime)) }}
+        runtime: [codex]
         arch: [amd64, arm64]
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 45
@@ -36,39 +36,25 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ secrets.REGISTRY_USERNAME }}
           password: ${{ secrets.REGISTRY_PASSWORD }}
-      - name: Build, smoke and stage
-        env:
-          ARCH: ${{ matrix.arch }}
-          RUNTIME: ${{ matrix.runtime }}
+      - name: Install the matching host in the verified connection image
         run: |
           set -euo pipefail
-          repo="$REGISTRY/agentteams/agentteams-harness-$RUNTIME"
-          base="$repo:harness-v1.3.2-preview-990f3d54b1ad-$ARCH"
-          for i in {1..60}; do
-            if docker manifest inspect "$base" >/dev/null; then break; fi
-            sleep 20
-          done
-          docker pull "$base"
-          test "$(docker inspect "$base" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = 990f3d54b1ad20317c8c953b31ccf804c814b024
-          target="$repo:connection-v1.3.2-preview-${GITHUB_SHA:0:12}-$ARCH"
-          if [[ $RUNTIME == codex ]]; then
-            docker build -t "$target" --build-arg BASE="$base" --label "io.agentteams.harness.revision=$CODEX_REF" -f - codex-harness <<'EOF'
-          ARG BASE
-          FROM ${BASE}
-          COPY src/agentteams_codex/*.py /opt/venv/lib/python3.11/site-packages/agentteams_codex/
-          COPY health_adapter.py /opt/agentteams/health_adapter.py
-          EOF
-            docker run --rm --network none --entrypoint /opt/venv/bin/python "$target" -c 'from agentteams_codex.bridge import Bridge; assert Bridge.turn_thread'
-          else
-            docker build -t "$target" --build-arg WORKER_IMAGE="$base" -f shared/chatgpt/Dockerfile .
-            profile=qwenpaw-chatgpt
-            if [[ $RUNTIME == deepseek ]]; then profile=deepseek-harness-chatgpt; fi
-            id=$(docker run -d --network none --tmpfs "/var/lib/$profile" -e "AGENTTEAMS_BROWSER_SUBSCRIPTION=$profile" "$target")
-            trap 'docker rm -f "$id"' EXIT
-            for i in {1..20}; do
-              if docker exec "$id" /opt/at/venv/bin/python -I /opt/at/account.py status 11111111111111111111111111111111 | jq -e '.authenticated == false'; then break; fi
-              sleep 1
-            done
-            docker exec "$id" /opt/at/venv/bin/python -I /opt/at/account.py status 11111111111111111111111111111111 | jq -e '.authenticated == false'
+          base="$REGISTRY/agentteams/agentteams-harness-codex@sha256:963a0478fd301fa9ee73ac3af938a04eda92ea387dc6943edf04977d70beaabc"
+          { echo "FROM $base"; sed -n '/^# App Server resolves/,/--help >\/dev\/null/p' codex-harness/Dockerfile; } | docker build -t host-test --label io.agentteams.codex.host="$CODEX_REF" -
+      - name: Check the nested agt command with an offline Responses fixture
+        run: |
+          set -euo pipefail
+          opts=(--network none --security-opt seccomp=unconfined)
+          if docker info --format '{{json .SecurityOptions}}' | grep -q apparmor; then
+            profile=agentteams-controller/config/apparmor/agentteams-bwrap
+            sudo apparmor_parser -a "$profile"
+            trap 'sudo apparmor_parser -R "$profile"' EXIT
+            opts+=(--security-opt apparmor=agentteams-bwrap)
           fi
+          docker run --rm "${opts[@]}" --user 10302:10302 --entrypoint /opt/venv/bin/python3 -v "$PWD/codex-harness/tests:/tests:ro" host-test /tests/native_code_mode_smoke.py
+      - name: Stage tested platform
+        run: |
+          set -euo pipefail
+          target="$REGISTRY/agentteams/agentteams-harness-codex:host-v1.3.2-preview-${CODEX_REF:0:12}-${{ matrix.arch }}"
+          docker tag host-test "$target"
           docker push "$target"

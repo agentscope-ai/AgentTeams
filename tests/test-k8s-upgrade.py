@@ -78,6 +78,7 @@ class UpgradeTest(unittest.TestCase):
         self.assertEqual(cmd[1:4], ("test", "-n", NS))
         action, *rest = cmd[4:]
         if action == "pull":
+            self.assertEqual(rest[:3], ["agentteams", "--repo", "https://agentteams.cloud/helm-charts"])
             with tarfile.open(self.work / f"agentteams-{self.args.version}.tgz", "w:gz") as package:
                 package.add(CHART / "crds", "agentteams/crds")
                 package.add(CHART / "crds", "agentteams/charts/other/crds")

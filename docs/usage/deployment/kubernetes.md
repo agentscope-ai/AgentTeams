@@ -312,15 +312,15 @@ When `credentials.adminPassword` is empty, the chart generates a password and re
 ### 6.1 Use the official Helm repository
 
 ```bash
-helm repo add higress.io https://higress.io/helm-charts
-helm repo update
-helm show values higress.io/agentteams
+helm repo add agentteams https://agentteams.cloud/helm-charts
+helm repo update agentteams
+helm show values agentteams/agentteams
 ```
 
 Install or idempotently update the instance:
 
 ```bash
-helm upgrade --install agentteams higress.io/agentteams \
+helm upgrade --install agentteams agentteams/agentteams \
   --namespace agentteams-system \
   --create-namespace \
   --values agentteams-values.yaml \
@@ -653,12 +653,11 @@ There is no generic default `credentialProvider` image. It must implement the te
 
 For an existing Helm release, use [the upgrade script](../../../install/k8s_upgrade.py) from the source checkout. A plain `helm upgrade` leaves existing CRDs and agent images behind. This path targets stable chart releases with the in-cluster Kubernetes backend and a single release namespace.
 
-1. Check `kubectl config current-context`, the `higress.io` Helm repository and your permissions to apply cluster-wide CRDs, read agents, patch the default Manager and create Pod evictions. Coordinate schema changes with all releases sharing the cluster.
+1. Check `kubectl config current-context`, access to `https://agentteams.cloud/helm-charts` and your permissions to apply cluster-wide CRDs, read agents, patch the default Manager and create Pod evictions. Coordinate schema changes with all releases sharing the cluster.
 2. Back up Matrix and object storage. Pause dispatch and wait for active tasks to finish. The script blocks on reported Worker activity. Some runtimes do not report it.
 3. Use Python 3.9+ with PyYAML 6, Helm 3 and kubectl. Set `VERSION` to the published chart version without `v`. Run the preview, then run the last line only after checking the context, CRDs and target images.
 
 ```bash
-helm repo update
 python3 install/k8s_upgrade.py --version "$VERSION"
 python3 install/k8s_upgrade.py --version "$VERSION" --apply
 ```

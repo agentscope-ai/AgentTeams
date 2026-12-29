@@ -131,10 +131,10 @@ Set-ExecutionPolicy Bypass -Scope Process -Force; $wc=New-Object Net.WebClient; 
 **インストール（OpenAI / OpenAI 互換モード）**
 
 ```bash
-helm repo add higress.io https://higress.io/helm-charts
-helm repo update
+helm repo add agentteams https://agentteams.cloud/helm-charts
+helm repo update agentteams
 
-helm install agentteams higress.io/agentteams \
+helm install agentteams agentteams/agentteams \
   -n agentteams-system --create-namespace \
   --render-subchart-notes \
   --set credentials.llmApiKey=<your-api-key> \
@@ -145,7 +145,7 @@ helm install agentteams higress.io/agentteams \
 OpenAI 互換 API を提供する他のプロバイダーを使用する場合は、`llmBaseUrl` も設定してください：
 
 ```bash
-helm install agentteams higress.io/agentteams \
+helm install agentteams agentteams/agentteams \
   -n agentteams-system --create-namespace \
   --render-subchart-notes \
   --set credentials.llmApiKey=<your-api-key> \
@@ -159,7 +159,7 @@ helm install agentteams higress.io/agentteams \
 <summary>Qwen（通義千問）を使用する場合</summary>
 
 ```bash
-helm install agentteams higress.io/agentteams \
+helm install agentteams agentteams/agentteams \
   -n agentteams-system --create-namespace \
   --render-subchart-notes \
   --set credentials.llmApiKey=<your-qwen-api-key> \
@@ -217,7 +217,7 @@ helm install agentteams ./helm/agentteams \
 
 ```bash
 # 例: 北米リージョンのレジストリを使用してデプロイ
-helm install agentteams higress.io/agentteams \
+helm install agentteams agentteams/agentteams \
   -n agentteams-system --create-namespace \
   --render-subchart-notes \
   --set global.imageRegistry=higress-registry.us-west-1.cr.aliyuncs.com/higress \
@@ -241,7 +241,6 @@ kubectl port-forward -n agentteams-system svc/higress-gateway 18080:80
 ソースのルートで `VERSION` に公開済みの Chart バージョン（先頭の `v` を除く）を設定します。[前提条件とバックアップ](docs/usage/deployment/kubernetes.md#12-upgrade)を確認し、タスクの終了を待ち、プレビューを確認してから最後の行を実行してください。
 
 ```bash
-helm repo update
 python3 install/k8s_upgrade.py --version "$VERSION"
 python3 install/k8s_upgrade.py --version "$VERSION" --apply
 ```

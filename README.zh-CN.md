@@ -144,10 +144,10 @@ Set-ExecutionPolicy Bypass -Scope Process -Force; $wc=New-Object Net.WebClient; 
 **安装（OpenAI / OpenAI 兼容模式）**
 
 ```bash
-helm repo add higress.io https://higress.io/helm-charts
-helm repo update
+helm repo add agentteams https://agentteams.cloud/helm-charts
+helm repo update agentteams
 
-helm install agentteams higress.io/agentteams \
+helm install agentteams agentteams/agentteams \
   -n agentteams-system --create-namespace \
   --render-subchart-notes \
   --set credentials.llmApiKey=<你的-API-Key> \
@@ -158,7 +158,7 @@ helm install agentteams higress.io/agentteams \
 如果使用非 OpenAI 但兼容 OpenAI API 的服务商，还需设置 `llmBaseUrl`：
 
 ```bash
-helm install agentteams higress.io/agentteams \
+helm install agentteams agentteams/agentteams \
   -n agentteams-system --create-namespace \
   --render-subchart-notes \
   --set credentials.llmApiKey=<你的-API-Key> \
@@ -172,7 +172,7 @@ helm install agentteams higress.io/agentteams \
 <summary>使用通义千问（Qwen）</summary>
 
 ```bash
-helm install agentteams higress.io/agentteams \
+helm install agentteams agentteams/agentteams \
   -n agentteams-system --create-namespace \
   --render-subchart-notes \
   --set credentials.llmApiKey=<你的-通义千问-API-Key> \
@@ -204,7 +204,7 @@ helm install agentteams higress.io/agentteams \
 Helm 默认在安装和升级前执行 LLM 探测，使用 `credentials.llmApiKey`、`credentials.llmBaseUrl` 和 `credentials.defaultModel` 发送一个最小的 OpenAI 兼容请求。无效密钥、无法访问的 Base URL、不支持的模型、额度错误或服务商故障会在 Controller 启动前终止安装。受限或离线集群可以临时关闭：
 
 ```bash
-helm install agentteams higress.io/agentteams \
+helm install agentteams agentteams/agentteams \
   -n agentteams-system --create-namespace \
   --set credentials.llmApiKey=<你的-API-Key> \
   --set credentials.adminPassword=<你的-管理员密码> \
@@ -268,7 +268,7 @@ Homeserver 地址，因此必须与用户实际打开的公网 Origin 完全一�
 3. 在 Helm Release 中设置相同的公网地址：
 
 ```bash
-helm upgrade agentteams higress.io/agentteams \
+helm upgrade agentteams agentteams/agentteams \
   -n agentteams-system --reuse-values \
   --set gateway.publicURL=https://agentteams.example.com
 ```
@@ -318,7 +318,6 @@ TLS 和 `gateway.publicURL` 的要求不变。
 在源码根目录执行，先将 `VERSION` 设为已发布的 Chart 版本号（不带 `v`）。请先[检查依赖并备份数据](docs/zh-cn/usage/deployment/kubernetes.md#12-升级)，暂停派单，等任务结束并确认预览结果后再执行最后一行。
 
 ```bash
-helm repo update
 python3 install/k8s_upgrade.py --version "$VERSION"
 python3 install/k8s_upgrade.py --version "$VERSION" --apply
 ```

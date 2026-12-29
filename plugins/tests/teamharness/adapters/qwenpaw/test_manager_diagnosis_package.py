@@ -77,14 +77,16 @@ if sys.argv[1:2] == ['build'] or sys.argv[1:3] == ['buildx', 'build']:
     assert not Path('agentteams-controller/plugins/agentteams-matrix-channel').exists()
     assert not Path('agentteams-controller/plugins/agentteams-teamharness').exists()
     assert not Path('agentteams-controller/plugins/tests').exists()
+    for role in ['team-leader-agent', 'worker-agent', 'hermes-worker-agent', 'openhuman-worker-agent', 'copaw-worker-agent']:
+        skills = Path('agentteams-controller/agent') / role / 'skills'
+        assert (skills / 'repository-changes/SKILL.md').read_bytes() == (public / 'skills/team/repository-changes/SKILL.md').read_bytes()
     for template in ['worker-agent', 'hermes-worker-agent', 'openhuman-worker-agent', 'copaw-worker-agent']:
         skills = Path('agentteams-controller/agent') / template / 'skills'
-        assert (skills / 'repository-changes/SKILL.md').read_bytes() == (public / 'skills/team/repository-changes/SKILL.md').read_bytes()
         for retired in ['task-progress', 'project-participation', 'task-management']:
             assert not (skills / retired).exists()
     assert (leader / 'AGENTS.md').read_bytes() == (public / 'prompts/agent/leader.md').read_bytes()
     for group, names in {
-        'team': ['communication', 'repository-changes', 'file-sharing', 'roomflow', 'team-coordination',
+        'team': ['communication', 'file-sharing', 'roomflow', 'team-coordination',
                  'project-management', 'task-delegation', 'task-management', 'organization'],
         'agent': ['task-diagnosis', 'mcporter', 'find-skills'],
     }.items():

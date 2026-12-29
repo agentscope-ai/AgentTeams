@@ -28,21 +28,21 @@ ADAPTER = BUNDLE / "adapters" / "hermes"
 INSTALL = ADAPTER / "install.sh"
 PLUGIN_ID = "agentteams-teamharness"
 EXPECTED_SKILLS = {
+    "repository-changes",
     "communication",
     "file-sharing",
     "find-skills",
     "gateway-management",
     "mcporter",
     "organization",
+    "task-management",
     "project-management",
-    "repository-changes",
     "resource-management",
     "roomflow",
+    "task-diagnosis",
     "team-coordination",
     "task-delegation",
-    "task-diagnosis",
     "task-execution",
-    "task-management",
 }
 
 _hermes_root = os.environ.get("HERMES_416_ROOT") or "/tmp/hermes-416"

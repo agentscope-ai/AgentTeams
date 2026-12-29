@@ -138,10 +138,10 @@ The commands below provide a quick installation path. See the [Kubernetes Deploy
 **Install (OpenAI / OpenAI-compatible)**
 
 ```bash
-helm repo add higress.io https://higress.io/helm-charts
-helm repo update
+helm repo add agentteams https://agentteams.cloud/helm-charts
+helm repo update agentteams
 
-helm install agentteams higress.io/agentteams \
+helm install agentteams agentteams/agentteams \
   -n agentteams-system --create-namespace \
   --render-subchart-notes \
   --set credentials.llmApiKey=<your-api-key> \
@@ -152,7 +152,7 @@ helm install agentteams higress.io/agentteams \
 For non-OpenAI providers that expose an OpenAI-compatible API, also set `llmBaseUrl`:
 
 ```bash
-helm install agentteams higress.io/agentteams \
+helm install agentteams agentteams/agentteams \
   -n agentteams-system --create-namespace \
   --render-subchart-notes \
   --set credentials.llmApiKey=<your-api-key> \
@@ -166,7 +166,7 @@ helm install agentteams higress.io/agentteams \
 <summary>Using Qwen (通义千问) instead</summary>
 
 ```bash
-helm install agentteams higress.io/agentteams \
+helm install agentteams agentteams/agentteams \
   -n agentteams-system --create-namespace \
   --render-subchart-notes \
   --set credentials.llmApiKey=<your-qwen-api-key> \
@@ -198,7 +198,7 @@ helm install agentteams higress.io/agentteams \
 Helm installs run an LLM preflight hook by default. The hook sends a minimal OpenAI-compatible `/chat/completions` request using `credentials.llmApiKey`, `credentials.llmBaseUrl`, and `credentials.defaultModel`; invalid keys, unreachable base URLs, unsupported models, quota errors, and provider outages fail the install before the controller starts. To bypass this check for restricted or offline clusters:
 
 ```bash
-helm install agentteams higress.io/agentteams \
+helm install agentteams agentteams/agentteams \
   -n agentteams-system --create-namespace \
   --set credentials.llmApiKey=<your-api-key> \
   --set credentials.adminPassword=<your-admin-password> \
@@ -262,7 +262,7 @@ public origin that users open (for example, `https://agentteams.example.com`).
 3. Set the same origin on the Helm release:
 
 ```bash
-helm upgrade agentteams higress.io/agentteams \
+helm upgrade agentteams agentteams/agentteams \
   -n agentteams-system --reuse-values \
   --set gateway.publicURL=https://agentteams.example.com
 ```
@@ -314,7 +314,6 @@ and `gateway.publicURL` requirements remain the same.
 From the source checkout, set `VERSION` to the published chart version without `v`. [Check prerequisites and backups](docs/usage/deployment/kubernetes.md#12-upgrade), drain tasks and review the preview before running the last command.
 
 ```bash
-helm repo update
 python3 install/k8s_upgrade.py --version "$VERSION"
 python3 install/k8s_upgrade.py --version "$VERSION" --apply
 ```

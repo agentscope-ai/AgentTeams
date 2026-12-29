@@ -123,6 +123,10 @@ class BuildWorkflowTests(unittest.TestCase):
         self.assertIn('helm', jobs['publish']['needs'])
         self.assertTrue(jobs['publish']['steps'][-1]['uses'].startswith('softprops/action-gh-release@'))
         steps = helm['jobs']['deploy-helm-to-oss']['steps']
+        self.assertIn('https://agentteams.cloud/helm-charts/index.yaml', next(s for s in steps if s['name'] == 'Download Helm Charts Index')['run'])
+        self.assertIn('repo index --url https://agentteams.cloud/helm-charts/', next(s for s in steps if s['name'] == 'Build Artifact')['with']['command'])
+        self.assertIn('.tgz oss://agentteams-website/helm-charts/', steps[-3]['with']['ossArgs'])
+        self.assertIn('oss://agentteams-website/helm-charts/index.yaml', steps[-2]['with']['ossArgs'])
         self.assertEqual(steps[-2]['name'], 'Upload to OSS')
         self.assertEqual(steps[-1]['name'], 'Verify public chart')
 
@@ -142,7 +146,7 @@ class BuildWorkflowTests(unittest.TestCase):
                 ('1.3.0-beta.1', '0' * 64, b'chart', False),
                 ('1.3.0-beta.1', digest, b'stale', False),
             ]:
-                entry = {'version': version, 'digest': checksum, 'urls': ['https://higress.io/helm-charts/' + package]}
+                entry = {'version': version, 'digest': checksum, 'urls': ['https://agentteams.cloud/helm-charts/' + package]}
                 (root / 'index.yaml').write_text(yaml.safe_dump({'entries': {'agentteams': [entry]}}))
                 (root / package).write_bytes(data)
                 result = subprocess.run(['bash', '-e', '-c', 'curl() { local url=${!#}; cat "${url##*/}"; }\nsleep() { :; }\n' + script],

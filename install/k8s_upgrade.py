@@ -171,7 +171,7 @@ def upgrade(args, work):
         return run("helm", "--kube-context", context, "-n", ns, *cmd)
 
     chart = work / f"agentteams-{args.version}.tgz"
-    helm("pull", "higress.io/agentteams", "--version", args.version, "--destination", work)
+    helm("pull", "agentteams", "--repo", "https://agentteams.cloud/helm-charts", "--version", args.version, "--destination", work)
     values = work / "values.json"
     values.write_text(json.dumps(json.loads(helm("get", "values", release, "-o", "json")) or {}))
     flags = ["-f", values]

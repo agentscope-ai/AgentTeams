@@ -300,15 +300,15 @@ chmod 600 agentteams-values.yaml
 ### 6.1 使用官方 Helm 仓库
 
 ```bash
-helm repo add higress.io https://higress.io/helm-charts
-helm repo update
-helm show values higress.io/agentteams
+helm repo add agentteams https://agentteams.cloud/helm-charts
+helm repo update agentteams
+helm show values agentteams/agentteams
 ```
 
 安装或幂等更新实例：
 
 ```bash
-helm upgrade --install agentteams higress.io/agentteams \
+helm upgrade --install agentteams agentteams/agentteams \
   --namespace agentteams-system \
   --create-namespace \
   --values agentteams-values.yaml \
@@ -643,12 +643,11 @@ credentialProvider:
 
 已通过 Helm 安装的实例可在源码根目录运行[升级脚本](../../../../install/k8s_upgrade.py)。仅执行 `helm upgrade` 会遗漏已有 CRD 和部分 Agent 镜像。脚本适用于稳定版 Chart、集群内 K8s 后端及组件与 Release 位于同一命名空间的部署。
 
-1. 用 `kubectl config current-context` 确认目标集群，检查 `higress.io` 仓库和权限。需要能更新集群级 CRD、读取 Agent、修改默认 Manager、驱逐 Pod。多个实例共享 CRD 时，先确认各实例兼容。
+1. 用 `kubectl config current-context` 确认目标集群，检查 `https://agentteams.cloud/helm-charts` 仓库和权限。需要能更新集群级 CRD、读取 Agent、修改默认 Manager、驱逐 Pod。多个实例共享 CRD 时，先确认各实例兼容。
 2. 备份 Matrix 和对象存储，暂停派单并等待任务结束。脚本检测到 Worker 上报运行中任务时会停止，部分运行时不提供此状态。
 3. 准备 Python 3.9+、PyYAML 6、Helm 3 和 kubectl。将 `VERSION` 设为已发布的 Chart 版本号（不带 `v`）。先预览，确认集群、CRD 和目标镜像后再执行最后一行。
 
 ```bash
-helm repo update
 python3 install/k8s_upgrade.py --version "$VERSION"
 python3 install/k8s_upgrade.py --version "$VERSION" --apply
 ```

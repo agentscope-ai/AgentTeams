@@ -275,6 +275,13 @@ type taskView struct {
 	// "paused" when the watch is stopped — a view derivation only, the
 	// canonical status column is unchanged.
 	Persist json.RawMessage `json:"persist,omitempty"`
+	// PersistJSON is the RAW stored Persist watch sub-object (column
+	// persist_json), unlike Persist above which is the derived view. The
+	// controller's r1 task-state backend rebuilds the protocol meta.json
+	// document from this view; upstream #2095 code reads the raw watch
+	// (mode/goal/generation/deadline/maxTokens/...), so the raw value has to
+	// travel separately from the derived one.
+	PersistJSON json.RawMessage `json:"persist_json,omitempty"`
 	// Pause state of the enclosing project, carried on the task view so a
 	// task reader (D11 self-related access) can honor the dispatch gates the
 	// file-backed lane reads from the project meta: a paused project or a
@@ -339,6 +346,9 @@ func toView(t *Task) taskView {
 		RetryOfTaskID: t.RetryOfTaskID, SourceEventID: t.SourceEventID,
 		FinalRecipientType: t.FinalRecipientType, FinalRecipientID: t.FinalRecipientID,
 		DispatchAgentID: t.DispatchAgentID, MetadataJSON: t.MetadataJSON,
+	}
+	if len(t.PersistJSON) > 0 && string(t.PersistJSON) != "null" {
+		v.PersistJSON = t.PersistJSON
 	}
 	if !t.LeaseUntil.IsZero() {
 		v.LeaseUntil = t.LeaseUntil

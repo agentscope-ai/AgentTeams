@@ -151,7 +151,11 @@ func updateTeamCmd() *cobra.Command {
 		Long: `Update an existing Team resource. Only specified fields are changed.
 
   agt update team --name alpha --description "Updated description"
+  agt update team --name alpha --leader-name alpha-lead
   agt update team --name alpha --leader-name alpha-lead --workers alice,bob
+
+Without --workers, all members stay on the Team. The previous Leader becomes a Worker.
+An explicit non-empty --workers list replaces the other members.
   agt update team --name alpha --leader-heartbeat-every 30m
 
 Create or update each Worker separately to configure its runtime fields.`,
@@ -168,13 +172,19 @@ Create or update each Worker separately to configure its runtime fields.`,
 				if leaderName == "" {
 					return fmt.Errorf("--leader-name is required when updating Team membership")
 				}
-				workerMembers := []interface{}{
-					map[string]interface{}{"name": leaderName, "role": "team_leader"},
+				if !cmd.Flags().Changed("workers") {
+					req["leaderName"] = leaderName
+				} else {
+					names := splitCSV(workers)
+					if len(names) == 0 {
+						return fmt.Errorf("empty --workers would remove all other members. Omit --workers to preserve them")
+					}
+					members := []map[string]string{{"name": leaderName, "role": "team_leader"}}
+					for _, worker := range names {
+						members = append(members, map[string]string{"name": worker, "role": "worker"})
+					}
+					req["workerMembers"] = members
 				}
-				for _, worker := range splitCSV(workers) {
-					workerMembers = append(workerMembers, map[string]interface{}{"name": worker, "role": "worker"})
-				}
-				req["workerMembers"] = workerMembers
 			}
 			if cmd.Flags().Changed("peer-mentions") {
 				req["peerMentions"] = peerMentions
@@ -191,6 +201,9 @@ Create or update each Worker separately to configure its runtime fields.`,
 			var resp map[string]interface{}
 			if err := client.DoJSON("PUT", "/api/v1/teams/"+name, req, &resp); err != nil {
 				return fmt.Errorf("update team: %w", err)
+			}
+			if req["leaderName"] != nil && resp["leaderName"] != leaderName {
+				return fmt.Errorf("controller did not confirm Leader %q. Check the Team and Controller version", leaderName)
 			}
 			fmt.Printf("team/%s configured\n", name)
 			return nil

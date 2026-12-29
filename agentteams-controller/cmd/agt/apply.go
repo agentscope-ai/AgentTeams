@@ -203,7 +203,7 @@ func applyWorkerSubCmd() *cobra.Command {
 	cmd.Flags().StringVar(&name, "name", "", "Worker name (required)")
 	cmd.Flags().StringVar(&model, "model", "", "LLM model ID (defaults on creation, preserved on update)")
 	cmd.Flags().StringVar(&zipFile, "zip", "", "Local ZIP package (manifest.json)")
-	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|antigravity|qoder|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
+	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|antigravity|codex-chatgpt|qwenpaw-chatgpt|deepseek-harness-chatgpt|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw|pi); OpenClaw is legacy and not recommended")
 	cmd.Flags().StringVar(&subscription, "subscription", "", "Account service for the selected Harness (chatgpt, google-ai or qoder)")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&identity, "identity", "", "Worker identity description")

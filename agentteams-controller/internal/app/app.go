@@ -36,6 +36,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/skillscan"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/store"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/watcher"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -230,6 +231,7 @@ func (a *App) Start(ctx context.Context) error {
 				UnifiedEntryEnabled:        a.cfg.UnifiedEntryEnabled,
 				EntryInternalURL:           a.cfg.EntryInternalURL,
 				EntryExternalURL:           a.cfg.EntryExternalURL,
+				ServiceURL:                 a.cfg.ServiceURL,
 				ControllerURL:              a.cfg.ControllerURL,
 				DashboardURL:               a.cfg.DashboardURL,
 				ControllerName:             a.cfg.ControllerName,
@@ -817,6 +819,38 @@ func (a *App) adminPasswordRotation() *credentials.AdminPasswordRotation {
 }
 
 func (a *App) initHTTPServer(_ context.Context) error {
+	var taskForgeGateway *taskforge.Gateway
+	var taskForgeClient *taskforge.Client
+	if a.cfg.TaskForgeURL != "" && a.cfg.TaskForgeClaimsSecret != "" {
+		client, err := taskforge.NewClient(a.cfg.TaskForgeURL, a.cfg.TaskForgeClaimsSecret)
+		if err != nil {
+			return fmt.Errorf("taskforge client: %w", err)
+		}
+		client.Token = a.cfg.TaskForgeToken
+		if a.cfg.TaskForgeTimeout > 0 && client.HTTP != nil {
+			client.HTTP.Timeout = a.cfg.TaskForgeTimeout
+		}
+		taskForgeClient = client
+		taskForgeGateway = taskforge.NewGateway(client)
+	}
+	// Meta cutover: /projects/{id}/meta + /tasks/{id}/meta from service
+	// rows (fallback = legacy meta object; X-Workflow-Source reports the
+	// source). Nil keeps the legacy behavior byte-for-byte.
+	var taskForgeMetaReader server.TaskForgeReader
+	if a.cfg.TaskForgeMetaCutover && taskForgeClient != nil {
+		taskForgeMetaReader = &appTaskForgeMetaReader{client: taskForgeClient, audience: a.cfg.TaskForgeClaimsAudience}
+	}
+	// task/v1 protocol state backend selection (task/v1 design): an invalid
+	// AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND value fails startup so a
+	// misconfigured deployment never runs half-cutover.
+	taskStateBackend, err := server.NewTaskStateBackend(a.cfg.TaskForgeTaskV1Backend, a.oss, &server.R1Dependencies{
+		Client:   taskForgeClient,
+		Audience: a.cfg.TaskForgeClaimsAudience,
+	})
+	if err != nil {
+		return fmt.Errorf("task/v1 state backend: %w", err)
+	}
+
 	a.httpServer = server.NewHTTPServer(a.cfg.HTTPAddr, server.ServerDeps{
 		DefaultBackendRuntime: a.cfg.WorkerBackendRuntime,
 		HandoffMatrix:         a.provisioner.HandoffMatrix(),
@@ -840,22 +874,35 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		PromptOriginPublicKey: a.cfg.PromptOriginPublicKey,
 		Provisioner:           a.provisioner,
 
-		AdminPasswordRotation: a.adminPasswordRotation(),
-		InternalToken:         a.cfg.InternalToken,
-		TaskForgeURL:          a.cfg.TaskForgeURL,
-		TaskForgeToken:        a.cfg.TaskForgeToken,
-		TaskForgeEnabled:      a.cfg.TaskForgeEnabled,
-		WorkerEnvBuilder:      a.envBuilder,
-		GatewayURL:            a.cfg.WorkerEnv.AIGatewayURL,
-		DefaultWorkerRuntime:  a.cfg.DefaultWorkerRuntime,
-		DefaultManagerRuntime: a.cfg.ManagerRuntime,
-		DefaultModel:          a.cfg.DefaultModel,
-		VoiceNavigationModel:  a.cfg.VoiceNavigationModel,
-		DefaultTimezone:       a.cfg.UserTimezone,
-		WorkerAgentDir:        a.cfg.WorkerAgentDir(),
-		PluginDir:             a.cfg.PluginDir(),
-		SkillScanner:          a.skillScanner,
+		AdminPasswordRotation:      a.adminPasswordRotation(),
+		InternalToken:              a.cfg.InternalToken,
+		TaskForgeURL:               a.cfg.TaskForgeURL,
+		TaskForgeToken:             a.cfg.TaskForgeToken,
+		TaskForgeEnabled:           a.cfg.TaskForgeEnabled,
+		WorkerEnvBuilder:           a.envBuilder,
+		GatewayURL:                 a.cfg.WorkerEnv.AIGatewayURL,
+		DefaultWorkerRuntime:       a.cfg.DefaultWorkerRuntime,
+		DefaultManagerRuntime:      a.cfg.ManagerRuntime,
+		DefaultModel:               a.cfg.DefaultModel,
+		VoiceNavigationModel:       a.cfg.VoiceNavigationModel,
+		DefaultTimezone:            a.cfg.UserTimezone,
+		WorkerAgentDir:             a.cfg.WorkerAgentDir(),
+		PluginDir:                  a.cfg.PluginDir(),
+		SkillScanner:               a.skillScanner,
+		TaskForgeGateway:           taskForgeGateway,
+		TaskForgeClient:            taskForgeClient,
+		ControllerURL:              a.cfg.ControllerURL,
+		TaskStateBackend:           taskStateBackend,
+		TaskStateBackendIsR1:       a.cfg.TaskForgeTaskV1Backend == "r1",
+		TaskForgeTaskListCutover:   a.cfg.TaskForgeTaskListCutover,
+		TaskForgeClaimsAudience:    a.cfg.TaskForgeClaimsAudience,
+		TaskForgeMetaReader:        taskForgeMetaReader,
+		TaskForgeRoutesCutover:     a.cfg.TaskForgeRoutesCutover,
+		TaskForgeRecoveryCutover:   a.cfg.TaskForgeRecoveryCutover,
+		TaskForgeDualWriteRequired: a.cfg.TaskForgeDualWriteRequired,
+		TaskForgeStopMetaWrites:    a.cfg.TaskForgeStopMetaWrites,
 	})
+
 	// The manager runs this job only on the elected controller replica.
 	if err := a.mgr.Add(manager.RunnableFunc(a.httpServer.RunTaskRoomAutoArchive)); err != nil {
 		return err
@@ -1087,4 +1134,24 @@ func buildWorkerBackends(cfg *config.Config, scheme *runtime.Scheme, remoteCache
 	}
 
 	return workers
+}
+
+// appTaskForgeMetaReader adapts the taskforge client to the server package's
+// Meta-cutover reader. Claims come from the request context (the
+// handler injects them from the authenticated caller); a missing context
+// falls back to system claims (read-only surface).
+type appTaskForgeMetaReader struct {
+	client   *taskforge.Client
+	audience string
+}
+
+func (a *appTaskForgeMetaReader) claims(ctx context.Context) taskforge.Claims {
+	if cl, ok := taskforge.ClaimsFromContext(ctx); ok {
+		return cl
+	}
+	return taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller", Audience: a.audience, IssuedAt: time.Now().Unix()}
+}
+
+func (a *appTaskForgeMetaReader) GetTaskMeta(ctx context.Context, id string) ([]byte, error) {
+	return a.client.GetTaskMeta(ctx, a.claims(ctx), id)
 }

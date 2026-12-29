@@ -1081,7 +1081,18 @@ func (p *Provisioner) ensureExistingRoomTeamAdminPower(ctx context.Context, room
 		return fmt.Errorf("load leader token to grant team admin power: %w", err)
 	}
 	if err := p.matrix.JoinRoom(ctx, roomID, token); err != nil {
-		return fmt.Errorf("leader join room to grant team admin power: %w", err)
+		if !matrix.IsForbidden(err) {
+			return fmt.Errorf("leader join room to grant team admin power: %w", err)
+		}
+		// The Team Admin has already joined this existing room. A recreated
+		// Leader may need a fresh invitation before it can restore admin power.
+		leaderID := p.matrix.UserID(req.LeaderName)
+		if inviteErr := p.matrix.InviteToRoomWithToken(ctx, roomID, leaderID, req.TeamAdminActorToken); inviteErr != nil {
+			return fmt.Errorf("leader join failed (%v), team admin invite %s to %s: %w", err, leaderID, roomID, inviteErr)
+		}
+		if retryErr := p.matrix.JoinRoom(ctx, roomID, token); retryErr != nil {
+			return fmt.Errorf("leader join room after team admin invite: %w", retryErr)
+		}
 	}
 	return p.EnsureRoomPowerLevel(ctx, roomID, teamAdminID, 100, token, "")
 }

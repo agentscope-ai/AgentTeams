@@ -1630,3 +1630,36 @@ func TestProvisionRetriesRotatedKeyPersistence(t *testing.T) {
 		})
 	}
 }
+
+func TestExistingRoomLeaderNeedsInvitation(t *testing.T) {
+	for _, banned := range []bool{false, true} {
+		m := newFakeTeamMatrix()
+		m.requireInvite = true
+		m.tokenUsers["leader-token"] = "@lead:localhost"
+		m.tokenUsers["alice-token"] = "@alice:localhost"
+		const room = "!team:localhost"
+		m.members[room] = []matrix.RoomMember{{UserID: "@alice:localhost", Membership: "join"}}
+		if banned {
+			m.members[room] = append(m.members[room], matrix.RoomMember{UserID: "@lead:localhost", Membership: "ban"})
+		}
+		m.powerStates = map[string]map[string]interface{}{room: {
+			"users":  map[string]interface{}{"@lead:localhost": 100.0, "@alice:localhost": 50.0},
+			"invite": 50.0,
+		}}
+		p := NewProvisioner(ProvisionerConfig{Matrix: m, AdminUser: "admin", Creds: fakeCredentialStore{"lead-cr": {MatrixToken: "leader-token"}}})
+		req := TeamRoomRequest{TeamName: "alpha", LeaderName: "lead", LeaderCredentialName: "lead-cr", TeamAdminActorToken: "alice-token", TeamAdminActorName: "alice"}
+		err := p.ensureExistingRoomTeamAdminPower(context.Background(), room, "@alice:localhost", req)
+		if banned {
+			if err == nil || m.levelIn(room, "@alice:localhost") != 50 {
+				t.Fatal("ban must remain effective")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(m.tokenInvites) != 1 || m.tokenInvites[0].userID != "@lead:localhost" || m.levelIn(room, "@alice:localhost") != 100 {
+			t.Fatalf("unexpected invitations or power: %+v", m.tokenInvites)
+		}
+	}
+}

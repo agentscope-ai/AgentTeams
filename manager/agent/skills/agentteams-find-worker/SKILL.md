@@ -1,18 +1,11 @@
 ---
 name: agentteams-find-worker
-description: Use as a helper when the admin is assigning work but has not specified an existing Worker, so you need to search Nacos for a suitable Worker and ask whether to import it; also use when the admin explicitly says to import a Worker from the market or gives a direct nacos package URI.
+description: Use only for an explicitly requested single Worker import from a configured Nacos registry or a direct nacos:// package URI.
 ---
 
 # AgentTeams Find Worker
 
-Use this skill as a helper around Worker discovery and import from Nacos AgentSpecs.
-
-Use it in two cases:
-
-- The admin is assigning work, but has not specified which existing Worker should do it. Search Nacos for a suitable Worker, recommend candidates, and ask whether to import one.
-- The admin explicitly says to import a Worker from the market, or gives a direct `nacos://...` package URI.
-
-Do not use this skill for generic hand-created Worker creation. This skill only handles Nacos-backed Worker search and install, not zip packages or other import formats.
+Use this skill only for a requested Nacos Worker import. For a search or shorthand, first verify that AGENTTEAMS_NACOS_REGISTRY_URI is explicitly configured. You can import a full package URI without a default registry. For official squad templates, follow the official squad catalog instructions in worker-management.
 
 ## Quick Flow
 

@@ -49,7 +49,7 @@ FIND_SKILLS_SCRIPT="${HERMES_HOME:-$HOME/.hermes}/skills/find-skills/scripts/age
 ## Environment Variables
 
 ```bash
-SKILLS_API_URL  # Skills registry API endpoint (default: nacos://market.agentteams.io:80/public)
+SKILLS_API_URL  # Skills registry API endpoint (default: https://skills.sh)
 ```
 
 Can be configured by admin to point to an enterprise-private registry.

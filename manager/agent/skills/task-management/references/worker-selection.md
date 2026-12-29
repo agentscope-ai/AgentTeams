@@ -54,7 +54,7 @@ If you already ran `find-worker.sh`, do NOT run a separate container check. Only
 
 ## When Option B means "import a template"
 
-If the admin's requirement sounds reusable, or they explicitly mention templates, import, registry, or a direct package URI such as `nacos://...`, use `agentteams-find-worker` before hand-creating a Worker:
+Only for an explicit single Worker import from a configured Nacos registry, use `agentteams-find-worker`. For official team templates, follow the official squad catalog in `worker-management`. To search a configured registry:
 
 ```bash
 bash /opt/agentteams/agent/skills/agentteams-find-worker/scripts/agentteams-find-worker.sh \

@@ -52,8 +52,8 @@ Usage:
   ${SCRIPT_PATH} install <skill>
 
 Environment:
-  SKILLS_API_URL=https://skills.sh            Use skills.sh backend
-  SKILLS_API_URL=nacos://host:port            Use Nacos backend (default)
+  SKILLS_API_URL=https://skills.sh            Use skills.sh backend (default)
+  SKILLS_API_URL=nacos://host:port            Use a configured Nacos backend
 EOF
 }
 

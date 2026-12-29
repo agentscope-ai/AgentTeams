@@ -511,7 +511,7 @@ func expandPackageURI(raw string) (string, error) {
 
 	base := strings.TrimSpace(os.Getenv("AGENTTEAMS_NACOS_REGISTRY_URI"))
 	if base == "" {
-		base = "nacos://market.agentteams.io:80/public"
+		return "", fmt.Errorf("package shorthand requires AGENTTEAMS_NACOS_REGISTRY_URI or a full package URI")
 	}
 	if !strings.HasPrefix(base, "nacos://") {
 		return "", fmt.Errorf("invalid AGENTTEAMS_NACOS_REGISTRY_URI %q: must start with nacos://", base)

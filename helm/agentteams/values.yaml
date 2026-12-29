@@ -263,6 +263,8 @@ controller:
     create: true
     name: ""
     annotations: {}
+  # Optional Secret with key AGENTTEAMS_SPEECH_DASHSCOPE_API_KEY for native voice input.
+  speechSecret: ""
   # Set AGENTTEAMS_VOICE_NAVIGATION_MODEL here to override credentials.defaultModel for voice navigation.
   env: {}
   timezone: "Asia/Shanghai"

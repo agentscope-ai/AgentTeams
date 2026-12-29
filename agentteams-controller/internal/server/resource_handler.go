@@ -158,6 +158,10 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := v1beta1.ValidateWorkerIdentity(req.Name, req.WorkerName); err != nil {
+		httputil.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if req.IdleTimeout != nil && !validateWorkerIdleTimeout(w, r, *req.IdleTimeout) {
 		return
 	}
@@ -610,6 +614,10 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := v1beta1.ValidateWorkerIdentity(name, req.WorkerName); err != nil {
+		httputil.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if !h.validateWorkerEnvRequest(w, r, req.Env) {
 		return
 	}

@@ -1663,3 +1663,23 @@ func TestExistingRoomLeaderNeedsInvitation(t *testing.T) {
 		}
 	}
 }
+
+func TestReservedWorkerIdentity(t *testing.T) {
+	// Nil dependencies make accidental credential access or cleanup fail this test.
+	p := &Provisioner{}
+	ctx := context.Background()
+	check := func(err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Fatalf("expected reserved name error, got %v", err)
+		}
+	}
+	_, err := p.ProvisionWorker(ctx, WorkerProvisionRequest{Name: "alice", CredentialName: "default"})
+	check(err)
+	_, err = p.RefreshWorkerCredentials(ctx, "alice", "manager", "")
+	check(err)
+	_, err = p.ForceRefreshMatrixToken(ctx, "default")
+	check(err)
+	check(p.DeprovisionWorker(ctx, WorkerDeprovisionRequest{Name: "manager"}))
+	check(p.DeleteWorkerCredentials(ctx, "default"))
+}

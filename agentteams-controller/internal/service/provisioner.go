@@ -327,6 +327,9 @@ func (p *Provisioner) DeleteManagerRoom(ctx context.Context, roomID string) erro
 // ProvisionWorker executes the full infrastructure setup for a new worker:
 // credentials, Matrix account, MinIO user, Matrix room, Gateway consumer.
 func (p *Provisioner) ProvisionWorker(ctx context.Context, req WorkerProvisionRequest) (*WorkerProvisionResult, error) {
+	if err := v1beta1.ValidateWorkerIdentity(req.CredentialName, req.Name); err != nil {
+		return nil, err
+	}
 	logger := log.FromContext(ctx)
 	workerName := req.Name
 	credentialName := req.CredentialName
@@ -556,6 +559,9 @@ func (p *Provisioner) ProvisionWorker(ctx context.Context, req WorkerProvisionRe
 // exposed ports, container, gateway auth, MinIO user.
 // Best-effort: individual step errors are logged but don't fail the operation.
 func (p *Provisioner) DeprovisionWorker(ctx context.Context, req WorkerDeprovisionRequest) error {
+	if err := v1beta1.ValidateWorkerIdentity(req.Name, ""); err != nil {
+		return err
+	}
 	logger := log.FromContext(ctx)
 	consumerName := "worker-" + req.Name
 
@@ -628,6 +634,9 @@ func (p *Provisioner) ensureMatrixToken(ctx context.Context, matrixUsername stri
 // worker/manager, bypassing the cache. Called when the caller reports a 401
 // from the homeserver. Persists the new token to the credential store.
 func (p *Provisioner) ForceRefreshMatrixToken(ctx context.Context, name string) (*RefreshResult, error) {
+	if err := v1beta1.ValidateWorkerIdentity(name, ""); err != nil {
+		return nil, err
+	}
 	return p.forceRefreshMatrixToken(ctx, name, name)
 }
 
@@ -677,6 +686,9 @@ func (p *Provisioner) RefreshCredentials(ctx context.Context, workerName string)
 // RefreshWorkerCredentials loads worker credentials by their owning CR key while
 // refreshing the Matrix token for the runtime worker identity.
 func (p *Provisioner) RefreshWorkerCredentials(ctx context.Context, credentialName, workerName, teamName string) (*RefreshResult, error) {
+	if err := v1beta1.ValidateWorkerIdentity(credentialName, workerName); err != nil {
+		return nil, err
+	}
 	if credentialName == "" {
 		credentialName = workerName
 	}
@@ -714,6 +726,9 @@ func (p *Provisioner) RefreshWorkerCredentials(ctx context.Context, credentialNa
 }
 
 func (p *Provisioner) loadWorkerCredentials(ctx context.Context, credentialName string) (*WorkerCredentials, error) {
+	if err := v1beta1.ValidateWorkerIdentity(credentialName, ""); err != nil {
+		return nil, err
+	}
 	return p.creds.Load(ctx, credentialName)
 }
 
@@ -1500,6 +1515,9 @@ func (p *Provisioner) DeleteCredentials(ctx context.Context, workerName string) 
 
 // DeleteWorkerCredentials removes persisted credentials for a worker-like CR.
 func (p *Provisioner) DeleteWorkerCredentials(ctx context.Context, credentialName string) error {
+	if err := v1beta1.ValidateWorkerIdentity(credentialName, ""); err != nil {
+		return err
+	}
 	return p.creds.Delete(ctx, credentialName)
 }
 

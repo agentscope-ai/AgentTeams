@@ -139,6 +139,9 @@ func TestValidateWorkerName(t *testing.T) {
 		input   string
 		wantErr string
 	}{
+		{name: "manager credentials", input: "default", wantErr: "reserved"},
+		{name: "manager runtime", input: "manager", wantErr: "reserved"},
+		{name: "similar name", input: "default-dev"},
 		{
 			name:  "simple",
 			input: "alice",

@@ -2904,3 +2904,27 @@ func TestWorkerCreateFailureAndRetry(t *testing.T) {
 		t.Fatalf("retry did not clear failure: %+v, err=%v", recovered.Status, err)
 	}
 }
+
+func TestReservedWorkerIdentity(t *testing.T) {
+	for _, w := range []*v1beta1.Worker{newWorker("default", v1beta1.WorkerSpec{}), newWorker("alice", v1beta1.WorkerSpec{WorkerName: "manager"})} {
+		t.Run(w.Name, func(t *testing.T) {
+			rig := newWorkerRig(t, w)
+			rig.r.Provisioner = nil
+			for i := 0; i < 2; i++ {
+				got, result, err := rig.reconcile(w.Name)
+				if err != nil || !result.IsZero() || got.Status.Phase != "Failed" || !strings.Contains(got.Status.Message, "reserved") || len(got.Finalizers) != 0 {
+					t.Fatalf("reserved identity not quarantined: status=%+v result=%v err=%v", got.Status, result, err)
+				}
+			}
+			stamp := metav1.Now()
+			w.DeletionTimestamp = &stamp
+			w.Finalizers = []string{finalizerName, "test.example.com/hold"}
+			rig = newWorkerRig(t, w)
+			rig.r.Provisioner = nil
+			got, _, err := rig.reconcile(w.Name)
+			if err != nil || len(got.Finalizers) != 1 || got.Finalizers[0] != "test.example.com/hold" {
+				t.Fatalf("unsafe cleanup: %v %v", got.Finalizers, err)
+			}
+		})
+	}
+}

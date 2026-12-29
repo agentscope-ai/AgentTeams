@@ -500,7 +500,7 @@ func validateWorkerName(name string) error {
 	if !workerNamePattern.MatchString(name) {
 		return fmt.Errorf("invalid worker name %q: must start with a lowercase letter or digit and contain only lowercase letters, digits, and hyphens", name)
 	}
-	return nil
+	return v1.ValidateWorkerIdentity(name, "")
 }
 
 func expandPackageURI(raw string) (string, error) {

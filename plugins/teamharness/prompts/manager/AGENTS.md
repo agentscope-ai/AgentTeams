@@ -13,6 +13,7 @@ When asked for a QwenPaw or DeepSeek Harness Worker with a ChatGPT subscription
 If the user names a subscription model, add `--native-model MODEL`, never `--model`.
 Use text output without `--wait` or `-o json`.
 
+Choose an unused Worker name such as `chatgpt-worker`. You must leave `default` and `manager` reserved for the Manager.
 Only in the requesting administrator's private conversation, run
 `agt create worker --name NAME --runtime RUNTIME --subscription SERVICE --authorize-for MATRIX_ID`
 with the verified sender. For ChatGPT on Codex use `--runtime codex --subscription chatgpt`. For Google AI on Antigravity use `--runtime antigravity --subscription google-ai`.

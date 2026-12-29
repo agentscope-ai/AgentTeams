@@ -130,6 +130,10 @@ type Task struct {
 	// the opaque residual task meta document (tasks.metadata_json).
 	// Read and written by the meta-commit endpoint only.
 	MetadataJSON json.RawMessage
+	// PersistJSON is the Persist watch sub-object (0063-task-persist.sql,
+	// upstream meta.json `persist`). Written only by Store.SetPersist;
+	// `paused` is derived from it in the view, never stored as a state.
+	PersistJSON json.RawMessage
 }
 
 // Actor carries the caller identity written to events and audit rows.
@@ -200,6 +204,9 @@ type TransitionOpts struct {
 	// references (each must resolve to a registered task_artifacts row).
 	Report    string
 	Artifacts []string
+	// ForceFinishReason carries the task/v1 force_finish reason, recorded
+	// in the complete result document (upstream taskResource field).
+	ForceFinishReason string
 }
 
 // Store is the work-schema task store.
@@ -228,7 +235,12 @@ type Store struct {
 	// Allowlists, when set, restricts task creates/reassigns to the configured
 	// assignee/team allowlist (config.policy kind=allowlist).
 	Allowlists TaskAllowlistSource
-	Now        func() time.Time
+	// LangfuseConfigured reports whether Langfuse usage reporting is wired
+	// for this deployment. A Persist watch with maxTokens>0 is rejected
+	// without it (upstream task_persist.go:242-246); the service has no
+	// Langfuse client yet, so wiring sets this flag when one lands.
+	LangfuseConfigured bool
+	Now                func() time.Time
 }
 
 // NewStore returns a Store backed by db (the work pool).
@@ -241,7 +253,7 @@ func (s *Store) now() time.Time {
 	return time.Now().UTC()
 }
 
-const taskColumns = "id, project_uid, parent_task_id, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), COALESCE(cancel_reason,''), COALESCE(replacement_task_id,''), cancelled_at, COALESCE(decision_status,''), created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until, checklist_json, checklist_done, checklist_total, COALESCE(task_kind,'main'), COALESCE(team_id,''), COALESCE(main_task_id,''), COALESCE(scope_type,'team'), COALESCE(scope_id,''), COALESCE(reviewers_json,'[]'), max_review_rounds, COALESCE(review_status,'none'), review_round, COALESCE(workflow_instance_id,''), COALESCE(workflow_node_key,''), COALESCE(metadata_json,'null'), COALESCE(retry_of_task_id,''), COALESCE(source_event_id,''), COALESCE(final_recipient_type,''), COALESCE(final_recipient_id,''), COALESCE(dispatch_agent_id,''), COALESCE(acceptance_ref,'')"
+const taskColumns = "id, project_uid, parent_task_id, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), COALESCE(cancel_reason,''), COALESCE(replacement_task_id,''), cancelled_at, COALESCE(decision_status,''), created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until, checklist_json, checklist_done, checklist_total, COALESCE(task_kind,'main'), COALESCE(team_id,''), COALESCE(main_task_id,''), COALESCE(scope_type,'team'), COALESCE(scope_id,''), COALESCE(reviewers_json,'[]'), max_review_rounds, COALESCE(review_status,'none'), review_round, COALESCE(workflow_instance_id,''), COALESCE(workflow_node_key,''), COALESCE(metadata_json,'null'), COALESCE(retry_of_task_id,''), COALESCE(source_event_id,''), COALESCE(final_recipient_type,''), COALESCE(final_recipient_id,''), COALESCE(dispatch_agent_id,''), COALESCE(acceptance_ref,''), COALESCE(persist_json,'null')"
 
 // Create inserts a planned task and its first event in one transaction.
 func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
@@ -462,6 +474,18 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		if submittedDuplicate {
 			return ErrSubmissionConflict
 		}
+		// Persist fence (upstream #2095): dispatch actions on a paused main
+		// task are refused; an in-flight submit (and accept/cancel) stays
+		// allowed so a running child can still commit its outcome.
+		if action == ActionAssign || action == ActionStart || action == ActionReject {
+			paused, perr := s.persistPausedFor(ctx, tx, t)
+			if perr != nil {
+				return perr
+			}
+			if paused {
+				return fmt.Errorf("task: transition %q: %w", id, ErrPersistPaused)
+			}
+		}
 		// Worker ownership: a Worker submit is only valid while it holds
 		// the current lease or is the task assignee. Exact idempotent
 		// resubmissions were already handled above; any new submission from
@@ -556,6 +580,9 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 			resultDoc := map[string]any{"report": strings.TrimSpace(o.Report)}
 			if len(o.Artifacts) > 0 {
 				resultDoc["artifacts"] = o.Artifacts
+			}
+			if strings.TrimSpace(o.ForceFinishReason) != "" {
+				resultDoc["force_finish_reason"] = strings.TrimSpace(o.ForceFinishReason)
 			}
 			raw, err := json.Marshal(resultDoc)
 			if err != nil {
@@ -897,13 +924,14 @@ func scanTask(r rowScanner) (*Task, error) {
 	// (c)/(b)/): lineage, origin-family and meta-residual columns.
 	var retryOf, sourceEventID, finalRecipientType, finalRecipientID, dispatchAgentID sql.NullString
 	var metadataJSON []byte
+	var persistJSON []byte
 	var checklistJSON []byte
 	var reviewersJSON []byte
 	var maxRounds, reviewRound int
 	var reviewStatus string
 	var status string
 	var acceptanceRef string
-	err := r.Scan(&t.ID, &projectUID, &parentID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &cancelReason, &replacementTaskID, &cancelledAt, &decisionStatus, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil, &checklistJSON, &t.ChecklistDone, &t.ChecklistTotal, &taskKind, &teamID, &mainTaskID, &scopeType, &scopeID, &reviewersJSON, &maxRounds, &reviewStatus, &reviewRound, &wfInstance, &wfNodeKey, &metadataJSON, &retryOf, &sourceEventID, &finalRecipientType, &finalRecipientID, &dispatchAgentID, &acceptanceRef)
+	err := r.Scan(&t.ID, &projectUID, &parentID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &cancelReason, &replacementTaskID, &cancelledAt, &decisionStatus, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil, &checklistJSON, &t.ChecklistDone, &t.ChecklistTotal, &taskKind, &teamID, &mainTaskID, &scopeType, &scopeID, &reviewersJSON, &maxRounds, &reviewStatus, &reviewRound, &wfInstance, &wfNodeKey, &metadataJSON, &retryOf, &sourceEventID, &finalRecipientType, &finalRecipientID, &dispatchAgentID, &acceptanceRef, &persistJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -958,6 +986,9 @@ func scanTask(r rowScanner) (*Task, error) {
 		t.LeaseUntil = leaseUntil.Time
 	}
 	t.AcceptanceRef = acceptanceRef
+	if len(persistJSON) > 0 && string(persistJSON) != "null" {
+		t.PersistJSON = append(json.RawMessage(nil), persistJSON...)
+	}
 	t.Status = State(status)
 	return &t, nil
 }

@@ -161,10 +161,22 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	for action := range actionRoutes {
 		a := action
 		add("POST "+prefix+"/tasks/{id}/"+string(a), h.idempotent(func(w http.ResponseWriter, r *http.Request) {
-			h.transition(w, r, a)
+			h.transition(w, r, a, string(a))
 		}))
 	}
 	add("POST "+prefix+"/tasks/{id}/unblock", h.unblock)
+	// Persist (upstream #2095): watch write + runnable listing.
+	add("POST "+prefix+"/tasks/{id}/persist", h.setPersist)
+	add("GET "+prefix+"/tasks/persist/active", h.activePersist)
+	// task/v1 aliases: plan/begin/amend/rework/force_finish/files_*.
+	add("POST "+prefix+"/tasks/{id}/plan", h.planTask)
+	add("POST "+prefix+"/tasks/{id}/begin", h.idempotent(func(w http.ResponseWriter, r *http.Request) { h.transition(w, r, ActionStart, "begin") }))
+	add("POST "+prefix+"/tasks/{id}/amend", h.amendTask)
+	add("POST "+prefix+"/tasks/{id}/rework", h.reworkTask)
+	add("POST "+prefix+"/tasks/{id}/force_finish", h.forceFinishTask)
+	add("GET "+prefix+"/tasks/{id}/files", h.artifacts)
+	add("GET "+prefix+"/tasks/{id}/files/{artifact_id}", h.getArtifactByID)
+	add("POST "+prefix+"/tasks/{id}/files", h.idempotent(h.registerArtifact))
 }
 
 // RegisteredRoutes returns the routes recorded by RegisterAt in registration
@@ -258,6 +270,11 @@ type taskView struct {
 	// the protocol meta.json from the typed fields + metadata_json, so the
 	// GET response must carry it (lead coordination 2026-11-21).
 	MetadataJSON json.RawMessage `json:"metadata_json,omitempty"`
+	// Persist is the derived Persist watch view (upstream persistView):
+	// an expired deadline surfaces as state=expired. Status becomes
+	// "paused" when the watch is stopped — a view derivation only, the
+	// canonical status column is unchanged.
+	Persist json.RawMessage `json:"persist,omitempty"`
 	// Pause state of the enclosing project, carried on the task view so a
 	// task reader (D11 self-related access) can honor the dispatch gates the
 	// file-backed lane reads from the project meta: a paused project or a
@@ -310,7 +327,8 @@ func (h *Handler) attachProjectPauseState(ctx context.Context, t *Task, v *taskV
 func toView(t *Task) taskView {
 	v := taskView{
 		ID: t.ID, ProjectUID: t.ProjectUID, ParentTaskID: t.ParentTaskID, ExecutingTeamID: t.ExecutingTeamID,
-		Title: t.Title, Description: t.Description, Status: string(t.Status), ResultStatus: t.ResultStatus,
+		Title: t.Title, Description: t.Description, Status: taskPublicStatus(t, time.Now().UTC()), ResultStatus: t.ResultStatus,
+		Persist:  persistViewRaw(t.PersistJSON, time.Now().UTC()),
 		Priority: t.Priority, AssigneeType: t.AssigneeType, AssigneeID: t.AssigneeID,
 		CreatorType: t.CreatorType, CreatorID: t.CreatorID, BlockedReason: t.BlockedReason,
 		SubmissionID: t.SubmissionID, AcceptanceRef: t.AcceptanceRef, CancelReason: t.CancelReason, ReplacementTaskID: t.ReplacementTaskID, CancelledAt: t.CancelledAt, DecisionStatus: t.DecisionStatus, LeaseHolderType: t.LeaseHolderType,
@@ -568,7 +586,7 @@ func (h *Handler) claim(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toView(t))
 }
 
-func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Action) {
+func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Action, displayAction string) {
 	var body struct {
 		SubmissionID      string          `json:"submission_id"`
 		Reason            string          `json:"reason"`
@@ -633,7 +651,49 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Acti
 		writeTaskError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toView(t))
+	writeJSON(w, http.StatusOK, transitionResponseFor(t, displayAction))
+}
+
+// transitionReceipt is the task/v1 receipt carried by transition responses:
+// the submission identity (when one exists) plus the new row version.
+type transitionReceipt struct {
+	SubmissionID string `json:"submission_id,omitempty"`
+	Version      int64  `json:"version"`
+	Action       string `json:"action"`
+}
+
+type transitionResponse struct {
+	taskView
+	Receipt    *transitionReceipt `json:"receipt,omitempty"`
+	NextAction string             `json:"next_action,omitempty"`
+}
+
+// nextActionForStatus suggests the next task/v1 action for a canonical
+// status (a hint only; the state machine still governs acceptance).
+func nextActionForStatus(s State) string {
+	switch s {
+	case StatePlanned:
+		return "prepare"
+	case StatePrepared:
+		return "assign"
+	case StateAssigned:
+		return "begin"
+	case StateInProgress:
+		return "submit"
+	case StateSubmitted:
+		return "accept"
+	case StateRevision:
+		return "begin"
+	}
+	return ""
+}
+
+func transitionResponseFor(t *Task, displayAction string) transitionResponse {
+	receipt := &transitionReceipt{Version: t.Version, Action: displayAction}
+	if t.SubmissionID != "" {
+		receipt.SubmissionID = t.SubmissionID
+	}
+	return transitionResponse{taskView: toView(t), Receipt: receipt, NextAction: nextActionForStatus(t.Status)}
 }
 
 // ErrMissingHolder marks a claim without a holder id.
@@ -1013,6 +1073,10 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, ErrVersionConflict):
 		status, code = http.StatusConflict, "conflict_version"
+	case errors.Is(err, ErrPersistPaused):
+		status, code = http.StatusConflict, "persist_paused"
+	case errors.Is(err, ErrPersistConflict):
+		status, code = http.StatusConflict, "persist_conflict"
 	case errors.Is(err, ErrProgressInvalid):
 		status, code = http.StatusBadRequest, "invalid_request"
 	case errors.Is(err, ErrTerminalTask):

@@ -651,7 +651,7 @@
    "action": "get",
    "kind": "project",
    "audit": false,
-   "description": "Read the project lifecycle history snapshots (C① service-plane)",
+   "description": "Read the project lifecycle history snapshots (C\u2460 service-plane)",
    "params": []
   },
   {
@@ -2215,6 +2215,116 @@
      "description": "1/true = delete the node and its descendants; default = leaf only"
     }
    ]
+  },
+  {
+   "name": "task.persist.set",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/persist",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Set the Persist watch (upstream #2095)",
+   "params": []
+  },
+  {
+   "name": "task.persist.active",
+   "group": "tasks",
+   "method": "GET",
+   "path": "/api/v1/tasks/persist/active",
+   "action": "list",
+   "kind": "task",
+   "audit": true,
+   "description": "List runnable Persist watches",
+   "params": []
+  },
+  {
+   "name": "task.plan",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/plan",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Store the task plan document (task/v1 plan)",
+   "params": []
+  },
+  {
+   "name": "task.begin",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/begin",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Begin a task (task/v1 alias of start)",
+   "params": []
+  },
+  {
+   "name": "task.amend",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/amend",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Amend title/description/priority (task/v1)",
+   "params": []
+  },
+  {
+   "name": "task.rework",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/rework",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Rework a submitted task (task/v1 alias of reject)",
+   "params": []
+  },
+  {
+   "name": "task.force_finish",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/force_finish",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Force-finish a task (task/v1 alias of complete)",
+   "params": []
+  },
+  {
+   "name": "task.files.list",
+   "group": "tasks",
+   "method": "GET",
+   "path": "/api/v1/tasks/{id}/files",
+   "action": "list",
+   "kind": "task",
+   "audit": true,
+   "description": "List task files (task/v1 alias of artifacts)",
+   "params": []
+  },
+  {
+   "name": "task.files.get",
+   "group": "tasks",
+   "method": "GET",
+   "path": "/api/v1/tasks/{id}/files/{artifact_id}",
+   "action": "get",
+   "kind": "task",
+   "audit": true,
+   "description": "Get one task file (task/v1 files_get/files_read alias)",
+   "params": []
+  },
+  {
+   "name": "task.files.put",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/files",
+   "action": "create",
+   "kind": "task",
+   "audit": true,
+   "description": "Register a task file (task/v1 files_put alias)",
+   "params": []
   }
  ]
 }

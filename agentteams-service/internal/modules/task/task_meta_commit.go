@@ -74,6 +74,8 @@ var taskMetaTypedKeys = map[string]bool{
 	// origin-family fields: server-owned, create-path only (b)).
 	"retry_of_task_id": true, "source_event_id": true, "final_recipient_type": true,
 	"final_recipient_id": true, "dispatch_agent_id": true,
+	// Persist watch: server-owned (POST /tasks/{id}/persist only).
+	"persist": true,
 }
 
 // taskMetaWritableKeys is the typed field set the meta commit may write
@@ -121,6 +123,9 @@ func (t *Task) MetaDocument() map[string]any {
 	}
 	if len(t.ReviewersJSON) > 0 {
 		doc["reviewers"] = json.RawMessage(t.ReviewersJSON)
+	}
+	if len(t.PersistJSON) > 0 {
+		doc["persist"] = json.RawMessage(t.PersistJSON)
 	}
 	var residual map[string]any
 	if len(t.MetadataJSON) > 0 {

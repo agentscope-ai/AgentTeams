@@ -420,6 +420,7 @@ func expectWorkerSubmitSuccess(mock sqlmock.Sqlmock, taskRows func() *sqlmock.Ro
 	mock.ExpectExec("UPDATE tasks SET status = .*").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM task_reviews WHERE task_id = ?")).WithArgs("t1").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("UPDATE tasks SET result_status = .*").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("UPDATE tasks SET metadata_json = \\? WHERE id = \\?").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(MAX(seq), 0) + 1 FROM task_events WHERE task_id = ?")).
 		WithArgs("t1").WillReturnRows(sqlmock.NewRows([]string{"seq"}).AddRow(1))
 	mock.ExpectExec("INSERT INTO task_events").WillReturnResult(sqlmock.NewResult(1, 1))

@@ -54,7 +54,7 @@ if __name__ == "__main__":
             "substituting the Task ID. The command is installed and allowed. "
             "Call it directly without probing its path or downloading a script. "
             "Once all three steps are committed, submit the existing relative artifact paths "
-            "through the TeamHarness taskflow tool. The step command already persists the artifacts.\n"
+            "through the Task tool with action submit. The step command already persists the artifacts.\n"
         )
         existing = prompt.read_text()
         if fixture_instruction not in existing:

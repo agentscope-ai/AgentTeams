@@ -1,17 +1,4 @@
-"""the lifecycle write API read-before-read tests for TeamHarness server.py.
-
-Covers the _pull_project implementation and the _projectflow/_taskflow
-entry-point unified pull:
-
-- single-file pull of shared/projects/{id}/meta.json (not a directory
-  mirror) — asserted by mocking _filesync and checking the path passed
-- plan.md re-render when the authoritative fields change (D2)
-- field preservation back-fill (reply_route / source_room_id / team_id)
-- scalar audit fields survive read-modify-write (E1)
-- entry-point unified pull: projectflow read actions and taskflow actions
-  pull before dispatch; create actions are excluded; taskId-indirect
-  resolution works
-"""
+"""Verify authoritative reads before Project operations."""
 
 from __future__ import annotations
 
@@ -435,27 +422,6 @@ def test_plan_loop_replan_partial_omission_keeps_both_anchors(tmp_path: Path, mo
     assert third["loop"]["loop_id"] == "loop-1"
 
 
-def test_taskflow_actions_pull(tmp_path: Path, monkeypatch) -> None:
-    server = _load_server()
-    fake = FakeFilesync()
-    monkeypatch.setattr(server, "_filesync", fake)
-
-    workspace = tmp_path / "agent"
-    _write_task(workspace, "t1", {"task_id": "t1", "project_id": "p1", "status": "planned"})
-    _write_project(workspace, "p1", {"project_id": "p1", "title": "P1", "status": "active", "tasks": []})
-
-    # check_task is a read-only leader action; the entry pull must fire.
-    args = _arguments(workspace, "check_task", taskId="t1")
-    args["role"] = "leader"
-    result = server._taskflow(args)
-    assert result.get("ok") is True
-    project_pulls = [
-        c for c in fake.calls
-        if c["action"] == "pull" and c["path"] == "shared/projects/p1/meta.json"
-    ]
-    assert len(project_pulls) == 1
-
-
 class FailingFilesync(FakeFilesync):
     """Filesync fake that fails pulls — simulates shared storage being
     unreachable, so the authoritative state cannot be refreshed."""
@@ -491,33 +457,6 @@ def test_projectflow_pull_failure_blocks_pause(tmp_path: Path, monkeypatch) -> N
     assert local["status"] == "active"
 
 
-def test_taskflow_pull_failure_blocks_cancel(tmp_path: Path, monkeypatch) -> None:
-    """A mutating taskflow action must fail retryably when the authoritative
-    pull fails — cancel_task writes the project node back and must not run on
-    stale local state."""
-    server = _load_server()
-    fake = FailingFilesync()
-    monkeypatch.setattr(server, "_filesync", fake)
-
-    workspace = tmp_path / "agent"
-    _write_project(workspace, "p1", {
-        "project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-        "tasks": [{"task_id": "t1", "title": "T1", "status": "in_progress", "depends_on": []}],
-    })
-    _write_task(workspace, "t1", {"task_id": "t1", "project_id": "p1", "status": "in_progress"})
-
-    resp = server._taskflow(_arguments(workspace, "cancel_task", projectId="p1", taskId="t1", reason="test"))
-    assert resp.get("ok") is False
-    assert resp.get("retryable") is True
-    assert "pull" in resp.get("error", "")
-
-    # Neither the task meta nor the project node was mutated.
-    task = server._read_json(server._task_state_path(_arguments(workspace, "cancel_task"), "t1"))
-    assert task["status"] == "in_progress"
-    project = server._read_json(server._project_state_path(_arguments(workspace, "resolve_project"), "p1"))
-    assert project["tasks"][0]["status"] == "in_progress"
-
-
 def test_projectflow_pull_failure_read_action_tolerated(tmp_path: Path, monkeypatch) -> None:
     """Read actions tolerate a failed pull and serve local state (the pull is
     best-effort for reads) — the retryable failure is only for mutating
@@ -533,53 +472,3 @@ def test_projectflow_pull_failure_read_action_tolerated(tmp_path: Path, monkeypa
 
     resp = server._projectflow(_arguments(workspace, "resolve_project", projectId="p1"))
     assert resp.get("ok") is True
-
-
-def test_taskflow_pull_failure_blocks_ack(tmp_path: Path, monkeypatch) -> None:
-    """ack_task is mutating: a failed authoritative pull must block it with
-    a retryable error and leave the task untouched."""
-    server = _load_server()
-    fake = FailingFilesync()
-    monkeypatch.setattr(server, "_filesync", fake)
-
-    workspace = tmp_path / "agent"
-    _write_project(workspace, "p1", {
-        "project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-        "tasks": [{"task_id": "t1", "title": "T1", "status": "assigned", "depends_on": []}],
-    })
-    _write_task(workspace, "t1", {"task_id": "t1", "project_id": "p1", "status": "assigned"})
-
-    resp = server._taskflow(_arguments(workspace, "ack_task", projectId="p1", taskId="t1"))
-    assert resp.get("ok") is False
-    assert resp.get("retryable") is True
-    assert "pull" in resp.get("error", "")
-
-    task = server._read_json(server._task_state_path(_arguments(workspace, "ack_task"), "t1"))
-    assert task["status"] == "assigned"
-    project = server._read_json(server._project_state_path(_arguments(workspace, "resolve_project"), "p1"))
-    assert project["tasks"][0]["status"] == "assigned"
-
-
-def test_taskflow_pull_failure_blocks_submit(tmp_path: Path, monkeypatch) -> None:
-    """submit_task is mutating: a failed authoritative pull must block it
-    with a retryable error and leave the task untouched."""
-    server = _load_server()
-    fake = FailingFilesync()
-    monkeypatch.setattr(server, "_filesync", fake)
-
-    workspace = tmp_path / "agent"
-    _write_project(workspace, "p1", {
-        "project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-        "tasks": [{"task_id": "t1", "title": "T1", "status": "in_progress", "depends_on": []}],
-    })
-    _write_task(workspace, "t1", {"task_id": "t1", "project_id": "p1", "status": "in_progress"})
-
-    resp = server._taskflow(_arguments(
-        workspace, "submit_task", projectId="p1", taskId="t1", summary="done",
-    ))
-    assert resp.get("ok") is False
-    assert resp.get("retryable") is True
-    assert "pull" in resp.get("error", "")
-
-    task = server._read_json(server._task_state_path(_arguments(workspace, "submit_task"), "t1"))
-    assert task["status"] == "in_progress"

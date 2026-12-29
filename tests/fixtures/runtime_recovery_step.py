@@ -22,14 +22,18 @@ task_id, team = sys.argv[1:]
 direct_command = Path(sys.argv[0]).name == "agentteams-recovery-step"
 controller_host = urllib.parse.urlparse(os.getenv("AGENTTEAMS_CONTROLLER_URL", "")).hostname or ""
 fixture_prefix = controller_host.removesuffix("-controller")
-if direct_command and (team != "recovery-team" or not re.fullmatch(r"live-[a-z0-9-]+-[0-9]{2,3}", task_id)
+if direct_command and (team != "recovery-team" or not re.fullmatch(r"exec-[a-f0-9]{32}", task_id)
         or not re.fullmatch(r"recovery-1631-live-\d{8}-v\d+", fixture_prefix)
         or controller_host != fixture_prefix + "-controller"):
     raise ValueError("This command is only for the isolated recovery fixture")
 recovery = Recovery()
 task = recovery.current(task_id, team)
 if not task or task["status"] != "in_progress":
-    raise RuntimeError("ACK the assigned Task durably before running a step")
+    raise RuntimeError("Begin the assigned Task durably before running a step")
+if task.get("task_plan_id"):
+    fixture = f"teams/{team}/shared/tasks/{task_id}/fixture.json"
+    task["recovery_fixture"] = json.loads(subprocess.check_output(
+        ["mc", "cat", os.environ["AGENTTEAMS_STORAGE_PREFIX"].rstrip("/") + "/" + fixture], timeout=15))
 if direct_command and task.get("recovery_fixture", {}).get("oracle_url") != "http://" + fixture_prefix + "-oracle:8091":
     raise ValueError("Task does not reference the fixture's independent oracle")
 cp = dict(task["execution"].get("checkpoint") or {})
@@ -65,15 +69,14 @@ def submit_and_wait_for_stop():
     if not server.is_file():
         server = Path("/opt/agentteams/qwenpaw-builtin/plugins/teamharness/teamharness/mcp/server.py")
     report = f"# Task {task_id}\n\nAll three fixture effects were verified.\n"
-    payload = {"taskId": task_id, "mainTaskId": task["main_task_id"], "status": "SUCCESS",
-               "summary": "All three fixture effects verified", "resultMarkdown": report,
-               "conclusions": ["Step one verified", "Step two verified", "Step three verified"]}
+    payload = {"taskId": task_id, "team": team, "action": "submit",
+               "summary": "All three fixture effects verified", "report": report}
     request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-               "params": {"name": "taskflow", "arguments": {"action": "submit_task", "payload": payload}}}
+               "params": {"name": "task", "arguments": payload}}
     response = subprocess.run([sys.executable, str(server)], input=json.dumps(request) + "\n",
                               check=True, capture_output=True, text=True, timeout=35)
     outcome = json.loads(json.loads(response.stdout)["result"]["content"][0]["text"])
-    if not outcome.get("ok") or not outcome.get("synced"):
+    if not (outcome.get("task") or {}).get("submissionId"):
         raise RuntimeError("TeamHarness did not persist the report: " + str(outcome.get("error")))
     delivery = Recovery(device_delivery=True)
     for _ in range(3):

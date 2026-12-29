@@ -374,7 +374,7 @@ class Recovery:
         if (execution.get("state") == "released" and entry["task"]["status"] in {"assigned", "in_progress"}
                 and not (execution.get("checkpoint") or {}).get("result")):
             raise RecoveryConflict("Native reply execution was released")
-        # submit_task permits a summary without a report file. While this
+        # Task submission permits a summary without a report file. While this
         # process still owns active execution, persist its final answer before
         # asking claim to recover an already persisted submitted report.
         final_report = entry["task"]["status"] in {"submitted", "completed"} and entry["task"].get("result_path")
@@ -451,38 +451,22 @@ class Recovery:
                 "The previous tool outcome is unknown. Do not repeat the interrupted action. "
                 "Check existing outputs or external status once and continue independent work. "
                 "Submit available results with limitations for Leader review. If blocked, submit BLOCKED now.")
-        if task.get('task_plan_id'):
-            from task_output_snapshot import restore
-            outputs = restore(task.get('team_id'), task['task_id'], checkpoint or {})
-            if outputs:
-                decision_context['restored_outputs'] = outputs
-                decision_context['continuation'] = (
-                    'These files are already present in outputDirectory. Read them to continue. '
-                    'Do not recreate completed files.')
-            progress = {key: [step for step in ((checkpoint or {}).get(key) or []) if not step.startswith('tools:')]
-                        for key in ('completed_steps', 'remaining_steps')}
-            progress = {key: steps for key, steps in progress.items() if steps}
-            return ("Continue your existing Task through the common task protocol. Use its prepared inputs and output "
-                "directory; read missing details on demand. Check prior receipts before repeating any external action. "
-                "If its outcome is unclear, verify its status or report the uncertainty to your Leader. "
-                "Preserve verified work and submit this Task's outputs.\n"
-                + json.dumps({'task_id': task['task_id'], 'team_id': task.get('team_id'), 'status': task['status'],
-                    **({'progress': progress} if progress else {}), **decision_context}, ensure_ascii=False))
-        return ("Recover your existing Task from the authoritative task system. Do not create a new task.\n"
-            "Before a new external side effect, record its operation identity with checkpoint_task. If an operation is "
-            "started or unknown, verify its external outcome and save evidence before continuing; do not rerun it. "
-            "Continue from the last saved progress. Repeat unsaved reasoning or replayable work when needed. "
-            "Pull and verify referenced artifacts before using them. "
-            "Save artifacts before committing their checkpoint. A read receipt or ACK is not a checkpoint.\n"
-            "Use taskflow.checkpoint_task at step boundaries. If your assigned executor already persists these "
-            "checkpoints, invoke it unchanged; do not pre-register its operation IDs or commit a duplicate checkpoint "
-            "outside its protocol. Call submit_task directly with the same Task ID once prior operations are verified. "
-            "It saves its own canonical result; do not register submission itself as a started operation.\n"
-            + json.dumps({"task_id": task["task_id"], "team_id": task.get("team_id"),
-                "status": task["status"], "title": task.get("title"), "spec": task.get("spec"),
-                "project_id": task.get("project_id"), "main_task_id": task.get("main_task_id"),
-                "generation": execution["generation"], "checkpoint": checkpoint,
-                "history": task.get("history", [])[-10:], **decision_context}, ensure_ascii=False))
+        from task_output_snapshot import restore
+        outputs = restore(task.get('team_id'), task['task_id'], checkpoint or {})
+        if outputs:
+            decision_context['restored_outputs'] = outputs
+            decision_context['continuation'] = (
+                'These files are already present in outputDirectory. Read them to continue. '
+                'Do not recreate completed files.')
+        progress = {key: [step for step in ((checkpoint or {}).get(key) or []) if not step.startswith('tools:')]
+                    for key in ('completed_steps', 'remaining_steps')}
+        progress = {key: steps for key, steps in progress.items() if steps}
+        return ("Continue your existing Task through the common task protocol. Use its prepared inputs and output "
+            "directory; read missing details on demand. Check prior receipts before repeating any external action. "
+            "If its outcome is unclear, verify its status or report the uncertainty to your Leader. "
+            "Preserve verified work and submit this Task's outputs.\n"
+            + json.dumps({'task_id': task['task_id'], 'team_id': task.get('team_id'), 'status': task['status'],
+                **({'progress': progress} if progress else {}), **decision_context}, ensure_ascii=False))
 
 
 def enabled():

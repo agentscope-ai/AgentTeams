@@ -9,7 +9,7 @@
       "source_events": ["task_submitted"],
       "event_type": "SIG-COMPLETE",
       "source_layer": "task",
-      "emitters": ["py:submit_task"],
+      "emitters": ["#1394:task.submitted"],
       "level": "info",
       "#1394_type": "task.submitted"
     },

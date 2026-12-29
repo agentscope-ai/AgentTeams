@@ -106,15 +106,16 @@ def test_legacy_project_migration_preserves_execution_history_and_dependencies()
     assert migration.migrate_project(migrated) == migrated
 
 
-def test_coordinating_parent_is_never_delegated(tmp_path, monkeypatch):
+def test_coordinating_parent_has_no_manual_dispatch_path():
+    server = load_server()
+    assert "taskflow" not in {tool["name"] for tool in server.list_tools()}
+    assert not hasattr(server, "_taskflow")
+
+
+def test_role_contract_matches_actual_tool_discovery(monkeypatch):
     import json
     server = load_server()
-    monkeypatch.setattr(server, "_role", lambda arguments: "leader")
-    monkeypatch.setattr(server, "_pull_project", lambda *args: True)
-    path = tmp_path / "shared/projects/p/meta.json"
-    path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"project_id":"p","status":"active","tasks":[{"task_id":"p-main"},{"task_id":"p-child","parent_task_id":"p-main"}]}))
-    result = server._taskflow({"workspaceDir":str(tmp_path),"action":"delegate_task","payload":{"projectId":"p","taskId":"p-main","roomId":"!task:test","assignedTo":"worker"}})
-    assert result["ok"] is False
-    assert "coordinating parent" in result["error"]
-    assert not (tmp_path / "shared/tasks/p-main").exists()
+    contract = Path(__file__).resolve().parents[2] / "teamharness/contracts/team-protocol.json"
+    for role in json.loads(contract.read_text())["roles"]:
+        monkeypatch.setattr(server, "_runtime_role", lambda: role["role"])
+        assert [tool["name"] for tool in server.list_tools()] == role["allowed_tools"], role["role"]

@@ -1,6 +1,6 @@
 ---
 name: file-sharing
-description: Use before direct filesync calls, reading non-task shared files, pushing mid-task progress, or troubleshooting missing shared files. Do not use for normal task acceptance or submission; taskflow ack_task and submit_task handle lifecycle sync internally.
+description: Use before direct filesync calls, reading non-task shared files, pushing mid-task progress, or troubleshooting missing shared files. Do not use for normal task acceptance or submission; Task begin and submit handle lifecycle sync internally.
 ---
 
 # File Sharing
@@ -25,7 +25,7 @@ Do not use in chat, task outputs, or normal reasoning:
 
 ## Task Lifecycle Sync
 
-`taskflow(action="ack_task")` and `taskflow(action="submit_task")` handle all task lifecycle file sync internally (pull, push, stat). Do not call `filesync` separately for these operations.
+Use your prepared Task inputs and submit outputs through `task`. Do not sync lifecycle files separately.
 
 ## Non-Task Shared Files
 

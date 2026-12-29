@@ -61,7 +61,8 @@ class ImageSelectionTests(unittest.TestCase):
             config = runpy.run_path(str(Path(__file__).with_name("runtime_recovery_e2e.py")))
         self.assertEqual(config["CORE_IMAGE"], "recovery-1631/controller:local-current")
         self.assertEqual(config["HARNESS_IMAGES"]["qwenpaw"], "recovery-1631/qwenpaw:local-current")
-        self.assertEqual(config["TASK_ID"], "live-qwenpaw-hermes-23")
+        self.assertEqual(config["NODE_ID"], "live-qwenpaw-hermes-23")
+        self.assertRegex(config["TASK_ID"], r"^exec-[0-9a-f]{32}$")
 
 
 class SubmissionHistoryTests(unittest.TestCase):

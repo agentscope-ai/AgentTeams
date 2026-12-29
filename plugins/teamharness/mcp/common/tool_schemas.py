@@ -389,9 +389,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "For ordinary task requests use task create/plan, including multiple workers "
             "or dependencies. Manage existing projects, including DAG and Loop "
             "plans, query ready nodes, and record loop iterations. "
-            "start_project combines task-room creation, "
-            "initial DAG storage and first ready assignments; supply create_project "
-            "fields plus tasks with specs for initially ready nodes. complete_project persists the "
+            "Use the common task tool for execution. complete_project persists the "
             "terminal state locally and syncs it to shared storage before "
             "the PROJECT_COMPLETED event is emitted; if that sync fails the "
             "action returns a retryable failure with the event withheld, so "
@@ -403,10 +401,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "action": {
                     "type": "string",
                     "enum": [
-                        "start_project",
-                        "advance_project",
                         "create_project",
-                        "create_quick_project",
                         "resolve_project",
                         "plan_dag",
                         "plan_loop",
@@ -500,10 +495,6 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                     "type": "string",
                     "description": "Stable external requester room/conversation id to persist with external project and task state.",
                 },
-                "spec": {
-                    "type": "string",
-                    "description": "For start_project, the shared original contract materialized into each execution leaf's spec; leaf specs still define their own assignments.",
-                },
                 "report": {
                     "type": "string",
                     "description": "Verified final user report for complete_project; saved before terminal state and delivery.",
@@ -519,7 +510,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "submissionId": {
                     "type": "string",
                     "description": (
-                        "Current submit_task identity required by normal "
+                        "Current Project candidate identity required by normal "
                         "accept_task_result requests. Only migration of a "
                         "persisted legacy submission without an identity may omit it."
                     ),
@@ -531,158 +522,6 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "workspaceDir": {
                     "type": "string",
                     "description": "Runtime workspace containing shared/projects.",
-                },
-            },
-            "additionalProperties": True,
-        },
-    },
-    "taskflow": {
-        "description": (
-            "Compatibility operations for existing legacy tasks and attention governance. For new main-task collaboration use the task tool or agt task CLI. Project is optional existing membership, never created implicitly. "
-            "For advance_task pass mainTaskId; for accept_task_result pass payload {mainTaskId, taskId, submissionId, resultStatus, accepted}. "
-            "leader delegates and checks tasks; worker or remote-member "
-            "acknowledges and submits results; a leader can also ACK and submit its own assigned subtasks. worker or leader raises in-flight "
-            "attention (approval / decision / escalation) with request_attention. "
-            "Do not use for direct questions, readiness checks, or ordinary "
-            "conversation."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "role": {
-                    "type": "string",
-                    "enum": ["leader", "worker", "remote-member"],
-                    "description": "Caller TeamHarness role; inferred from runtime config when omitted.",
-                },
-                "action": {
-                    "type": "string",
-                    "enum": [
-                        "start_task",
-                        "advance_task",
-                        "accept_task_result",
-                        "complete_task",
-                        "delegate_task",
-                        "ack_task",
-                        "submit_task",
-                        "check_task",
-                        "cancel_task",
-                        "report_progress",
-                        "checkpoint_task",
-                        "request_attention",
-                        "review_task",
-                    ],
-                    "description": (
-                        "Task lifecycle operation. checkpoint_task saves payload.checkpoint with the next version, completed_steps, remaining_steps, operation (id/state/evidence), persisted artifacts (key/sha256/size), and optional saved result and pending delivery. Persist artifacts first; this action verifies their digests. "
-                        "Use before/after an external side effect and at step boundaries. submit_task saves its own canonical "
-                        "result. Call it directly after prior operations are verified. report_progress records a "
-                        "non-terminal progress note on an in-flight task (state "
-                        "unchanged, no leader notification). request_attention "
-                        "pulls a human decision (kind: approval / decision / "
-                        "escalation / other) out of the group chat while the task "
-                        "is still in flight. Pass payload.resolved=true to close "
-                        "the open record of that kind (no new ping); the call is "
-                        "rejected when no record of that kind exists. "
-                        "review_task records a critic/leader review (verdict: "
-                        "pass / fail, optional note and scorecard) on a "
-                        "submitted task; the reviewer must differ from the "
-                        "submitting identity. With the protocol.enforce switch "
-                        "on, delegate_task requires payload.decisionClass "
-                        "(r1..r6) and unanswered attention re-requests stall "
-                        "the task (2 -> decision_status blocked, 3 -> frozen; "
-                        "only a resolved approval record unfreezes a frozen "
-                        "task). Operator contract: closing a kind=approval "
-                        "record (and unfreezing a frozen task) requires a "
-                        "trusted human runtime role (AGENTTEAMS_AGENT_ROLE=human "
-                        "or member.role=human in the runtime config); a caller "
-                        "without a trusted role is denied by design — payload "
-                        "role / channel / decider / evidence strings are "
-                        "provenance, never authority."
-                    ),
-                },
-                "projectId": {
-                    "type": "string",
-                    "description": "Safe project id associated with a delegated task.",
-                },
-                "taskId": {
-                    "type": "string",
-                    "description": "Safe task id used under shared/tasks/{taskId}.",
-                },
-                "submissionId": {
-                    "type": "string",
-                    "description": (
-                        "Current submit_task identity required when cancel_task "
-                        "resolves a normal submitted result."
-                    ),
-                },
-                "payload": {
-                    "type": "object",
-                    "description": "Task payload; flat arguments are also accepted. advance_task requires mainTaskId. accept_task_result requires mainTaskId (the coordinating main), taskId (the execution subtask), submissionId, resultStatus and accepted.",
-                    "additionalProperties": True,
-                },
-                "mainTaskId": {
-                    "type": "string",
-                    "description": "Coordinating main Task ID, required for advance_task and accept_task_result; distinct from the execution taskId.",
-                },
-                "spec": {
-                    "type": "string",
-                    "description": "Original request for start_task; execution contract for delegate_task.",
-                },
-                "summary": {
-                    "type": "string",
-                    "description": "Required non-blank result summary for submit_task, including when resultMarkdown is supplied.",
-                },
-                "report": {
-                    "type": "string",
-                    "description": "Required verified final report text for complete_task; saves the main Task result and notifies the requester.",
-                },
-                "resultMarkdown": {
-                    "type": "string",
-                    "description": (
-                        "Optional complete result.md body saved with submit_task. "
-                        "Omit to preserve an existing report; retries require identical text."
-                    ),
-                },
-                "deliverables": {
-                    "type": "array",
-                    "description": "Shared deliverable paths included in submit_task.",
-                    "items": {"type": "string"},
-                },
-                "conclusions": {
-                    "type": "array",
-                    "description": (
-                        "Completion-report conclusions for submit_task: 3-5 "
-                        "short one-line strings (what was done, verified, or "
-                        "left open). Fewer than 3 warns by default and is "
-                        "rejected when AGENTTEAMS_TASK_CONCLUSIONS_STRICT is "
-                        "on; more than 5 are all recorded on the task meta, "
-                        "but the completion event shows the first 5 with a "
-                        "pointer to shared/tasks/{taskId}/meta.json."
-                    ),
-                    "items": {"type": "string"},
-                },
-                "reason": {
-                    "type": "string",
-                    "description": "Required cancellation reason for cancel_task.",
-                },
-                "replacementTaskId": {
-                    "type": "string",
-                    "description": "Optional replacement task id for cancel_task.",
-                },
-                "assignedTo": {
-                    "type": "string",
-                    "description": "Worker Matrix id or stable member name assigned to delegate_task.",
-                },
-                "roomId": {
-                    "type": "string",
-                    "description": "Required for delegate_task: Matrix task room id. Can also be passed as payload.roomId.",
-                },
-                "decisionClass": {
-                    "type": "string",
-                    "description": "Use r3 for delegate_task, including first assignment. Other classes: r1 result acceptance, r2 cancellation, r4 loop review, r5 project lifecycle, r6 attention escalation. Required while protocol.enforce is on.",
-                },
-                "workspaceDir": {
-                    "type": "string",
-                    "description": "Runtime workspace containing shared/tasks.",
                 },
             },
             "additionalProperties": True,

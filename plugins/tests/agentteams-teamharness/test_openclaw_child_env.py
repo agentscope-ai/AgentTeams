@@ -1,31 +1,4 @@
-"""OpenClaw MCP child-env projection + default task lifecycle (mirrors the
-accepted Hermes child-env suite).
-
-OpenClaw's native MCP runner filters the child environment: the entry's
-``env`` map is expanded from the environment over the whole parsed config
-(``src/config/env-substitution.ts``) and the spawned server receives that
-map — nothing else from the parent crosses the boundary (no baseline
-inheritance, no role overrides, no whole-env pass-through). These tests
-verify the adapter's projected entry against that contract:
-
-1. the entry env is exactly the resolvable allowlist — all values
-   ``${NAME}``, no literal secret, no role vars (a clean installer env
-   yields only the runtime-config entry);
-2. a faithful local reproduction of the OpenClaw MCP child-env filter
-   (entry env expanded from a fake parent env; nothing else inherited)
-   keeps only the allowlisted values;
-3. when the real OpenClaw SDK (``OPENCLAW_SDK_ROOT`` / ``OPENCLAW_BIN`` /
-   ``openclaw`` on PATH) is available, the real config readback satisfies
-   the same contract (skipped with an explicit reason otherwise — CI runs
-   it with ``openclaw@2026.4.14``);
-4. under that child env the default ``delegate_task`` -> ``ack_task`` ->
-   ``submit_task`` lifecycle succeeds with the existing harness backends,
-   and the persisted submission identity survives a restart of the MCP
-   server process (idempotent re-submit);
-5. negative control: a child env carrying only
-   ``TEAMHARNESS_RUNTIME_CONFIG`` reproduces the documented pull failure
-   ("storage alias agentteams is not configured; missing ...").
-"""
+"""Check openclaw child credentials, role isolation and the exposed Worker tool set."""
 
 from __future__ import annotations
 
@@ -240,50 +213,9 @@ def _load_mcp_server(module_name: str):
     return module
 
 
-def _stub_harness_backends(server: Any) -> None:
-    """The existing harness backends (test_trace_integration pattern):
-    local state is authoritative; the shared-storage sync and Matrix
-    notification paths are stubbed — no real MinIO/Matrix in unit tests."""
-    server._sync_task = lambda *a, **kw: True
-    server._pull_task = lambda *a, **kw: True
-    server._sync_project = lambda *a, **kw: True
-    server._pull_project = lambda *a, **kw: True
-    server._validate_assignee_membership = lambda *a, **kw: {"ok": True}
-    server._send_delegate_notification = lambda *a, **kw: {
-        "sent": True,
-        "eventId": "$fake-delegate",
-        "roomId": "!worker-room:m.org",
-        "assignee": "worker-a",
-    }
-
-
 def _mcp_call(server: Any, name: str, arguments: dict) -> dict:
     result = server.call_tool(name, arguments)
     return json.loads(result["content"][0]["text"])
-
-
-def _seed_project(workspace: Path, project_id: str, task_id: str) -> None:
-    project_dir = workspace / "shared" / "projects" / project_id
-    project_dir.mkdir(parents=True, exist_ok=True)
-    (project_dir / "meta.json").write_text(
-        json.dumps(
-            {
-                "project_id": project_id,
-                "source_room_id": "!team:m.org",
-                "tasks": [
-                    {"task_id": task_id, "status": "ready", "assigned_to": "worker-a"}
-                ],
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-
-
-# ---------------------------------------------------------------------------
-# 1. entry env is exactly the resolvable allowlist, by reference only
-# ---------------------------------------------------------------------------
 
 
 def test_entry_env_is_exactly_the_resolvable_allowlist(tmp_path):
@@ -542,155 +474,14 @@ def test_real_openclaw_config_readback_keeps_only_allowlisted_values(tmp_path):
         assert name not in child_env
 
 
-# ---------------------------------------------------------------------------
-# 4. default task lifecycle under the projected child env, with restart
-#    idempotency of the persisted submission identity
-# ---------------------------------------------------------------------------
-
-
-def test_delegate_ack_submit_under_projected_child_env(tmp_path):
-    parent_env = fake_parent_env(tmp_path)
-    entry = install_openclaw_entry(tmp_path, parent_env)
-    # the child process environment the runtime would spawn (exactly the
-    # expanded entry env — nothing else crosses the boundary)
-    child_env = build_openclaw_child_env_repro(entry, parent_env)
-
-    workspace = tmp_path / "ws" / "workspaces" / "default"
-    workspace.mkdir(parents=True)
-    project_id, task_id = "proj-child", "task-child"
-    _seed_project(workspace, project_id, task_id)
-    base_args = {"workspaceDir": str(workspace)}
-    submit_payload = {
-        "taskId": task_id,
-        "summary": "feature built",
-        "status": "SUCCESS",
-        "deliverables": [f"shared/tasks/{task_id}/output.md"],
-    }
-
-    server = _load_mcp_server("th_oc_child_env_server")
-    _stub_harness_backends(server)
-    with _environ(child_env):
-        delegate = _mcp_call(
-            server,
-            "taskflow",
-            {
-                **base_args,
-                "action": "delegate_task",
-                "role": "leader",
-                "payload": {
-                    "projectId": project_id,
-                    "taskId": task_id,
-                    "roomId": "!worker-room:m.org",
-                    "assignedTo": "@worker-a:m.org",
-                    "spec": "build the feature",
-                },
-            },
-        )
-        assert delegate["ok"] is True, delegate
-        assert delegate["task"]["status"] == "assigned"
-        assert delegate["notification"]["sent"] is True
-
-        ack = _mcp_call(
-            server,
-            "taskflow",
-            {
-                **base_args,
-                "action": "ack_task",
-                "role": "worker",
-                "payload": {"taskId": task_id},
-            },
-        )
-        assert ack["ok"] is True, ack
-        assert ack["task"]["status"] == "in_progress"
-
-        submit = _mcp_call(
-            server,
-            "taskflow",
-            {**base_args, "action": "submit_task", "role": "worker", "payload": submit_payload},
-        )
-        assert submit["ok"] is True, submit
-        assert submit["task"]["status"] == "submitted"
-        submission_id = submit["task"]["submission_id"]
-        assert submission_id
-        assert submit["task"]["submitted_by_role"] == "worker"
-
-    # Restart the MCP server process: a fresh module instance over the same
-    # workspace — the persisted state (incl. the submission identity) is on
-    # disk, and the new process runs under the same projected child env.
-    server2 = _load_mcp_server("th_oc_child_env_server_restart")
-    _stub_harness_backends(server2)
-    with _environ(child_env):
-        resubmit = _mcp_call(
-            server2,
-            "taskflow",
-            {**base_args, "action": "submit_task", "role": "worker", "payload": submit_payload},
-        )
-    assert resubmit["ok"] is True, resubmit
-    assert resubmit.get("reused") is True
-    # the persisted submission identity survives the restart
-    assert resubmit["task"]["submission_id"] == submission_id
-    assert resubmit["task"]["submitted_by_role"] == "worker"
-    assert resubmit["task"]["status"] == "submitted"
-
-
-# ---------------------------------------------------------------------------
-# 5. negative control: only TEAMHARNESS_RUNTIME_CONFIG in the child env
-# ---------------------------------------------------------------------------
-
-
-def test_child_env_without_storage_context_reproduces_alias_failure(tmp_path):
-    """The pre-fix shape of the entry (a single
-    ``TEAMHARNESS_RUNTIME_CONFIG`` reference): under the OpenClaw
-    child-env filter the child receives none of the storage/Matrix
-    context, so the documented pull failure reproduces — no stubs: the
-    real ``_filesync`` runs with no credentials and no resolvable storage
-    alias (the shared prefix from the runtime config rides the
-    ``agentteams`` mc alias), and the default delegate lifecycle hits the
-    retryable pull failure on top."""
-    # a Worker-style runtime config: the shared prefix rides the
-    # "agentteams" mc alias, which the child cannot resolve
-    runtime = tmp_path / "runtime.yaml"
-    runtime.write_text(
-        "storage:\n  sharedPrefix: agentteams/teams/team-a/shared\n",
-        encoding="utf-8",
-    )
-    child_env = {ENV_VAR: str(runtime)}
-
-    workspace = tmp_path / "ws" / "workspaces" / "default"
-    workspace.mkdir(parents=True)
-    project_id, task_id = "proj-neg", "task-neg"
-
-    server = _load_mcp_server("th_oc_child_env_server_negative")
-    with _environ(child_env):
-        listing = _mcp_call(
-            server,
-            "filesync",
-            {
-                "workspaceDir": str(workspace),
-                "action": "list",
-                "path": f"shared/projects/{project_id}/",
-            },
-        )
-        assert listing["ok"] is False
-        assert listing["error"] == ALIAS_NOT_CONFIGURED
-
-        result = _mcp_call(
-            server,
-            "taskflow",
-            {
-                "workspaceDir": str(workspace),
-                "action": "delegate_task",
-                "role": "leader",
-                "payload": {
-                    "projectId": project_id,
-                    "taskId": task_id,
-                    "roomId": "!worker-room:m.org",
-                    "assignedTo": "@worker-a:m.org",
-                    "spec": "build the feature",
-                },
-            },
-        )
-    assert result["ok"] is False
-    assert result["error"] == PULL_FAILED
-    assert result["retryable"] is True
-    assert result["action"] == "delegate_task"
+def test_worker_context_from_projected_child_env(tmp_path):
+    parent = fake_parent_env(tmp_path)
+    entry = install_openclaw_entry(tmp_path, parent)
+    child = build_openclaw_child_env_repro(entry, parent)
+    Path(child["TEAMHARNESS_RUNTIME_CONFIG"]).write_text(json.dumps({"member": {"role": "worker"}}))
+    with _environ(child):
+        server = _load_mcp_server("worker_roles_openclaw")
+        assert {tool["name"] for tool in server.list_tools()} == {"health", "filesync", "artifact", "task"}
+        for name in ("projectflow", "roomflow", "build_review_context", "taskflow"):
+            denied = _mcp_call(server, name, {"role": "leader"})
+            assert not denied["ok"] and denied["error"] in {"forbidden_tool", "unknown_tool"}

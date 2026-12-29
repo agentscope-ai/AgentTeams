@@ -78,16 +78,6 @@ def server() -> Any:
     return _load_bundle_server()
 
 
-def test_pause_between_body_read_and_etag_is_caught_by_versioned_read_in_bundle(
-    server: Any, tmp_path: Path, monkeypatch: Any
-) -> None:
-    """Spec 15 (parity): the maintainer's overlap, run against the
-    bundle's compatibility copy."""
-    pause_gate.test_pause_between_body_read_and_etag_is_caught_by_versioned_read(
-        server, tmp_path, monkeypatch
-    )
-
-
 def test_versioned_read_exhausts_on_persistent_flip_no_stale_commit_in_bundle(
     server: Any, tmp_path: Path, monkeypatch: Any
 ) -> None:
@@ -184,21 +174,6 @@ def test_mcp_pause_resume_control_actions_still_author_status_in_bundle(
 # cases against the bundle tree.
 
 
-def test_parity_pause_during_membership_validation_suppresses_send(
-    server: Any, tmp_path: Path, monkeypatch: Any
-) -> None:
-    pause_gate.test_pause_during_membership_validation_suppresses_send(
-        server, tmp_path, monkeypatch
-    )
-
-
-def test_parity_presend_refresh_failure_suppresses_send(
-    server: Any, tmp_path: Path, monkeypatch: Any
-) -> None:
-    pause_gate.test_presend_refresh_failure_suppresses_send(
-        server, tmp_path, monkeypatch
-    )
-
 
 @pytest.mark.parametrize("action", ["plan_dag", "plan_loop"])
 def test_project_plan_sync_failure_does_not_release_work_in_bundle(server, tmp_path, monkeypatch, action):
@@ -210,6 +185,6 @@ def test_project_planning_refuses_unreadable_state_in_bundle(server, tmp_path, m
     pause_gate.test_project_planning_refuses_an_unreadable_authoritative_state(server, tmp_path, monkeypatch, action)
 
 
-@pytest.mark.parametrize("action", ["create_project", "create_quick_project"])
+@pytest.mark.parametrize("action", ["create_project"])
 def test_project_creation_sync_failure_cannot_announce_success_in_bundle(server, tmp_path, monkeypatch, action):
     pause_gate.test_project_creation_sync_failure_cannot_announce_success(server, tmp_path, monkeypatch, action)

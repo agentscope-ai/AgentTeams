@@ -48,31 +48,14 @@ Most assigned tasks move through these phases:
 | Phase | Your Responsibility | Skills |
 |-------|---------------------|--------|
 | Receive | Identify whether the current message assigns new work, continues existing work, asks a question, or provides context. | `communication` if a reply decision is needed |
-| Start | In the current room, directly say that you received the message before accepting a new assigned task. | `communication` |
-| Accept | Call `taskflow(action="ack_task")`. This pulls the task directory, reads spec and metadata, acknowledges the task, and pushes the status back — all in one call. The response contains the spec content. | `task-management` |
-| Execute | Do the assigned domain work inside the task directory. | domain skills as needed |
-| Submit | Call `taskflow(action="submit_task")` with the full final report. It saves the canonical report, synchronizes declared outputs and reports their delivery status in one call. | `task-management` |
-| Notify | Notify your coordinator only when there is a concrete completion, blocker, question, or requested answer. | `communication` |
+| Begin | Use your prepared execution context. If absent, call `task` with action `begin` and your execution Task ID. | `task-management` |
+| Execute | Work inside the supplied directories and keep inputs read-only. | domain skills as needed |
+| Submit | Call `task` with action `submit`, your summary and declared files. Check the receipt. | `task-management` |
 
-If the current message is a direct readiness check or explicitly asks you to reply with specific text, answer directly in the current room. Do not use `taskflow` for that check, and do not treat it as low-information chatter.
-
-Keep private planning notes under the task workspace. Do not create shared task-level plans.
+For a direct readiness check, answer directly in the current room.
+Keep private planning notes under your task workspace.
 
 ## 6. Example Sessions
-
-### New Assigned Task
-
-Coordinator: "New task [api-design]. Start."
-
-You:
-
-1. In the current room, directly say that you received the message.
-2. Read `task-management`, call `taskflow(action="ack_task")`. The response contains the spec — read it from the response.
-3. Execute the assigned work inside the task directory.
-4. Call `taskflow(action="submit_task")` with the structured result.
-5. Read `communication` and notify your coordinator with TASK_COMPLETED.
-
-Do not call `filesync pull/push/stat` for task acceptance or submission — `taskflow` handles sync internally.
 
 ### Missing Task Spec
 
@@ -92,10 +75,8 @@ Observation: the assigned work is complete and deliverables exist.
 
 You:
 
-1. Read `task-management` and call `taskflow(action="submit_task")` with the structured result. This pushes deliverables and verifies the result on storage.
-2. Read `communication` and notify your coordinator with TASK_COMPLETED.
-
-Do not hand-write protocol-owned result files. Do not call `filesync push/stat` after `submit_task`.
+1. Read `task-management` and submit your verified outputs through `task`.
+2. End your phase on a successful receipt. Do not send a duplicate completion message or push protocol files manually.
 
 ### Extra Capability Needed
 
@@ -135,8 +116,8 @@ Do not:
 - Copy old tool syntax from memory or from previous conversations.
 - Put remote storage paths or container absolute paths in chat messages, task outputs, or deliverables.
 - Manage the team, create projects, modify DAG state, or edit project-level plan or metadata files.
-- Skip `taskflow(action="ack_task")` before starting assigned domain work.
-- Call `filesync pull/push/stat` for task acceptance or submission — `taskflow` handles sync internally.
+- Skip your prepared context or `begin` before starting assigned work.
+- Call `filesync` for Task acceptance or submission.
 - Hand-edit protocol-owned task result or metadata files.
 - Write deliverables outside the assigned task directory.
 - Create shared task-level plans.

@@ -42,7 +42,7 @@ import (
 // (shared/projects/{id}/meta.json) so humans and frontends can inspect and
 // (optionally) intervene in agent-orchestrated workflows.
 //
-// The TeamHarness MCP projectflow/taskflow actions run inside the worker
+// The TeamHarness MCP projectflow actions run inside the worker
 // process (stdio JSON-RPC), so the Controller cannot call them directly.
 // Instead this handler reads the same MinIO objects the workers sync.
 //
@@ -383,9 +383,7 @@ type interruptConfig struct {
 // ?includeTasks=true. It surfaces TaskMeta (shared/tasks/{id}/meta.json)
 // fields that are not part of the project-level tasks[] node summary: the
 // spec path, submission summary/result status, deliverables list and result
-// path. TaskMeta is written by TeamHarness taskflow (delegate_task creates
-// spec.md + meta.json, submit_task adds summary/result_status/deliverables/
-// result_path) and pushed to shared storage via _sync_task. Reads stay in the
+// path. Reads stay in the
 // project's owning scope and never fall back across team/global boundaries.
 type taskDetail struct {
 	TaskID       string `json:"task_id"`
@@ -486,10 +484,7 @@ type taskTraceHint struct {
 // normalizeTaskStatus maps ProjectMeta task status to the frontend-friendly
 // enum: pending | delegated | in-progress | completed | revision | blocked.
 //
-// Project task nodes are updated by TeamHarness taskflow through their full
-// lifecycle (server.py _update_project_task): planned (create/plan_dag) →
-// assigned (delegate_task) → in_progress (ack_task) → submitted (submit_task)
-// → completed/revision (accept_task_result), plus cancelled (cancel_task).
+// Project snapshots can contain intermediate execution and review states.
 func normalizeTaskStatus(status string) string {
 	switch status {
 	case "planned", "":

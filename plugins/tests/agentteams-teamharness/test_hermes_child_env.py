@@ -1,33 +1,4 @@
-"""Hermes MCP child-env projection + default task lifecycle (maintainer
-P1 on 1143b604).
-
-The supported hermes ``v2026.4.16`` SDK builds the MCP child environment
-in two stages (``tools/mcp_tool.py``): at config load,
-``_load_mcp_config()`` makes ``~/.hermes/.env`` available and resolves
-each ``${VAR}`` in the server config from the environment (an
-unresolvable reference stays the literal placeholder); at spawn,
-``_build_safe_env(user_env)`` gives the child a small safe baseline
-(PATH, HOME, TMPDIR, LANG, TERM, LC_ALL, SHELL, USER plus ``XDG_*``)
-from the parent process and the entry's env map — nothing else crosses
-the boundary (no role overrides, no secrets, no whole-env
-inheritance). These tests verify the adapter's projected entry against
-that contract:
-
-1. a faithful local reproduction of the SDK filtering yields a child env
-   with exactly the allowlisted storage/Matrix values — no role
-   overrides, no unrelated junk;
-2. when the real SDK (``HERMES_SDK_ROOT`` / ``HERMES_416_ROOT`` /
-   ``/tmp/hermes-416`` / importable ``tools.mcp_tool``) is available, the
-   real ``_build_safe_env`` satisfies the same contract (skipped with an
-   explicit reason otherwise — CI installs hermes ``v2026.4.16``);
-3. under that child env the default ``delegate_task`` -> ``ack_task`` ->
-   ``submit_task`` lifecycle succeeds with the existing harness backends,
-   and the persisted submission identity survives a restart of the MCP
-   server process (idempotent re-submit);
-4. negative control: a child env carrying only
-   ``TEAMHARNESS_RUNTIME_CONFIG`` reproduces the documented pull failure
-   ("cannot pull authoritative project state from shared storage; retry").
-"""
+"""Check hermes child credentials, role isolation and the exposed Worker tool set."""
 
 from __future__ import annotations
 
@@ -213,50 +184,9 @@ def _load_mcp_server(module_name: str):
     return module
 
 
-def _stub_harness_backends(server: Any) -> None:
-    """The existing harness backends (test_trace_integration pattern):
-    local state is authoritative; the shared-storage sync and Matrix
-    notification paths are stubbed — no real MinIO/Matrix in unit tests."""
-    server._sync_task = lambda *a, **kw: True
-    server._pull_task = lambda *a, **kw: True
-    server._sync_project = lambda *a, **kw: True
-    server._pull_project = lambda *a, **kw: True
-    server._validate_assignee_membership = lambda *a, **kw: {"ok": True}
-    server._send_delegate_notification = lambda *a, **kw: {
-        "sent": True,
-        "eventId": "$fake-delegate",
-        "roomId": "!worker-room:m.org",
-        "assignee": "worker-a",
-    }
-
-
 def _mcp_call(server: Any, name: str, arguments: dict) -> dict:
     result = server.call_tool(name, arguments)
     return json.loads(result["content"][0]["text"])
-
-
-def _seed_project(workspace: Path, project_id: str, task_id: str) -> None:
-    project_dir = workspace / "shared" / "projects" / project_id
-    project_dir.mkdir(parents=True, exist_ok=True)
-    (project_dir / "meta.json").write_text(
-        json.dumps(
-            {
-                "project_id": project_id,
-                "source_room_id": "!team:m.org",
-                "tasks": [
-                    {"task_id": task_id, "status": "ready", "assigned_to": "worker-a"}
-                ],
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-
-
-# ---------------------------------------------------------------------------
-# 1. faithful _build_safe_env behaviour (local reproduction of the SDK)
-# ---------------------------------------------------------------------------
 
 
 def test_faithful_build_safe_env_keeps_only_allowlisted_values(tmp_path):
@@ -375,135 +305,14 @@ def test_real_sdk_build_safe_env_keeps_only_allowlisted_values(tmp_path, monkeyp
         assert name not in child
 
 
-# ---------------------------------------------------------------------------
-# 3. default task lifecycle under the projected child env, with restart
-#    idempotency of the persisted submission identity
-# ---------------------------------------------------------------------------
-
-
-def test_delegate_ack_submit_under_projected_child_env(tmp_path):
-    parent_env = fake_parent_env(tmp_path)
-    entry = install_hermes_entry(tmp_path, parent_env)
-    # the child process environment the SDK would spawn (the fake parent
-    # env carries no safe-baseline variable, so this is exactly the
-    # projected entry env)
-    child_env = build_safe_env_repro(entry, parent_env)
-
-    workspace = tmp_path / "ws" / "workspaces" / "default"
-    workspace.mkdir(parents=True)
-    project_id, task_id = "proj-child", "task-child"
-    _seed_project(workspace, project_id, task_id)
-    base_args = {"workspaceDir": str(workspace)}
-    submit_payload = {
-        "taskId": task_id,
-        "summary": "feature built",
-        "status": "SUCCESS",
-        "deliverables": [f"shared/tasks/{task_id}/output.md"],
-    }
-
-    server = _load_mcp_server("th_child_env_server")
-    _stub_harness_backends(server)
-    with _environ(child_env):
-        delegate = _mcp_call(
-            server,
-            "taskflow",
-            {
-                **base_args,
-                "action": "delegate_task",
-                "role": "leader",
-                "payload": {
-                    "projectId": project_id,
-                    "taskId": task_id,
-                    "roomId": "!worker-room:m.org",
-                    "assignedTo": "@worker-a:m.org",
-                    "spec": "build the feature",
-                },
-            },
-        )
-        assert delegate["ok"] is True, delegate
-        assert delegate["task"]["status"] == "assigned"
-        assert delegate["notification"]["sent"] is True
-
-        ack = _mcp_call(
-            server,
-            "taskflow",
-            {
-                **base_args,
-                "action": "ack_task",
-                "role": "worker",
-                "payload": {"taskId": task_id},
-            },
-        )
-        assert ack["ok"] is True, ack
-        assert ack["task"]["status"] == "in_progress"
-
-        submit = _mcp_call(
-            server,
-            "taskflow",
-            {**base_args, "action": "submit_task", "role": "worker", "payload": submit_payload},
-        )
-        assert submit["ok"] is True, submit
-        assert submit["task"]["status"] == "submitted"
-        submission_id = submit["task"]["submission_id"]
-        assert submission_id
-        assert submit["task"]["submitted_by_role"] == "worker"
-
-    # Restart the MCP server process: a fresh module instance over the same
-    # workspace — the persisted state (incl. the submission identity) is on
-    # disk, and the new process runs under the same projected child env.
-    server2 = _load_mcp_server("th_child_env_server_restart")
-    _stub_harness_backends(server2)
-    with _environ(child_env):
-        resubmit = _mcp_call(
-            server2,
-            "taskflow",
-            {**base_args, "action": "submit_task", "role": "worker", "payload": submit_payload},
-        )
-    assert resubmit["ok"] is True, resubmit
-    assert resubmit.get("reused") is True
-    # the persisted submission identity survives the restart
-    assert resubmit["task"]["submission_id"] == submission_id
-    assert resubmit["task"]["submitted_by_role"] == "worker"
-    assert resubmit["task"]["status"] == "submitted"
-
-
-# ---------------------------------------------------------------------------
-# 4. negative control: only TEAMHARNESS_RUNTIME_CONFIG in the child env
-# ---------------------------------------------------------------------------
-
-
-def test_child_env_without_storage_context_reproduces_pull_failure(tmp_path):
-    """The pre-fix shape of the entry (a single
-    ``TEAMHARNESS_RUNTIME_CONFIG`` reference): under the SDK filtering the
-    child receives none of the storage/Matrix context, so the first
-    mutating taskflow action hits the documented retryable pull failure —
-    no stubs: the real ``_pull_project`` runs against the real
-    ``_filesync`` (no credentials, no resolvable storage alias)."""
-    child_env = {ENV_VAR: str(tmp_path / "runtime.yaml")}
-
-    workspace = tmp_path / "ws" / "workspaces" / "default"
-    workspace.mkdir(parents=True)
-    project_id, task_id = "proj-neg", "task-neg"
-
-    server = _load_mcp_server("th_child_env_server_negative")
-    with _environ(child_env):
-        result = _mcp_call(
-            server,
-            "taskflow",
-            {
-                "workspaceDir": str(workspace),
-                "action": "delegate_task",
-                "role": "leader",
-                "payload": {
-                    "projectId": project_id,
-                    "taskId": task_id,
-                    "roomId": "!worker-room:m.org",
-                    "assignedTo": "@worker-a:m.org",
-                    "spec": "build the feature",
-                },
-            },
-        )
-    assert result["ok"] is False
-    assert result["error"] == PULL_FAILED
-    assert result["retryable"] is True
-    assert result["action"] == "delegate_task"
+def test_worker_context_from_projected_child_env(tmp_path):
+    parent = fake_parent_env(tmp_path)
+    entry = install_hermes_entry(tmp_path, parent)
+    child = build_safe_env_repro(entry, parent)
+    Path(child["TEAMHARNESS_RUNTIME_CONFIG"]).write_text(json.dumps({"member": {"role": "worker"}}))
+    with _environ(child):
+        server = _load_mcp_server("worker_roles_hermes")
+        assert {tool["name"] for tool in server.list_tools()} == {"health", "filesync", "artifact", "task"}
+        for name in ("projectflow", "roomflow", "build_review_context", "taskflow"):
+            denied = _mcp_call(server, name, {"role": "leader"})
+            assert not denied["ok"] and denied["error"] in {"forbidden_tool", "unknown_tool"}

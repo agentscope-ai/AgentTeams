@@ -1,14 +1,11 @@
-# delegate/completion/attention notification sending (W1-a2: real module)
+"""Deliver Project completion receipts."""
 from __future__ import annotations
 
 import json
-import datetime
 
 import os
 
 import time
-
-import uuid
 
 from typing import Any
 
@@ -25,7 +22,7 @@ from mcp.common.identity import _canonical_room_id
 from mcp.common.io import _read_json, _utc_timestamp
 from mcp.common.paths import _task_state_path, _project_dir
 from mcp.transport.coordination import deliver_event
-from .matrix import _matrix_room_member_user_ids, _team_human_matrix_ids, _team_leader_matrix_id, _matrix_user_id
+from .matrix import _matrix_room_member_user_ids, _team_human_matrix_ids, _team_leader_matrix_id
 from .mention import MATRIX_ROOM_RE, _matrix_content
 
 # Frozen notification-gap vocabulary. The Matrix core side hosts the
@@ -40,11 +37,6 @@ NOTIFICATION_GAP_REASONS = (
     "matrix_env_missing",  # AGENTTEAMS_MATRIX_URL / token missing
     "room_send_failed",  # homeserver rejected the send or network failed
 )
-
-# Monkeypatch-sensitive (15-name set): resolve at call time so a test patch
-# of server._write_task stays visible to this module's call sites.
-_write_task = refs.proxy("_write_task")
-
 
 def _send_requester_completion(arguments: dict[str, Any], project: dict[str, Any], project_id: str) -> dict[str, Any]:
     route = project.get("reply_route") or {}
@@ -124,125 +116,9 @@ def _validate_assignee_membership(room_id: str, assignee: str) -> dict[str, Any]
 
 
 # Monkeypatch-sensitive (15-name set): register the real object, then rebind
-# the module-level name to a proxy — _task_completion_notification and
-# _send_project_completion_notification call it from module scope, so the
-# rebind is what makes a test patch of server._validate_assignee_membership
-# visible at those call sites.
+# the module-level name to a proxy for the Project notification path.
 refs.define("_validate_assignee_membership", _validate_assignee_membership)
 _validate_assignee_membership = refs.proxy("_validate_assignee_membership")
-
-
-def _send_delegate_notification(
-    arguments: dict[str, Any],
-    *,
-    room_id: str,
-    task_id: str,
-    title: str,
-    assignee: str,
-    spec: str,
-    txn: str | None = None,
-) -> dict[str, Any]:
-    """Send the automatic Worker assignment notification for delegate_task.
-
-    Publishes the assignment to the Task room with ``m.mentions`` using the
-    same Matrix HTTP send path as the message tool.
-
-    Transaction id: the caller passes the **persisted** transaction id for
-    this logical delegation attempt (``delegate-{task_id}-{nonce}``, stored
-    on the task BEFORE the send). A retry of the same attempt reuses it, so
-    a send that reached the room but whose response was lost is deduplicated
-    server-side instead of emitting a second assignment event. A genuinely
-    new delegation attempt (a different assignee, including A->B->A) rotates
-    the nonce, so its notification is never swallowed by a stale id. When
-    ``txn`` is omitted, a fresh id is generated for this send only.
-    Returns the Matrix ``eventId`` on success.
-    """
-    if os.getenv("TEAMHARNESS_COORDINATION_URL", "").strip() or os.getenv("AGENTTEAMS_CONTROLLER_URL", "").strip():
-        task = _read_json(_task_state_path(arguments, task_id), {})
-        api_delivery = deliver_event("task_assigned", project_id=task.get("project_id"), main_task_id=task.get("main_task_id", ""), task_id=task_id,
-            recipient=assignee, delivery_id=txn, room_id=_canonical_room_id(room_id), text=spec)
-        if api_delivery is not None:
-            return {**api_delivery, "roomId": _canonical_room_id(room_id), "assignee": assignee}
-    homeserver = os.getenv("AGENTTEAMS_MATRIX_URL", "").rstrip("/")
-    token = os.getenv("AGENTTEAMS_WORKER_MATRIX_TOKEN", "")
-    if not homeserver or not token:
-        return {
-            "sent": False,
-            "error": "AGENTTEAMS_MATRIX_URL and AGENTTEAMS_WORKER_MATRIX_TOKEN are required",
-        }
-
-    matrix_room_id = str(room_id or "").strip()
-    if matrix_room_id.startswith("room:"):
-        matrix_room_id = matrix_room_id[len("room:") :].strip()
-    if not matrix_room_id.startswith("!"):
-        return {"sent": False, "error": f"invalid Matrix room target: {room_id}"}
-
-    spec_preview = (spec or "")[:500]
-    if len(spec or "") > 500:
-        spec_preview += "..."
-    notification_text = (
-        f"{assignee} You are assigned task **{task_id}**: {title}\n\n"
-        f"{spec_preview}"
-    )
-    mentions = [assignee]
-    content = _matrix_content(notification_text, mentions)
-
-    room_enc = urllib.parse.quote(matrix_room_id, safe="")
-    # Persisted transaction id for this delegation attempt (see docstring):
-    # the caller pre-mints it so a retry after a lost response reuses the
-    # same id and the homeserver deduplicates instead of double-sending.
-    if not txn:
-        txn = f"delegate-{task_id}-{uuid.uuid4().hex[:12]}"
-    txn = urllib.parse.quote(txn, safe="")
-    url = f"{homeserver}/_matrix/client/v3/rooms/{room_enc}/send/m.room.message/{txn}"
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(content).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-        },
-        method="PUT",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=10) as response:
-            data = json.loads(response.read().decode("utf-8") or "{}")
-        event_id = str(data.get("event_id") or "").strip()
-        if not event_id:
-            return {"sent": False, "error": "Matrix send returned no event_id"}
-        return {
-            "sent": True,
-            "eventId": event_id,
-            "roomId": matrix_room_id,
-            "assignee": assignee,
-        }
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")[:200]
-        return {
-            "sent": False,
-            "error": f"Matrix API error: HTTP {exc.code}: {body}",
-        }
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        return {"sent": False, "error": f"Matrix API error: {exc}"}
-
-
-# Monkeypatch-sensitive (15-name set): no self-calls in this module, so
-# define without rebind (call sites elsewhere keep their own proxies).
-refs.define("_send_delegate_notification", _send_delegate_notification)
-
-
-_TASK_COMPLETION_EVENT_TOKENS = {
-    "SUCCESS": "TASK_COMPLETED",
-    "SUCCESS_WITH_NOTES": "TASK_COMPLETED",
-    "REVISION_NEEDED": "TASK_REVISION_NEEDED",
-    "BLOCKED": "TASK_BLOCKED",
-    "INTERRUPTED": "TASK_INTERRUPTED",
-    # Defensive only — #1183 removed PARTIAL / FAILED from the accepted
-    # result-status set (no acceptance mapping). The entries stay so a
-    # future re-adding of those statuses emits the right first line.
-    "PARTIAL": "TASK_PARTIAL",
-    "FAILED": "TASK_FAILED",
-}
 
 
 def _send_project_completion_notification(
@@ -310,15 +186,9 @@ def _send_project_completion_notification(
             "skipped": True,
             "error": str(membership.get("error") or "room membership check failed"),
         }
-    notification = _send_task_completion_notification(
-        room_id=room_id,
-        task_id=project_id,
-        status="SUCCESS",
-        summary=f"Project completed: {str(project.get('title') or project_id)[:200]}",
-        leader=leader,
-        humans=_team_human_matrix_ids(),
-        event_token="PROJECT_COMPLETED",
-        txn_prefix="project",
+    notification = _send_project_event(
+        room_id, project_id, str(project.get("title") or project_id)[:200], leader,
+        _team_human_matrix_ids(),
     )
     if notification.get("sent"):
         # Recorded only after a successful send (the P0 ordering in
@@ -328,48 +198,9 @@ def _send_project_completion_notification(
     return notification
 
 
-def _send_task_completion_notification(
-    *,
-    room_id: str,
-    task_id: str,
-    status: str,
-    summary: str,
-    leader: str,
-    worker: str = "",
-    result_path: str = "",
-    humans: list[str] | None = None,
-    event_token: str = "",
-    txn_prefix: str = "submit",
-    conclusions: list[str] | None = None,
+def _send_project_event(
+    room_id: str, project_id: str, title: str, leader: str, humans: list[str],
 ) -> dict[str, Any]:
-    """Send the automatic Worker completion notification for submit_task.
-
-    Publishes the completion event to the Task room with ``m.mentions``
-    using the same Matrix HTTP send path as the message tool. Every
-    accepted result status gets its own first-line contract token so
-    leader-side prompts can branch on the line itself (task-execution
-    skill contract; #1183's accepted set):
-        @leader TASK_COMPLETED: <task-id> - Result: shared/tasks/<task-id>/result.md
-        @leader TASK_REVISION_NEEDED: <task-id> - <summary>
-        @leader TASK_BLOCKED: <task-id> - <short blocker summary>
-        @leader TASK_INTERRUPTED: <task-id> - <summary>
-    PARTIAL / FAILED keep defensive map entries (TASK_PARTIAL /
-    TASK_FAILED): #1183 removed them from the accepted set, so a
-    re-adding there emits the right first line without a follow-up
-    change here.
-    Humans (task initiator and other non-agent members) are mentioned
-    alongside the leader so the requester is routed with the same
-    salience the leader is. The transaction ID is stable per task and
-    status, and the recorded event id is reused on an exact retry, so
-    the event is sent exactly once (the durable-continuation digest
-    fence rejects a resubmission with a changed result).
-
-    When ``conclusions`` (TH-9 completion-report conclusions) is a
-    non-empty list, a ``- Conclusions:`` block (numbered entries, capped
-    at 5 with a pointer to the task meta for the rest) is appended AFTER
-    the status/result/worker lines; an empty or absent list leaves the
-    text byte-identical to the legacy contract.
-    """
     homeserver = os.getenv("AGENTTEAMS_MATRIX_URL", "").rstrip("/")
     token = os.getenv("AGENTTEAMS_WORKER_MATRIX_TOKEN", "")
     if not homeserver or not token:
@@ -384,48 +215,7 @@ def _send_task_completion_notification(
     if not matrix_room_id.startswith("!"):
         return {"sent": False, "error": f"invalid Matrix room target: {room_id}"}
 
-    summary_preview = (summary or "")[:500]
-    if len(summary or "") > 500:
-        summary_preview += "..."
-    line_token = event_token or _TASK_COMPLETION_EVENT_TOKENS.get(status, f"TASK_{status}")
-    if event_token:
-        notification_text = f"{leader} {event_token}: {task_id} - {summary_preview}".rstrip()
-    elif line_token == "TASK_COMPLETED":
-        if result_path:
-            notification_text = f"{leader} TASK_COMPLETED: {task_id} - Result: {result_path}"
-        elif summary_preview:
-            notification_text = f"{leader} TASK_COMPLETED: {task_id} - {summary_preview}"
-        else:
-            notification_text = f"{leader} TASK_COMPLETED: {task_id}"
-    else:
-        notification_text = f"{leader} {line_token}: {task_id} - {summary_preview}".rstrip()
-    if worker:
-        notification_text += f"\n- Worker: {worker}"
-    if not event_token and line_token != "TASK_COMPLETED":
-        notification_text += f"\n- Status: {status}"
-    elif (
-        line_token == "TASK_COMPLETED"
-        and not event_token
-        and result_path
-        and summary_preview
-    ):
-        # The Result line names the file; keep the short summary preview
-        # as the detail line (legacy contract, leader-side prompts read it).
-        notification_text += f"\n{summary_preview}"
-    if conclusions:
-        # Conclusions block (TH-9): appended only when non-empty so a
-        # conclusions-less submission keeps the legacy byte-exact text.
-        # The notification caps at 5; the full list stays on the task
-        # meta (the pointer names it).
-        lines = ["- Conclusions:"]
-        for index, conclusion in enumerate(conclusions[:5], 1):
-            lines.append(f"  {index}. {conclusion}")
-        hidden = len(conclusions) - 5
-        if hidden > 0:
-            lines.append(
-                f"  …{hidden} more conclusions in shared/tasks/{task_id}/meta.json"
-            )
-        notification_text += "\n" + "\n".join(lines)
+    notification_text = f"{leader} PROJECT_COMPLETED: {project_id} - Project completed: {title}".rstrip()
     mentions = [leader]
     for human in humans or []:
         if human and human != leader and human not in mentions:
@@ -433,7 +223,7 @@ def _send_task_completion_notification(
     content = _matrix_content(notification_text, mentions)
 
     room_enc = urllib.parse.quote(matrix_room_id, safe="")
-    txn = urllib.parse.quote(f"{txn_prefix}-{task_id}-{status.lower()}", safe="")
+    txn = urllib.parse.quote(f"project-{project_id}-success", safe="")
     url = f"{homeserver}/_matrix/client/v3/rooms/{room_enc}/send/m.room.message/{txn}"
     request = urllib.request.Request(
         url,
@@ -465,248 +255,5 @@ def _send_task_completion_notification(
         }
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         return {"sent": False, "error": f"Matrix API error: {exc}"}
-
-
-def _send_attention_notification(
-    arguments: dict[str, Any],
-    *,
-    room_id: str,
-    task_id: str,
-    kind: str,
-    question: str,
-    leader: str,
-    worker: str = "",
-    humans: list[str] | None = None,
-    attempt: int = 1,
-    record: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Send an in-flight attention request to the Task room.
-
-    Workers/leaders use this to pull a human decision (approval,
-    decision, escalation) out of the ambient group chat: the event is a
-    status-scoped first-line token (``ATTENTION_APPROVAL`` etc.) that
-    mentions the leader and the human members of the team. The
-    transaction ID is stable per task, kind and attempt so a retry
-    cannot duplicate the event while a new attempt produces a new one.
-
-    Alongside the Matrix result the return carries a delivery receipt:
-    ``recipients[]`` lists the mxids written into this send's
-    ``m.mentions`` (``delivered`` = the mention was written AND the
-    room send succeeded — it is not a read or an answer) and ``gaps[]``
-    records why a recipient could not be reached (NOTIFICATION_GAP_
-    REASONS vocabulary, per-recipient ``error`` attached for failed
-    membership checks). A non-empty ``gaps`` list is not a failure:
-    only ``sent=false`` is.
-    """
-    homeserver = os.getenv("AGENTTEAMS_MATRIX_URL", "").rstrip("/")
-    token = os.getenv("AGENTTEAMS_WORKER_MATRIX_TOKEN", "")
-    if not homeserver or not token:
-        return {
-            "sent": False,
-            "error": "AGENTTEAMS_MATRIX_URL and AGENTTEAMS_WORKER_MATRIX_TOKEN are required",
-            "recipients": [],
-            "gaps": [{"reason": "matrix_env_missing"}],
-        }
-
-    matrix_room_id = str(room_id or "").strip()
-    if matrix_room_id.startswith("room:"):
-        matrix_room_id = matrix_room_id[len("room:") :].strip()
-    if not matrix_room_id.startswith("!"):
-        return {
-            "sent": False,
-            "error": f"invalid Matrix room target: {room_id}",
-            "recipients": [],
-            "gaps": [{"reason": "no_room_id"}],
-        }
-
-    # Per-recipient membership check: every human is verified against
-    # the task room; a failed or unverifiable check lands in gaps with
-    # its error and never blocks the leader ping. The mention set is
-    # unchanged from the pre-receipt behavior (all team humans).
-    unique_humans: list[str] = []
-    for human in humans or []:
-        if human and human != leader and human not in unique_humans:
-            unique_humans.append(human)
-    verified_humans: list[str] = []
-    human_gaps: list[dict[str, Any]] = []
-    for human in unique_humans:
-        check = _validate_assignee_membership(matrix_room_id, human)
-        if check.get("ok"):
-            verified_humans.append(human)
-        else:
-            gap: dict[str, Any] = {
-                "recipient": human,
-                "role": "human",
-                "reason": "human_not_in_room",
-            }
-            if check.get("error"):
-                gap["error"] = str(check["error"])[:300]
-            human_gaps.append(gap)
-
-    def _receipt(sent_ok: bool) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        recipients = [{"mxid": leader, "role": "leader", "delivered": sent_ok}]
-        for human in verified_humans:
-            recipients.append({"mxid": human, "role": "human", "delivered": sent_ok})
-        return recipients, list(human_gaps)
-
-    question_preview = (question or "")[:500]
-    if len(question or "") > 500:
-        question_preview += "..."
-    notification_text = f"{leader} ATTENTION_{kind.upper()}: {task_id} - {question_preview}".rstrip()
-    if worker:
-        notification_text += f"\n- Worker: {worker}"
-    mentions = [leader]
-    for human in humans or []:
-        if human and human != leader and human not in mentions:
-            mentions.append(human)
-    content = _matrix_content(notification_text, mentions)
-
-    room_enc = urllib.parse.quote(matrix_room_id, safe="")
-    txn = urllib.parse.quote(f"attention-{task_id}-{kind}-{attempt}", safe="")
-    if record and record.get("confirmation_id"):
-        block = {"type": "confirmation", "tool_name": "request_attention",
-            "confirmation_id": record["confirmation_id"], "reply_format": "com.agentteams.answer",
-            "status": "pending", "questions": [{"id": "decision", "question": question,
-                "options": record.get("options", [])}]}
-        deadline = record.get("timeoutAt") or record.get("expiresAt")
-        if deadline:
-            block["expires_at"] = int(datetime.datetime.fromisoformat(deadline.replace("Z", "+00:00")).timestamp() * 1000)
-        content["org.agentteams.run"] = {"version": "1", "blocks": [block]}
-    url = f"{homeserver}/_matrix/client/v3/rooms/{room_enc}/send/m.room.message/{txn}"
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(content).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-        },
-        method="PUT",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=10) as response:
-            data = json.loads(response.read().decode("utf-8") or "{}")
-        event_id = str(data.get("event_id") or "").strip()
-        if not event_id:
-            error = "Matrix send returned no event_id"
-            recipients, gaps = _receipt(False)
-            gaps.append({"reason": "room_send_failed", "error": error})
-            return {"sent": False, "error": error, "recipients": recipients, "gaps": gaps}
-        recipients, gaps = _receipt(True)
-        return {
-            "sent": True,
-            "eventId": event_id,
-            "roomId": matrix_room_id,
-            "leader": leader,
-            "humans": mentions[1:],
-            "recipients": recipients,
-            "gaps": gaps,
-        }
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")[:200]
-        error = f"Matrix API error: HTTP {exc.code}: {body}"
-        recipients, gaps = _receipt(False)
-        gaps.append({"reason": "room_send_failed", "error": error[:300]})
-        return {
-            "sent": False,
-            "error": error,
-            "recipients": recipients,
-            "gaps": gaps,
-        }
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        error = f"Matrix API error: {exc}"
-        recipients, gaps = _receipt(False)
-        gaps.append({"reason": "room_send_failed", "error": error[:300]})
-        return {
-            "sent": False,
-            "error": error,
-            "recipients": recipients,
-            "gaps": gaps,
-        }
-
-
-def _task_completion_notification(
-    arguments: dict[str, Any],
-    task: dict[str, Any],
-    task_id: str,
-    status: str,
-    summary: str,
-) -> dict[str, Any]:
-    """Best-effort completion notification orchestration for submit_task.
-
-    Mirrors the delegate_task notification lifecycle: resolve the leader
-    from the runtime config, reuse an already-recorded event on retry,
-    validate room membership, send, then persist the event id so the
-    notification cannot be duplicated. Any problem returns a skipped
-    result and never blocks the terminal submission.
-    """
-    room_id = str(task.get("room_id") or "").strip()
-    leader = _team_leader_matrix_id()
-    api_delivery = deliver_event("task_submitted", project_id=task.get("project_id"), main_task_id=task.get("main_task_id", ""), task_id=task_id,
-        recipient=leader, submission_id=task.get("submission_id"), room_id=_canonical_room_id(room_id), text=summary)
-    if api_delivery is not None:
-        return api_delivery
-    if not room_id:
-        return {"sent": False, "skipped": True, "error": "task has no room_id"}
-    if not leader:
-        return {
-            "sent": False,
-            "skipped": True,
-            "error": "team leader Matrix ID not found in runtime config",
-        }
-    recorded_status = str(task.get("completionEventStatus") or "")
-    if task.get("completionEventId"):
-        if not recorded_status or recorded_status == status:
-            return {
-                "sent": True,
-                "eventId": str(task["completionEventId"]),
-                "roomId": _canonical_room_id(room_id),
-                "leader": leader,
-                "reused": True,
-                "completionStatus": recorded_status or status,
-            }
-        # A recorded completion exists but the task is being re-submitted
-        # with a changed result status: the recorded event is stale.
-        # Invalidate it so the new status-scoped transaction can send a
-        # fresh event instead of silently reusing the old one.
-        task.pop("completionEventId", None)
-        task.pop("completionEventStatus", None)
-        _write_task(arguments, task)
-    membership = _validate_assignee_membership(room_id, leader)
-    if not membership.get("ok"):
-        return {
-            "sent": False,
-            "skipped": True,
-            "error": str(membership.get("error") or "room membership check failed"),
-        }
-    # TH-9: the completion report's conclusions persist on the task meta
-    # (digest-excluded); render them in the event when present. A
-    # conclusions-less submission passes an empty list and keeps the
-    # legacy byte-exact text.
-    raw_conclusions = task.get("conclusions")
-    conclusions = [
-        str(item)
-        for item in (raw_conclusions if isinstance(raw_conclusions, list) else [])
-        if str(item or "").strip()
-    ]
-    notification = _send_task_completion_notification(
-        room_id=room_id,
-        task_id=task_id,
-        status=status,
-        summary=summary,
-        leader=leader,
-        worker=str(task.get("assigned_to") or ""),
-        result_path=str(task.get("result_path") or ""),
-        humans=_team_human_matrix_ids(),
-        conclusions=conclusions or None,
-    )
-    if notification.get("sent"):
-        # If the persist below fails, the event id is lost but the
-        # transaction id is stable per task + status, so a retried
-        # submission re-puts the same Matrix txn and the homeserver
-        # deduplicates it — no duplicate event, the id is re-recorded.
-        task["completionEventId"] = notification.get("eventId")
-        task["completionEventStatus"] = status
-        _write_task(arguments, task)
-    return notification
 
 

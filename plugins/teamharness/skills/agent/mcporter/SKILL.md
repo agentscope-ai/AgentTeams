@@ -19,10 +19,9 @@ through the supported stdio client. This does not need an external MCP config:
 ```bash
 mcporter list --stdio python3 --stdio-arg /opt/agentteams/plugins/teamharness/mcp/server.py --json
 mcporter call --stdio python3 --stdio-arg /opt/agentteams/plugins/teamharness/mcp/server.py health --output json
-mcporter call --stdio python3 --stdio-arg /opt/agentteams/plugins/teamharness/mcp/server.py taskflow --args '{"action":"check_task","payload":{"taskId":"your-assigned-task"}}'
+mcporter call --stdio python3 --stdio-arg /opt/agentteams/plugins/teamharness/mcp/server.py task --args '{"action":"get","taskId":"your-assigned-task"}'
 ```
 
-Use the discovered taskflow schema for start/ACK/submit/accept/complete actions.
 Your runtime supplies its scope and credentials; do not import implementation
 modules or create credentials to bypass MCP.
 

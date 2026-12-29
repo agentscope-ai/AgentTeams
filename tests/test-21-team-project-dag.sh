@@ -4,8 +4,7 @@
 # Tests:
 #   Part A (infrastructure): Team storage, S3 policy, canonical Team Leader skills
 #   Part B (room topology): Manager NOT in Team Room / Leader DM / Worker Rooms
-#   Part C (e2e via LLM): Admin delegates task in Leader DM, Leader coordinates workers via Team Room
-#   Part D (deterministic): taskflow delegate_task publishes one Matrix event with m.mentions
+#   Part C (LLM): Admin delegates in Leader DM. Verify the persisted Task DAG and assignment.
 #
 # NOTE: This test does NOT clean up — environment is left for manual inspection.
 
@@ -32,24 +31,11 @@ for w in "${TEST_LEADER}" "${TEST_W1}" "${TEST_W2}"; do
     ROLE_DESC="team member"
     EXTRA_INSTRUCTIONS=""
     [ "${w}" = "${TEST_LEADER}" ] && ROLE_DESC="Team Leader" && EXTRA_INSTRUCTIONS="
-## Mandatory Context Use
+## Task coordination
 
-Your AGENTS.md and SOUL.md are already loaded into your current system prompt.
-Use the injected Coordination block there for Team Room ID, Leader DM, and worker Matrix IDs.
-Do not send a message saying you will read AGENTS.md, inspect topology, check worker details, or plan before the first Team Room assignment.
-
-## Core Principles
-
-- **NEVER do domain work yourself** — you are a coordinator. Always delegate ready Project nodes to workers with taskflow
-- Read team-coordination, project-management, and task-management before planning and delegating work
-- Use projectflow to manage Project plans and ready nodes
-- Use taskflow delegate_task to create task files for each ready node; delegate_task automatically notifies the assigned Worker in the Team Room — do not send a second assignment message
-- Use the Team Room ID and Worker Matrix IDs from your loaded AGENTS.md context directly
-- A delegation intent sentence is not a Worker assignment; after taskflow delegate_task returns ok:true with notification.eventId, the assignment is delivered — do not call message again for that assignment
-- If the request arrived in Leader DM, do not narrate skill reads, planning, or progress in Leader DM before the first Team Room assignment. Reply exactly NO_REPLY while doing internal coordination.
-- Do not send tool preambles such as \"let me read\", \"let me check\", \"I'll coordinate\", or \"now I will plan\". Call tools directly with no visible preamble.
-- Your first visible non-NO_REPLY coordination message must be a Team Room assignment to a Worker.
-- Workers only process task assignments addressed to them in the Team Room"
+Use the common Task tool for authorized work. Plan nodes with the registered
+Workers and explicit dependencies. Let the system dispatch the ready nodes.
+Check the receipt and do not send duplicate assignments."
     [ "${w}" = "${TEST_W1}" ] && ROLE_DESC="Backend Developer"
     [ "${w}" = "${TEST_W2}" ] && ROLE_DESC="QA Engineer"
 
@@ -236,10 +222,7 @@ fi
 log_section "Verify Canonical Team Leader Skill Guidance"
 
 LEADER_HOME="/root/agentteams-fs/agents/${TEST_LEADER}"
-PROJECT_SKILL=$(exec_in_manager mc cat "${STORAGE_PREFIX}/agents/${TEST_LEADER}/skills/project-management/SKILL.md" 2>/dev/null)
 TASK_SKILL=$(exec_in_manager mc cat "${STORAGE_PREFIX}/agents/${TEST_LEADER}/skills/task-management/SKILL.md" 2>/dev/null)
-COMMUNICATION_SKILL=$(exec_in_manager mc cat "${STORAGE_PREFIX}/agents/${TEST_LEADER}/skills/communication/SKILL.md" 2>/dev/null)
-COORDINATION_SKILL=$(exec_in_manager mc cat "${STORAGE_PREFIX}/agents/${TEST_LEADER}/skills/team-coordination/SKILL.md" 2>/dev/null)
 LEADER_AGENTS=$(exec_in_manager mc cat "${STORAGE_PREFIX}/agents/${TEST_LEADER}/AGENTS.md" 2>/dev/null)
 
 # Worker and Team reconciliation are independent. When a standalone Worker is
@@ -247,8 +230,8 @@ LEADER_AGENTS=$(exec_in_manager mc cat "${STORAGE_PREFIX}/agents/${TEST_LEADER}/
 # push can briefly race the Team Leader overlay. Wait for the role-specific
 # desired state to converge before asserting its exact content.
 for i in $(seq 1 12); do
-    if echo "${TASK_SKILL}" | grep -Fq "Task state is tool-owned" \
-        && echo "${LEADER_AGENTS}" | grep -Fq "Project/tool boundary"; then
+    if echo "${TASK_SKILL}" | grep -Fq "## Plan as Leader" \
+        && echo "${LEADER_AGENTS}" | grep -Fq "## Common Task Protocol"; then
         break
     fi
     sleep 5
@@ -256,26 +239,9 @@ for i in $(seq 1 12); do
     LEADER_AGENTS=$(exec_in_manager mc cat "${STORAGE_PREFIX}/agents/${TEST_LEADER}/AGENTS.md" 2>/dev/null)
 done
 
-assert_contains "${PROJECT_SKILL}" "projectflow" "project-management documents projectflow"
-assert_contains "${PROJECT_SKILL}" "Project state is tool-owned" "project-management forbids manual project state mutation"
-assert_contains "${PROJECT_SKILL}" "ready_nodes" "project-management documents DAG ready nodes"
-assert_contains "${TASK_SKILL}" "taskflow" "task-management documents taskflow"
-assert_contains "${TASK_SKILL}" "Task state is tool-owned" "task-management forbids manual task state mutation"
-assert_contains "${TASK_SKILL}" "delegate_task automatically sends the Worker assignment" "task-management documents automatic Team Room notification"
-assert_contains "${TASK_SKILL}" "do NOT send a second assignment message" "task-management forbids duplicate assignment after delegate_task"
-assert_contains "${TASK_SKILL}" "delegate_task" "task-management documents task delegation"
-assert_contains "${COMMUNICATION_SKILL}" "An assignment intent sentence is not an assignment" "communication forbids intent-only assignment replies"
-assert_contains "${COMMUNICATION_SKILL}" "only for explicit cross-room" "communication limits message tool to cross-room sends"
-assert_contains "${COORDINATION_SKILL}" "DAG" "team-coordination documents DAG strategy"
-assert_contains "${COORDINATION_SKILL}" "Loop" "team-coordination documents Loop strategy"
-assert_contains "${LEADER_AGENTS}" "Project/tool boundary" "Leader AGENTS documents tool-owned project/task boundary"
-assert_contains "${LEADER_AGENTS}" "creates and publishes task state AND automatically notifies" "Leader AGENTS documents automatic Team Room notification"
-assert_contains "${LEADER_AGENTS}" "do not send DAG plans" "Leader AGENTS forbids interim Leader DM planning before Team Room assignment"
-assert_contains "${LEADER_AGENTS}" "first visible non-\`NO_REPLY\` message" "Leader AGENTS requires NO_REPLY before first visible Team Room assignment"
-assert_contains "${LEADER_AGENTS}" "Do not send a natural-language preamble before the tool call" "Leader AGENTS forbids visible tool preambles"
-assert_contains "${LEADER_AGENTS}" "already loaded into your system prompt" "Leader AGENTS uses injected team context without visible topology preamble"
-assert_contains "${LEADER_AGENTS}" "Delegation send boundary" "Leader AGENTS distinguishes intent from assignment send"
-assert_contains "${LEADER_AGENTS}" "a delegation intent sentence is not a Worker assignment" "Leader AGENTS forbids intent-only delegation replies"
+assert_contains "${TASK_SKILL}" "## Plan as Leader" "Leader receives Task planning instructions"
+assert_contains "${TASK_SKILL}" "dependsOn" "Task plans include dependency guidance"
+assert_contains "${LEADER_AGENTS}" "## Common Task Protocol" "Leader uses the Task protocol"
 
 # ============================================================
 # Section 8: End-to-End LLM Test — Admin delegates via Leader DM
@@ -364,269 +330,38 @@ curl -sf -X PUT "http://127.0.0.1:6167/_matrix/client/v3/rooms/${ROOM_ENC}/send/
     -d "{\"msgtype\":\"m.text\",\"body\":\"Please build a simple REST API for a todo-list app. The dev worker should design the API endpoints first, then implement them. The QA worker should write test cases after the API design is done. Coordinate your team and report back when everything is complete.\"}"
 ' 2>/dev/null
 
-log_info "Task sent to Leader via Leader DM. Monitoring rooms..."
-
-# Poll for Leader activity in Team Room.
-#
-# This test validates the routing boundary, not full project completion. If the
-# Leader responds in Leader DM while no assignment appears in Team Room, the
-# route is wrong and extra waiting only slows CI. If there is no response at
-# all, allow the real model enough time to load Team Leader prompts and make
-# its first project/task tool calls. DM-only replies still fail fast below.
-TEAM_ROOM_ENC=$(echo "${TEAM_ROOM}" | sed 's/!/%21/g')
-LEADER_DM_ENC=$(echo "${LEADER_DM}" | sed 's/!/%21/g')
-MAX_COORDINATION_POLLS="${MAX_COORDINATION_POLLS:-10}"
-MAX_DM_ONLY_POLLS="${MAX_DM_ONLY_POLLS:-1}"
-
-LEADER_RESPONDED=false
-TEAM_COORDINATED=false
-RUNTIME_ERROR=false
-DM_ONLY_POLLS=0
-for i in $(seq 1 "${MAX_COORDINATION_POLLS}"); do
+log_info "Task sent via Leader DM. Checking durable assignments in the new team's storage."
+TASK_ROOT="${STORAGE_PREFIX}/teams/${TEST_TEAM}/shared/tasks"
+assigned=false
+for i in $(seq 1 "${MAX_COORDINATION_POLLS:-10}"); do
     sleep 30
-    log_info "Polling rooms... (${i}/${MAX_COORDINATION_POLLS}, elapsed: $((i*30))s)"
-
-    # Check Team Room for Leader messages
-    TEAM_MSGS=$(exec_in_manager bash -c '
-        TOKEN=$(curl -sf -X POST "http://127.0.0.1:6167/_matrix/client/v3/login" \
-            -H "Content-Type: application/json" \
-            -d "{\"type\":\"m.login.password\",\"identifier\":{\"type\":\"m.id.user\",\"user\":\"admin\"},\"password\":\"'"${TEST_ADMIN_PASSWORD}"'\"}" | jq -r ".access_token")
-        curl -sf "http://127.0.0.1:6167/_matrix/client/v3/rooms/'"${TEAM_ROOM_ENC}"'/messages?dir=b&limit=10" \
-            -H "Authorization: Bearer ${TOKEN}" | jq -r ".chunk[] | select(.type == \"m.room.message\") | \"\(.sender | split(\":\")[0]): \(.content.body[0:200])\""
-    ' 2>/dev/null)
-
-    if echo "${TEAM_MSGS}" | grep -q "@${TEST_LEADER}:"; then
-        log_info "Leader is active in Team Room"
-        LEADER_RESPONDED=true
-        TEAM_COORDINATED=true
-    fi
-
-    # Check if any worker has responded in Team Room
-    if echo "${TEAM_MSGS}" | grep -qi "${TEST_W1}\|${TEST_W2}"; then
-        log_info "Workers are responding in Team Room"
-        TEAM_COORDINATED=true
-        break
-    fi
-
-    # Also check Leader DM for any response back to admin
-    DM_MSGS=$(exec_in_manager bash -c '
-        TOKEN=$(curl -sf -X POST "http://127.0.0.1:6167/_matrix/client/v3/login" \
-            -H "Content-Type: application/json" \
-            -d "{\"type\":\"m.login.password\",\"identifier\":{\"type\":\"m.id.user\",\"user\":\"admin\"},\"password\":\"'"${TEST_ADMIN_PASSWORD}"'\"}" | jq -r ".access_token")
-        curl -sf "http://127.0.0.1:6167/_matrix/client/v3/rooms/'"${LEADER_DM_ENC}"'/messages?dir=b&limit=5" \
-            -H "Authorization: Bearer ${TOKEN}" | jq -r ".chunk[] | select(.type == \"m.room.message\" and (.sender | contains(\"'"${TEST_LEADER}"'\"))) | .content.body[0:200]"
-    ' 2>/dev/null)
-
-    if [ -n "${DM_MSGS}" ]; then
-        log_info "Leader responded in Leader DM"
-        LEADER_RESPONDED=true
-        if echo "${DM_MSGS}" | grep -qi "Error:\\|No active model configured"; then
-            RUNTIME_ERROR=true
+    records=$(exec_in_manager mc find "${TASK_ROOT}/" --name meta.json 2>/dev/null)
+    while IFS= read -r path; do
+        [[ "$path" == "${TASK_ROOT}/"*"/meta.json" ]] || continue
+        main=$(exec_in_manager mc cat "$path" 2>/dev/null)
+        if ! jq -e '.task_kind == "main" and .task_plan.id and .room_id and
+                     (.tasks | length >= 2) and any(.tasks[]; (.depends_on | length) > 0)' <<<"$main" >/dev/null; then
+            continue
         fi
-    fi
-
-    if [ "${LEADER_RESPONDED}" = "true" ] && [ "${TEAM_COORDINATED}" != "true" ]; then
-        DM_ONLY_POLLS=$((DM_ONLY_POLLS + 1))
-        if [ "${DM_ONLY_POLLS}" -ge "${MAX_DM_ONLY_POLLS}" ]; then
-            log_info "Leader is replying in Leader DM but has not posted a Team Room assignment; failing fast"
-            break
-        fi
-    fi
+        parent=$(jq -r '.task_id' <<<"$main")
+        while IFS= read -r child; do
+            [[ "$child" =~ ^exec-[0-9a-f]{32}$ ]] || continue
+            execution=$(exec_in_manager mc cat "${TASK_ROOT}/$child/meta.json" 2>/dev/null)
+            if jq -e --arg parent "$parent" --arg id "$child" --arg plan "$(jq -r '.task_plan.id' <<<"$main")" \
+                '.task_kind == "execution" and .task_id == $id and .task_plan_id == $plan and
+                 .main_task_id == $parent and .assigned_to and .notifyTxn and
+                 (.status | IN("assigned","in_progress","submitted","completed"))' <<<"$execution" >/dev/null; then
+                assigned=true
+                break 3
+            fi
+        done < <(jq -r '.tasks[] | select((.depends_on | length) == 0) | .task_id' <<<"$main")
+    done <<<"$records"
 done
 
-if [ "${RUNTIME_ERROR}" = "true" ]; then
-    log_fail "Leader returned a runtime error"
-elif [ "${LEADER_RESPONDED}" = "true" ] && [ "${TEAM_COORDINATED}" = "true" ]; then
-    log_pass "Leader received and processed task from Admin via Leader DM"
+if [ "$assigned" = true ]; then
+    log_pass "Controller persisted a Task DAG and dispatched a ready execution"
 else
-    log_fail "Leader did not coordinate the task in Team Room within timeout"
-fi
-
-# ------------------------------------------------------------
-# Section 8b: Deterministic delivery contract — m.mentions + event_id + no duplicate
-# ------------------------------------------------------------
-# LLM tool selection is non-deterministic, so keep the preceding LLM section
-# focused on the coordination boundary. Exercise the actual taskflow tool here
-# with a unique Project/Task, retry delegate_task once, then verify the exact
-# Matrix event returned by the tool. This covers the delivery contract without
-# depending on model-generated wording or whether the model chose taskflow.
-log_section "Deterministic Delivery Contract: m.mentions + event_id + single delivery"
-
-DELIVERY_CONTRACT_OK=true
-DELIVERY_PROJECT_ID="${TEST_TEAM}-delivery-contract"
-DELIVERY_TASK_ID="${TEST_TEAM}-delivery-contract-task"
-LEADER_CONTAINER=$(worker_container_name "${TEST_LEADER}")
-LEADER_RUNTIME_DIR=$(docker exec "${LEADER_CONTAINER}" sh -c '
-root="/root/.copaw-worker/${AGENTTEAMS_WORKER_NAME}"
-for candidate in "${root}/.qwenpaw" "${root}/.copaw"; do
-    if [ -d "${candidate}/workspaces/default" ]; then
-        printf "%s\n" "${candidate}"
-        exit 0
-    fi
-done
-exit 1
-' 2>/dev/null)
-
-DELEGATE_RAW=$(docker exec -i \
-    -e QWENPAW_WORKING_DIR="${LEADER_RUNTIME_DIR}" \
-    -e COPAW_WORKING_DIR="${LEADER_RUNTIME_DIR}" \
-    -e TEST21_PROJECT_ID="${DELIVERY_PROJECT_ID}" \
-    -e TEST21_TASK_ID="${DELIVERY_TASK_ID}" \
-    -e TEST21_ASSIGNEE="${TEST_W1}" \
-    -e TEST21_ROOM_ID="${TEAM_ROOM}" \
-    "${LEADER_CONTAINER}" sh -c '
-if [ -n "${AGENTTEAMS_CONSOLE_PORT:-}" ]; then
-    exec /opt/venv/standard/bin/python -
-fi
-exec /opt/venv/lite/bin/python -
-' <<'PY' 2>&1
-import asyncio
-import json
-import os
-
-from copaw_worker.hooks.tools.projectflow import projectflow
-from copaw_worker.hooks.tools.taskflow import taskflow
-
-
-def response_json(response):
-    item = response.content[0]
-    text = item.get("text") if isinstance(item, dict) else item.text
-    return json.loads(text)
-
-
-async def main():
-    project_id = os.environ["TEST21_PROJECT_ID"]
-    task_id = os.environ["TEST21_TASK_ID"]
-    assignee = os.environ["TEST21_ASSIGNEE"]
-    room_id = os.environ["TEST21_ROOM_ID"]
-
-    created = response_json(await projectflow(
-        action="create_project",
-        payload={
-            "projectId": project_id,
-            "title": "Taskflow delivery contract probe",
-            "source": "test-21",
-        },
-    ))
-    planned = response_json(await projectflow(
-        action="plan_dag",
-        payload={
-            "projectId": project_id,
-            "tasks": [{
-                "taskId": task_id,
-                "title": "Verify deterministic Matrix delivery",
-                "assignedTo": assignee,
-                "dependsOn": [],
-            }],
-        },
-    ))
-    payload = {
-        "projectId": project_id,
-        "taskId": task_id,
-        "roomId": room_id,
-        "spec": (
-            "Delivery contract probe. Acknowledge the assignment; "
-            "no domain work is required."
-        ),
-    }
-    first = response_json(await taskflow(action="delegate_task", payload=payload))
-    retry = response_json(await taskflow(action="delegate_task", payload=payload))
-    print(json.dumps({
-        "created": created,
-        "planned": planned,
-        "first": first,
-        "retry": retry,
-    }, ensure_ascii=False))
-
-
-asyncio.run(main())
-PY
-)
-DELEGATE_RESULT=$(printf '%s\n' "${DELEGATE_RAW}" | tail -1)
-
-if echo "${DELEGATE_RESULT}" | jq -e '
-    .created.ok == true
-    and .planned.ok == true
-    and .first.ok == true
-    and .retry.ok == true
-    and ((.first.notification.eventId // "") | length > 0)
-    and .retry.notification.reused == true
-    and .retry.notification.eventId == .first.notification.eventId
-' >/dev/null 2>&1; then
-    DELIVERY_EVENT_ID=$(echo "${DELEGATE_RESULT}" | jq -r '.first.notification.eventId')
-    log_pass "delegate_task returned one stable eventId across retry"
-else
-    DELIVERY_EVENT_ID=""
-    log_fail "Deterministic delegate_task invocation failed: ${DELEGATE_RESULT}"
-    log_info "delegate_task output: ${DELEGATE_RAW}"
-    DELIVERY_CONTRACT_OK=false
-fi
-
-exec_in_manager bash -c '
-TOKEN=$(curl -sf -X POST "http://127.0.0.1:6167/_matrix/client/v3/login" \
-    -H "Content-Type: application/json" \
-    -d "{\"type\":\"m.login.password\",\"identifier\":{\"type\":\"m.id.user\",\"user\":\"admin\"},\"password\":\"'"${TEST_ADMIN_PASSWORD}"'\"}" | jq -r ".access_token")
-ROOM_ENC=$(echo "'"${TEAM_ROOM}"'" | sed "s/!/%21/g")
-curl -sf "http://127.0.0.1:6167/_matrix/client/v3/rooms/${ROOM_ENC}/messages?dir=b&limit=30" \
-    -H "Authorization: Bearer ${TOKEN}" | jq -c "
-        [.chunk[] | select(.type == \"m.room.message\")]
-        | {
-            assignments: [
-                .[]
-                | (.content.body // \"\") as \$body
-                | select(
-                    .sender == \"'${LEADER_MATRIX_ID}'\"
-                    and (\$body | contains(\"'${DELIVERY_TASK_ID}'\"))
-                )
-                | {
-                    event_id,
-                    body: \$body,
-                    mentions: (.content[\"m.mentions\"] // {})
-                }
-            ]
-        }
-    "
-' 2>/dev/null > /tmp/test21-delivery.json
-
-if [ -f /tmp/test21-delivery.json ]; then
-    ASSIGNMENT_COUNT=$(jq '.assignments | length' /tmp/test21-delivery.json 2>/dev/null || echo 0)
-    MENTION_COUNT=$(jq '[.assignments[] | select((.mentions.user_ids // []) | index("'${W1_MATRIX_ID}'") != null)] | length' /tmp/test21-delivery.json 2>/dev/null || echo 0)
-    EVENT_ID_COUNT=$(jq '[.assignments[] | select(.event_id == "'${DELIVERY_EVENT_ID}'")] | length' /tmp/test21-delivery.json 2>/dev/null || echo 0)
-    VISIBLE_MENTION_COUNT=$(jq '[.assignments[] | select(.body | contains("'${W1_MATRIX_ID}'"))] | length' /tmp/test21-delivery.json 2>/dev/null || echo 0)
-
-    if [ "${ASSIGNMENT_COUNT}" -eq 1 ]; then
-        log_pass "delegate_task published exactly one assignment event"
-    else
-        log_fail "delegate_task published ${ASSIGNMENT_COUNT} assignment events (expected exactly one)"
-        DELIVERY_CONTRACT_OK=false
-    fi
-    if [ "${MENTION_COUNT}" -eq 1 ]; then
-        log_pass "Assignment carries the Worker in m.mentions"
-    else
-        log_fail "Assignment message missing m.mentions (delivery contract)"
-        DELIVERY_CONTRACT_OK=false
-    fi
-    if [ "${VISIBLE_MENTION_COUNT}" -eq 1 ]; then
-        log_pass "Assignment visibly mentions the Worker's full Matrix ID"
-    else
-        log_fail "Assignment body missing the Worker's full Matrix ID"
-        DELIVERY_CONTRACT_OK=false
-    fi
-    if [ "${EVENT_ID_COUNT}" -eq 1 ]; then
-        log_pass "Matrix event matches delegate_task notification.eventId"
-    else
-        log_fail "Assignment event_id does not match delegate_task result"
-        DELIVERY_CONTRACT_OK=false
-    fi
-else
-    log_fail "Delivery contract check failed to query Team Room"
-    DELIVERY_CONTRACT_OK=false
-fi
-
-if [ "${DELIVERY_CONTRACT_OK}" = "true" ]; then
-    log_pass "E2E delivery contract verified"
-else
-    log_fail "E2E delivery contract not satisfied"
+    log_fail "No dispatched execution linked to a Task DAG within the timeout"
 fi
 
 # Final snapshot of all rooms

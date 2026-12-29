@@ -24,6 +24,17 @@ func f044LargeHandoffEvent() coordinationEvent {
 	}
 }
 
+func TestTaskHandoffPreservesPendingTaskIdentity(t *testing.T) {
+	e := f044LargeHandoffEvent()
+	full, err := json.Marshal(coordinationPayload(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(full), "start_task") || !strings.Contains(string(full), "action=plan") || !strings.Contains(string(full), "main-1") {
+		t.Fatal("pending handoff must reuse the registered Task through the common protocol")
+	}
+}
+
 // The Matrix wire payload must stay small even when the handoff task
 // spec is E-H-sized; the full payload remains available from the receipt.
 func TestMatrixHandoffNotificationStaysBelowPDULimit(t *testing.T) {
@@ -66,7 +77,7 @@ func TestMatrixHandoffNotificationStaysBelowPDULimit(t *testing.T) {
 	if len(full) < len(e.Tasks[0].Spec) {
 		t.Fatal("receipt payload lost the full task spec")
 	}
-	if !strings.Contains(string(full), "taskflow") && !strings.Contains(string(full), "main-1") {
+	if strings.Contains(string(full), "start_task") || !strings.Contains(string(full), "main-1") {
 		t.Fatal("receipt payload lost task content")
 	}
 }

@@ -136,23 +136,21 @@ func coordinationPayload(e coordinationEvent) map[string]any {
 	case "handoff":
 		meta["teamharness_coordinator_route"] = map[string]any{"channel": "matrix", "target_user": e.Actor, "target_session": e.RoomID}
 		if len(e.Tasks) > 0 {
-			requests, _ := json.Marshal(e.Tasks)
-			text += "\nThese main Tasks are already assigned to you in planned (pending analysis) state. Preserve each taskId, original spec and requester; use start_task on the SAME taskId to attach your execution plan, never create replacement main Tasks: " + string(requests)
 			meta["teamharness_main_tasks"] = e.Tasks
 		}
-		text += "\nUse taskflow start_task to create one main Task with complete execution subtasks, owners and dependencies. Do not create a Project unless the user explicitly requested a Project. A task may optionally join an existing Project; do not invent one. End after dispatch; do not poll or send duplicate assignments."
+		requests, _ := json.Marshal(e.Tasks)
 		roster, _ := json.Marshal(e.EligibleAssignees)
-		text += "\nRegistered assignees with native notification support: " + string(roster) + ". Select execution owners from this list; other team members cannot receive this transport yet."
+		text = "These main tasks are already registered. Preserve their IDs and original requirements. Use the exact registered Task tool name including its namespace. For each pending taskId, call action=plan with that taskId, an overview of the goal, acceptance criteria, responsibilities and deliverables, and the full nodes JSON array. Each node needs id, assignedTo (registered assignee), spec and dependsOn (local IDs). Encode all required ordering in dependsOn. Plan in the current Task room when supplied. Verify the plan receipt before finishing. The system dispatches ready steps. Do not send assignments or poll. Tasks: " + string(requests) + "\nRegistered assignees: " + string(roster)
 	case "task_assigned":
-		text = "TASK_ASSIGNED: " + e.TaskID + "\nUse a synchronized runtime ACK receipt when supplied; otherwise first call taskflow ack_task after checking the current assignee and execution identity. Write outputs only in this task. Use a fresh isolated test directory instead of pre-deleting an old directory. Upstream inputs are read-only: disable test caches beside imported inputs or copy inputs to your own workspace; do not clean upstream task directories.\n" + text
+		text = "TASK_ASSIGNED: " + e.TaskID + "\nUse the framework-prepared task begin receipt. Execute only this task, keep inputs read-only, and submit files relative to its prepared output directory through the common task tool. Do not repeat begin when already prepared.\n" + e.Text
 	case "task_submitted":
-		guidance := "After acceptance, continue your existing manual DAG or Loop iteration/delegation protocol. Do not wait for a finite project_ready event for a Loop."
-		if e.DispatchMode == "automatic" && e.PlanType != "loop" {
-			guidance = "After acceptance, the task system dispatches stored downstream specs. Do not redelegate or poll."
-		}
-		text = "TASK_COMPLETED: " + e.TaskID + "\nCandidate result only. Validate the current submission with check_task or its synchronized runtime-prepared receipt before accepting. " + guidance + "\n" + text
+		text = "TASK_SUBMITTED: " + e.TaskID + "\nReview the exact candidate and its artifacts using the common task tool. Accept or reject this submission ID with independent business evidence; the task system advances dependencies. End after review; do not dispatch or poll.\n" + e.Text
 	case "main_task_ready":
-		text = "MAIN_TASK_READY_TO_CLOSE: " + e.MainTaskID + "\nEvery execution subtask has completed. Verify the whole request and call taskflow complete_task with taskId and report. Do not complete an optional Project or wait for its other main tasks.\n" + text
+		text = "MAIN_TASK_READY_TO_CLOSE: " + e.MainTaskID + "\n"
+		if e.DeliveryID != "" {
+			text += "This task was reopened. Earlier acceptance does not cover the updated work. Use task action get on the main task now and follow nextOffset through every page to review the current results.\n"
+		}
+		text += "Verify the whole original request against accepted results and use the common task tool action complete with your final report. The task system returns the report and accepted artifacts to the original Human conversation using the first dispatch Agent identity. Do not send another notification or return NO_REPLY in place of completing the task."
 	case "project_ready":
 		text = "PROJECT_READY_TO_CLOSE: " + e.ProjectID + "\nEvery execution leaf has been accepted. Verify the complete request from these accepted results, then call projectflow complete_project with projectId and report (your concise final user report). That single operation closes coordinating parents, saves the report, completes the project and notifies the original coordinator. Do not modify accepted artifacts, repeat QA or end with a pending parent.\n" + text
 	case "main_task_completed":
@@ -163,24 +161,6 @@ func coordinationPayload(e coordinationEvent) map[string]any {
 		meta["teamharness_workflow"] = map[string]any{"type": "PROJECT_COMPLETED", "project_id": e.ProjectID}
 		meta["teamharness_final_report"] = e.FinalReport
 		text = "PROJECT_COMPLETED: " + e.ProjectID + "\nThe final state is accepted. Reply with the concise final report; the dispatcher returns it to the original Matrix conversation. Do not send another message or poll.\n" + text
-	}
-	if e.Protocol == "task/v1" {
-		switch e.Kind {
-		case "handoff":
-			requests, _ := json.Marshal(e.Tasks)
-			roster, _ := json.Marshal(e.EligibleAssignees)
-			text = "These main tasks are already registered. Preserve their IDs and original requirements. Use the exact registered Task tool name including its namespace. For each pending taskId, call action=plan with that taskId, an overview of the goal, acceptance criteria, responsibilities and deliverables, and the full nodes JSON array. Each node needs id, assignedTo (registered assignee), spec and dependsOn (local IDs). Encode all required ordering in dependsOn. Plan in the current Task room when supplied. Verify the plan receipt before finishing. The system dispatches ready steps. Do not send assignments or poll. Tasks: " + string(requests) + "\nRegistered assignees: " + string(roster)
-		case "task_assigned":
-			text = "TASK_ASSIGNED: " + e.TaskID + "\nUse the framework-prepared task begin receipt. Execute only this task, keep inputs read-only, and submit files relative to its prepared output directory through the common task tool. Do not repeat begin when already prepared.\n" + e.Text
-		case "task_submitted":
-			text = "TASK_SUBMITTED: " + e.TaskID + "\nReview the exact candidate and its artifacts using the common task tool. Accept or reject this submission ID with independent business evidence; the task system advances dependencies. End after review; do not dispatch or poll.\n" + e.Text
-		case "main_task_ready":
-			text = "MAIN_TASK_READY_TO_CLOSE: " + e.MainTaskID + "\n"
-			if e.DeliveryID != "" {
-				text += "This task was reopened. Earlier acceptance does not cover the updated work. Use task action get on the main task now and follow nextOffset through every page to review the current results.\n"
-			}
-			text += "Verify the whole original request against accepted results and use the common task tool action complete with your final report. The task system returns the report and accepted artifacts to the original Human conversation using the first dispatch Agent identity. Do not send another notification or return NO_REPLY in place of completing the task."
-		}
 	}
 	user := coordinationString(original, "target_user")
 	if user == "" {

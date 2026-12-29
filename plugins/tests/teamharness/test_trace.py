@@ -823,7 +823,7 @@ class TestEndToEndLifecycle:
         span_working.set_attribute.assert_any_call("agentteams.project.id", "proj-e2e")
 
         for _ in range(3):
-            span_tool = _mock_span("execute_tool taskflow")
+            span_tool = _mock_span("execute_tool task")
             processor.on_start(span_tool)
             span_tool.set_attribute.assert_not_called()
 

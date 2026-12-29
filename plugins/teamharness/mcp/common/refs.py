@@ -12,8 +12,7 @@ server copy currently bound via :func:`bind` (honouring whatever the test
 installed on that copy), falling back to the object registered with
 :func:`define` and finally to the registered fragment modules.
 
-Only the test-patched call sites (plus the server-owned ``_role`` and
-``_transition_task``) use this indirection; every other cross-module
+Only the test-patched call sites (plus the server-owned ``_role``) use this indirection; every other cross-module
 reference is a plain import.
 """
 
@@ -48,7 +47,7 @@ def resolve(name: str) -> Any:
     for module in _modules:
         value = module.__dict__.get(name)
         # Skip a same-name proxy: registered modules hold refs proxies for
-        # their cross-module call sites (e.g. taskflow's flow names), and
+        # their cross-module call sites, and
         # returning one would recurse forever.
         if value is not None and getattr(value, "_refs_proxy_name", None) != name:
             return value

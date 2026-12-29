@@ -217,7 +217,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_task_recovery_rpc.py' -v
           python -m unittest discover -s tests -p 'test_runtime_recovery_*.py' -v
           python -m pytest plugins/tests/teamharness/mcp/test_continuation.py -q
-          python -m pytest plugins/tests/teamharness/mcp/test_delegate_redelegation.py -q
+          python -m pytest plugins/tests/teamharness/mcp/test_task_protocol_surface.py -q
           python -m pytest plugins/tests/teamharness/mcp/test_filesync_remote_guard.py -q
           python -m pytest plugins/tests/teamharness/mcp/test_sensitive_scan_placeholder.py -q
           python -m pytest plugins/tests/teamharness/test_loop_budget.py -q
@@ -230,14 +230,12 @@ jobs:
             python -m pytest manager/src/agentteams_manager/agentteams_manager/tests/ -q
           python -m pytest plugins/tests/teamharness/test_task_meta_commit.py -q
           python -m pytest plugins/tests/teamharness/mcp/test_coordination_transport.py -q
-          python -m pytest plugins/tests/teamharness/mcp/test_main_task_plan.py -q
+          python -m pytest plugins/tests/teamharness/mcp/test_task_tool_entry.py -q
           python -m pytest plugins/tests/teamharness/mcp/test_manager_handoff_schema.py -q
           python -m pytest plugins/tests/teamharness/mcp/test_manager_worker_delivery.py -q
           PYTHONPATH="${GITHUB_WORKSPACE}/shared/lib" \
             python -m pytest plugins/tests/teamharness/mcp/test_worker_task_ownership.py -q
           ruby plugins/tests/teamharness/mcp/tools/test-roomflow.rb
-          ruby plugins/tests/teamharness/mcp/tools/test-taskflow.rb
-          ruby plugins/tests/teamharness/mcp/tools/test-transition-table.rb
 
   matrix-channel-completion-guard:
     runs-on: ubuntu-latest
@@ -548,7 +546,7 @@ jobs:
   # work, an in-flight task still saves its result under pause, and an
   # authorized resume in a fresh process continues exactly once. The driver
   # (plugins/tests/teamharness/e2e/loop_driver.py) runs the real
-  # plugins/teamharness/mcp taskflow in separate processes against the
+  # plugins/teamharness/mcp project operations in separate processes against the
   # embedded controller + object store; only the Matrix notifier is stubbed.
   # The loop pause/resume half additionally goes through the controller's
   # Loop endpoints (POST /api/v1/loops/{name}/pause|resume): the Loop CR is

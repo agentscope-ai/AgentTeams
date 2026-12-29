@@ -139,17 +139,10 @@ Dir.mktmpdir("teamharness-artifact-") do |dir|
         return json.loads(result["content"][0]["text"])
 
     def last_file_event():
-        event = matrix["events"][-2]["content"]
+        event = matrix["events"][-1]["content"]
         if event.get("msgtype") != "m.file":
-            raise AssertionError(f"expected file event before summary: {matrix['events'][-2:]!r}")
-        return matrix["events"][-2], event
-
-    def last_summary_event():
-        record = matrix["events"][-1]
-        event = record["content"]
-        if event.get("msgtype") != "m.text":
-            raise AssertionError(f"expected summary text event after file event: {record!r}")
-        return record, event
+            raise AssertionError(f"expected file event: {matrix['events'][-2:]!r}")
+        return matrix["events"][-1], event
 
     # --- publish 1: explicit parent event, no resolvable mention ---------
     published = payload({
@@ -174,21 +167,19 @@ Dir.mktmpdir("teamharness-artifact-") do |dir|
     if matrix["uploads"][-1].get("body") != "demo report\\n":
         raise AssertionError(f"uploaded body mismatch: {matrix['uploads']!r}")
     file_record, event = last_file_event()
-    if event.get("body") != "demo-report.txt":
+    if event.get("filename") != "demo-report.txt":
         raise AssertionError(f"Matrix file event mismatch: {event!r}")
     if event.get("m.relates_to") != {"rel_type": "com.agentteams.attachment", "event_id": "$parent-text"}:
         raise AssertionError(f"Matrix file event missing attachment relation: {event!r}")
     if not event.get("url") or not (event.get("info") or {}).get("size"):
         raise AssertionError(f"Matrix file event missing metadata: {event!r}")
-    summary_record, summary_event = last_summary_event()
+    summary_event = event
     if "已发布" not in summary_event.get("body", "") or "demo-report.txt" not in summary_event.get("body", ""):
         raise AssertionError(f"publish summary missing default text: {summary_event!r}")
     if "reports/demo.txt" not in summary_event.get("body", ""):
         raise AssertionError(f"publish summary missing source path: {summary_event!r}")
     if "m.mentions" in summary_event:
         raise AssertionError(f"summary without resolvable mention must not carry m.mentions: {summary_event!r}")
-    if summary_record["txn"] != file_record["txn"] + "-summary":
-        raise AssertionError(f"summary txn must derive from the file txn: {summary_record['txn']!r} vs {file_record['txn']!r}")
 
     # --- publish 2: context-inferred parent event ------------------------
     context_file.write_text(json.dumps({
@@ -214,8 +205,8 @@ Dir.mktmpdir("teamharness-artifact-") do |dir|
     context_record, context_event = last_file_event()
     if context_event.get("m.relates_to") != {"rel_type": "com.agentteams.attachment", "event_id": "$context-parent"}:
         raise AssertionError(f"context Matrix file event missing attachment relation: {context_event!r}")
-    _, context_summary = last_summary_event()
-    if context_summary.get("msgtype") != "m.text" or "context-demo-report.txt" not in context_summary.get("body", ""):
+    _, context_summary = last_file_event()
+    if context_summary.get("msgtype") != "m.file" or "context-demo-report.txt" not in context_summary.get("body", ""):
         raise AssertionError(f"context publish summary mismatch: {context_summary!r}")
 
     # --- publish 3: explicit mentions (one valid MXID + one invalid) -----
@@ -230,7 +221,7 @@ Dir.mktmpdir("teamharness-artifact-") do |dir|
     mention_published = payload(mention_args)
     if not mention_published.get("ok"):
         raise AssertionError(f"mention artifact publish_file failed: {mention_published!r}")
-    mention_record, mention_summary = last_summary_event()
+    mention_record, mention_summary = last_file_event()
     mentions = (mention_summary.get("m.mentions") or {}).get("user_ids", [])
     if mentions != ["@leader:example.test"]:
         raise AssertionError(f"summary m.mentions must keep only valid MXIDs: {mentions!r}")
@@ -250,7 +241,7 @@ Dir.mktmpdir("teamharness-artifact-") do |dir|
     })
     if not parent_sender_published.get("ok"):
         raise AssertionError(f"parent sender publish_file failed: {parent_sender_published!r}")
-    _, parent_summary = last_summary_event()
+    _, parent_summary = last_file_event()
     parent_mentions = (parent_summary.get("m.mentions") or {}).get("user_ids", [])
     if parent_mentions != ["@leader:example.test"]:
         raise AssertionError(f"summary must mention the parent event sender: {parent_mentions!r}")
@@ -261,7 +252,7 @@ Dir.mktmpdir("teamharness-artifact-") do |dir|
         raise AssertionError(f"retry publish_file failed: {retry_published!r}")
     retry_artifact = retry_published.get("artifact") or {}
     mention_artifact = mention_published.get("artifact") or {}
-    if len(matrix["events"]) != 8:
+    if len(matrix["events"]) != 4:
         raise AssertionError(f"retry must not create new events (txn dedup): {len(matrix['events'])!r}")
     if retry_artifact.get("eventId") != mention_artifact.get("eventId"):
         raise AssertionError(f"retry must reuse the deduplicated file event: {retry_artifact!r} vs {mention_artifact!r}")

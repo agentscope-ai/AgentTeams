@@ -82,12 +82,13 @@ if sys.argv[1:2] == ['build'] or sys.argv[1:3] == ['buildx', 'build']:
         assert (skills / 'repository-changes/SKILL.md').read_bytes() == (public / 'skills/team/repository-changes/SKILL.md').read_bytes()
     for template in ['worker-agent', 'hermes-worker-agent', 'openhuman-worker-agent', 'copaw-worker-agent']:
         skills = Path('agentteams-controller/agent') / template / 'skills'
-        for retired in ['task-progress', 'project-participation', 'task-management']:
+        assert (skills / 'task-management/SKILL.md').read_bytes() == (public / 'skills/team/task-management/SKILL.md').read_bytes()
+        for retired in ['task-progress', 'project-participation', 'task-execution', 'task-delegation']:
             assert not (skills / retired).exists()
     assert (leader / 'AGENTS.md').read_bytes() == (public / 'prompts/agent/leader.md').read_bytes()
     for group, names in {
         'team': ['communication', 'file-sharing', 'roomflow', 'team-coordination',
-                 'project-management', 'task-delegation', 'task-management', 'organization'],
+                 'project-management', 'task-management', 'organization'],
         'agent': ['task-diagnosis', 'mcporter', 'find-skills'],
     }.items():
         for name in names:
@@ -96,7 +97,6 @@ if sys.argv[1:2] == ['build'] or sys.argv[1:3] == ['buildx', 'build']:
     for template in ['worker-agent', 'hermes-worker-agent', 'copaw-worker-agent']:
         worker = Path('agentteams-controller/agent') / template
         assert (worker / 'AGENTS.md').read_bytes() == (public / 'prompts/agent/worker.md').read_bytes()
-        assert (worker / 'skills/task-execution/SKILL.md').read_bytes() == (public / 'skills/team/task-execution/SKILL.md').read_bytes()
     Path('context-verified').write_text('ok')
 """)
     docker.chmod(0o755)

@@ -6,7 +6,7 @@ Covers the Python side of the shared contract:
   pause-resume-pause / retry regressions
 - list_events: types / taskId / since filters + cursor pagination
 - record_loop_iteration: SIG-DECISION + conditional SIG-VERDICT
-- submit_task / accept_task_result: SIG-COMPLETE
+- accept_task_result: SIG-COMPLETE
 - idempotency: an emit-level retry of the same operation is one object on
   disk, while a later operation (advanced state bytes) gets a new object
 - retention (#1702): terminal/expired projects get their live event files
@@ -469,64 +469,6 @@ def _write_project_and_task(workspace: Path, server: Any, *, task_status: str = 
     server._write_json(workspace / "shared" / "tasks" / "t1" / "meta.json", task)
 
 
-def test_accept_submit_emits_complete(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
-    workspace = tmp_path / "agent"
-    fake = FakeFilesync()
-    monkeypatch.setattr(server, "_filesync", fake)
-    monkeypatch.setattr(server, "_pull_project", lambda *a, **k: True)
-    monkeypatch.setattr(server, "_publish_task_artifacts", lambda *a, **k: [])
-    monkeypatch.setattr(server, "_publish_project_artifacts", lambda *a, **k: [])
-    monkeypatch.setattr(server, "_sync_task", lambda *a, **k: True)
-    monkeypatch.setattr(server, "_sync_project", lambda *a, **k: True)
-    _write_project_and_task(workspace, server)
-
-    submit = server._taskflow({
-        "role": "worker",
-        "workspaceDir": str(workspace),
-        "action": "submit_task",
-        "payload": {
-            "taskId": "t1",
-            "status": "SUCCESS",
-            "summary": "done",
-            "deliverables": ["shared/tasks/t1/result.md"],
-        },
-    })
-    assert submit["ok"] is True
-    team = _team(server)
-    assert [e["event_type"] for e in _read_events(server, workspace)] == ["SIG-COMPLETE"]
-    assert submit["task"]["submission_id"]
-
-    accept = server._projectflow({
-        "role": "leader",
-        "workspaceDir": str(workspace),
-        "action": "accept_task_result",
-        "payload": {
-            "projectId": "p1",
-            "taskId": "t1",
-            "submissionId": submit["task"]["submission_id"],
-            "resultStatus": "SUCCESS",
-            "summary": "done",
-        },
-    })
-    assert accept["ok"] is True
-    evs = _read_events(server, workspace)
-    # Two SIG-COMPLETE events (submit + accept) with distinct deterministic ids.
-    assert [e["event_type"] for e in evs] == ["SIG-COMPLETE", "SIG-COMPLETE"]
-    assert len({e["event_id"] for e in evs}) == 2
-    assert all(e["task_id"] == "t1" for e in evs)
-    # The mirror pushes targeted the event objects, not the task/project.
-    pushes = [c for c in fake.calls if c.get("action") == "push"]
-    assert len(pushes) == 2
-    assert all(p["path"].startswith(f"shared/events/{team}/") for p in pushes)
-
-
-def _public_taskflow(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Call through the public call_tool path (MCP envelope)."""
-    result = server.call_tool("taskflow", arguments)
-    block = (result.get("content") or [{}])[0]
-    return json.loads(block.get("text") or "{}")
-
-
 def _submit_payload() -> dict[str, Any]:
     return {
         "taskId": "t1",
@@ -536,87 +478,13 @@ def _submit_payload() -> dict[str, Any]:
     }
 
 
-def _submit_args(workspace: Path) -> dict[str, Any]:
-    return {
-        "role": "worker",
-        "workspaceDir": str(workspace),
-        "action": "submit_task",
-        "payload": _submit_payload(),
-    }
-
-
 def _prepare_submit_env(server: Any, monkeypatch: Any, workspace: Path) -> None:
     fake = FakeFilesync()
     monkeypatch.setattr(server, "_filesync", fake)
     monkeypatch.setattr(server, "_pull_project", lambda *a, **k: True)
-    monkeypatch.setattr(server, "_publish_task_artifacts", lambda *a, **k: [])
     monkeypatch.setattr(server, "_publish_project_artifacts", lambda *a, **k: [])
     monkeypatch.setattr(server, "_sync_task", lambda *a, **k: True)
     monkeypatch.setattr(server, "_sync_project", lambda *a, **k: True)
-
-
-def test_submit_retry_after_nonzero_project_audit_seq_is_one_event(
-    server: Any, tmp_path: Path, monkeypatch: Any
-) -> None:
-    workspace = tmp_path / "agent"
-    _prepare_submit_env(server, monkeypatch, workspace)
-    _write_project_and_task(workspace, server)
-    project_path = workspace / "shared/projects/p1/meta.json"
-    project = json.loads(project_path.read_text(encoding="utf-8"))
-    project["audit_seq"] = 3  # committed revision already nonzero
-    _write_json(project_path, project)
-
-    first = _public_taskflow(server, _submit_args(workspace))
-    assert first["ok"] is True and first.get("reused") is not True
-
-    # Capture what the first submit committed, before the retry: the raw
-    # task meta bytes (the input the event fingerprint hashes) and the raw
-    # bytes of the single event object on disk.
-    task_meta_path = workspace / "shared" / "tasks" / "t1" / "meta.json"
-    task_meta_bytes = task_meta_path.read_bytes()
-    event_files = sorted(_events_dir(server, workspace).glob("*.json"))
-    assert len(event_files) == 1, [f.name for f in event_files]
-    event_bytes = event_files[0].read_bytes()
-
-    second = _public_taskflow(server, _submit_args(workspace))
-    assert second["ok"] is True and second["reused"] is True
-    assert second["task"]["submission_id"] == first["task"]["submission_id"]
-
-    events = _read_events(server, workspace)
-    assert len(events) == 1, [e["event_id"] for e in events]
-    assert events[0]["event_type"] == "SIG-COMPLETE"
-    # The fingerprint is the sha256 of the committed task meta bytes.
-    assert events[0]["fingerprint"] == hashlib.sha256(task_meta_bytes).hexdigest()
-    # result_digest hashes the canonical task-result payload instead — a
-    # different input, so it can never equal the event fingerprint.
-    assert second["task"].get("result_digest")
-    assert events[0]["fingerprint"] != second["task"].get("result_digest")
-    # The retry changed nothing on disk: same task meta bytes, and the
-    # single SIG-COMPLETE event object byte-identical.
-    assert task_meta_path.read_bytes() == task_meta_bytes
-    assert [p.name for p in sorted(_events_dir(server, workspace).glob("*.json"))] == [event_files[0].name]
-    assert event_files[0].read_bytes() == event_bytes
-
-
-def test_submit_retry_after_project_revision_advances_is_one_event(
-    server: Any, tmp_path: Path, monkeypatch: Any
-) -> None:
-    workspace = tmp_path / "agent"
-    _prepare_submit_env(server, monkeypatch, workspace)
-    _write_project_and_task(workspace, server)
-
-    first = _public_taskflow(server, _submit_args(workspace))
-    assert first["ok"] is True
-    project_path = workspace / "shared/projects/p1/meta.json"
-    project = json.loads(project_path.read_text(encoding="utf-8"))
-    project["audit_seq"] = 2  # another intervention advances the project
-    _write_json(project_path, project)
-    second = _public_taskflow(server, _submit_args(workspace))
-    assert second["ok"] is True and second["reused"] is True
-
-    events = _read_events(server, workspace)
-    assert len(events) == 1, [e["event_id"] for e in events]
-    assert events[0]["event_type"] == "SIG-COMPLETE"
 
 
 def test_go_cursor_is_accepted_through_both_installed_entries(

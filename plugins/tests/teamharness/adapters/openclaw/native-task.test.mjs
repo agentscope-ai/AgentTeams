@@ -65,6 +65,9 @@ test("retains actual sent facts, hides protocol-only replies and omits automatic
   const plugin = install(async () => ({ phaseComplete: true, receiptId: "submission", fact: "Submission saved",
     result: { task: { id: "own", status: "completed", spec: "Duplicated task snapshot" } }, extraReceipts: [extra] }));
   const prompt = await plugin.hooks.get("before_prompt_build")({}, { channelContext: { chat: { agentteamsTask: frame } } });
+  assert(prompt.prependSystemContext.includes("## Execute as Worker"));
+  assert(!prompt.prependSystemContext.includes("## Manager intake"));
+  assert(!prompt.prependSystemContext.includes("## Plan as Leader"));
   assert(!prompt.prependSystemContext.includes("Entire upstream HTML"));
   assert(prompt.prependSystemContext.includes("/verified/input.html"));
   const output = await plugin.factory({ sessionId: "own", toolBindings: { agentteamsTask: frame } }).execute("call", {});
@@ -126,8 +129,8 @@ test("binds private shell temporary storage through the native env hook without 
 test("blocks deprecated Task tools only in a bound Task turn and clears its own hook state", () => {
   const plugin = install(() => assert.fail("unexpected Task call"));
   plugin.factory({ sessionId: "fixture", toolBindings: { agentteamsTask: { context: {} } } });
-  assert(plugin.hooks.get("before_tool_call")({ toolName: "mcp__teamharness__taskflow" }, { sessionId: "fixture" }).block);
+  assert(plugin.hooks.get("before_tool_call")({ toolName: "mcp__teamharness__projectflow" }, { sessionId: "fixture" }).block);
   assert.equal(plugin.hooks.get("before_tool_call")({ toolName: "read" }, { sessionId: "fixture" }), undefined);
   plugin.hooks.get("agent_end")({}, { sessionId: "fixture" });
-  assert.equal(plugin.hooks.get("before_tool_call")({ toolName: "mcp__teamharness__taskflow" }, { sessionId: "fixture" }), undefined);
+  assert.equal(plugin.hooks.get("before_tool_call")({ toolName: "mcp__teamharness__projectflow" }, { sessionId: "fixture" }), undefined);
 });

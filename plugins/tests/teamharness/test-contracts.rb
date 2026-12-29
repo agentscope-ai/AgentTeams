@@ -76,11 +76,7 @@ assert(runtime_design.include?("project projection") && runtime_design.include?(
 assert(runtime_design.include?("同一 submission 与同一决定的重试是幂等的"), "runtime design must define idempotent result acceptance")
 assert(runtime_design.include?("可信 Leader") && runtime_design.include?("Worker runtime") && runtime_design.include?("不得调用 accept、cancel"), "runtime design must reserve continuation decisions for the trusted Leader")
 assert(runtime_design.include?("submissionId") && runtime_design.include?("布尔值 `accepted`") && runtime_design.include?("过期 identity"), "runtime design must fence explicit Leader decisions")
-assert(runtime_design.include?("projectflow(action=cancel_task)") && runtime_design.include?("taskflow(action=cancel_task)"), "runtime design must distinguish CoPaw and standalone cancel routes")
-assert(runtime_design.include?("legacy-adoption:v1") && runtime_design.include?("standalone MCP 的 `submit_task` 不收养"), "runtime design must define evidence-based legacy adoption")
-assert(runtime_design.include?("CoPaw 决策\n入口本身不迁移缺 ID 状态") && runtime_design.include?("plan-only acceptance 不制造 TaskMeta") && runtime_design.include?("没有 identity 的 cancel 可以继续完成取消"), "runtime design must match each runtime's legacy decision compatibility")
 assert(%w[cancel_reason replacement_task_id cancelled_at].all? { |field| runtime_design.include?(field) }, "runtime design must define durable cancellation fields")
-assert(runtime_design.include?("只要 TaskMeta 已有 `submission_id`") && runtime_design.include?("accept 和 cancel 都必须") && runtime_design.include?("无 identity 的 legacy 迁移例外"), "runtime design must require submission fences outside legacy migration")
 assert(runtime_design.include?("standalone MCP 的 `accept_task_result`") && runtime_design.include?("CoPaw 原生 `projectflow`") && runtime_design.include?("不凭空创建 `requester_report`") && runtime_design.include?("不能据此省略"), "runtime design must distinguish requester report projections without dropping report responsibility")
 assert(runtime_design.include?("经 Controller 授权的调用方") && runtime_design.include?("POST /api/v1/projects/{id}/tasks/{taskId}/cancel") && runtime_design.include?("不得自动验收"), "runtime design must define authorized Controller cancellation without automatic acceptance")
 assert(runtime_design.include?("tasks[].cancellation") && runtime_design.include?("ProjectMeta-first") && runtime_design.include?("cancellation` envelope"), "runtime design must define durable Controller cancellation retry fencing")
@@ -126,35 +122,22 @@ assert(team_prompt.include?("### Task Work"), "team prompt must define Task Work
 assert(team_prompt.include?("Project Work"), "team prompt must reserve project/task flow for project work")
 assert(team_prompt.include?("Request Modes And Standard Flow"), "team prompt must merge request modes and standard flow")
 assert(!team_prompt.include?("Project Wake-Up Recovery"), "team prompt must not keep project wake-up as a standalone chapter")
-assert(normalized(team_prompt).include?("resolve project context"), "team prompt must resolve project context before result handling")
 assert(normalized(team_prompt).include?('For a verified `task/v1` event, use the common `task` tool'),
        "team prompt must route managed delegation to the common task tool")
-assert(!"#{team_prompt}\n#{leader_guidance}".match?(/\b(?:start_task|start_project)\b/),
-       "Keep legacy start commands in the project-management skill, outside default team and Leader prompts")
-assert(team_prompt.include?("task request message"), "team prompt must route task-room handoff as a task request message")
-assert(team_prompt.include?("roomflow create_task_room"), "team prompt must create task rooms through roomflow")
+assert(!team_prompt.match?(/\b(?:create_project|start_project|plan_dag|plan_loop)\b/),
+       "Project operations belong in the Leader skill, outside shared Worker context")
 assert(!team_prompt.include?("Load `teamharness-team-coordination` if the boundary is unclear"), "team prompt quick task flow must not re-run mode selection")
-assert(!team_prompt.include?("create_quick_project") && normalized(team_prompt).include?("Use this flow when the requester explicitly asks you to create a Project"), "team prompt must reserve Project creation for explicit requests")
-assert(team_prompt.include?("create_project") && team_prompt.include?("plan_dag") && team_prompt.include?("plan_loop"), "team prompt project work flow must route planning to project-management")
 assert(team_prompt.include?("Rooms and Channels"), "team prompt must define rooms and channels")
 assert(team_prompt.include?("Source channel / requester room"), "team prompt must define source/requester channels")
 assert(team_prompt.include?("DingTalk") && team_prompt.include?("DM or Team room"), "team prompt must describe requester/source intake channels")
 assert(team_prompt.include?("Task room: a Matrix room"), "team prompt must define Matrix task rooms")
-assert(team_prompt.include?("TASK：<projectId>"), "team prompt must define the project-id task-room name marker")
-assert(team_prompt.include?("roomflow describe_room"), "team prompt must use roomflow describe_room for Matrix room identity")
-assert(team_prompt.include?("name") && team_prompt.include?("topic") && team_prompt.include?("tags"), "team prompt must classify Matrix rooms from Matrix state")
-assert(team_prompt.include?("Project/Task marker"), "team prompt must define task rooms by Project/Task markers")
-assert(normalized(team_prompt).include?("teamharness-communication` to send the task request message"), "team prompt must route requester/source project handoff to communication skill")
-assert(team_prompt.include?("teamharness-roomflow"), "team prompt must route room classification and creation to roomflow skill")
+assert(team_prompt.include?("verified runtime Task binding"), "shared guidance must require a verified binding")
+assert(!team_prompt.match?(/roomflow|projectflow/), "Leader-only tools must stay out of shared guidance")
 assert(team_prompt.include?("DingTalk") && team_prompt.include?("external channel"), "team prompt must use one requester/source model across source channels")
-assert(team_prompt.include?("Stop in the source session") && team_prompt.include?("delegate_task"), "team prompt must forbid source-session project/task execution")
-assert(team_prompt.include?("check_task") && team_prompt.include?("accept_task_result"), "team prompt must route submitted results through check and acceptance skills")
-assert(team_prompt.include?("task result path") && team_prompt.include?("resolve project"), "team prompt must resolve project state for result events")
-assert(team_prompt.include?("replyRoute"), "team prompt must route requester reports through project state")
 assert(!team_prompt.include?("Event Resume Flow"), "team prompt must not expose a standalone event resume flow")
 assert(!team_prompt.include?("check_active_tasks"), "team prompt must not mention cancelled hook recovery checks")
 assert(team_prompt.include?("DAG") && team_prompt.include?("Loop"), "team prompt must retain DAG and Loop project modes")
-assert(team_prompt.include?("shared/tasks/{task-id}/"), "team prompt must define task workspace paths")
+assert(team_prompt.include?("prepared output directory"), "team prompt must respect prepared output paths")
 assert(team_prompt.include?("non-overridable"), "team prompt must make credential safety non-overridable")
 assert(team_prompt.include?("authorization headers"), "team prompt must forbid credential disclosure")
 assert(team_prompt.include?("Team Worker Coordination"), "team prompt must define TeamHarness Worker coordination")
@@ -175,14 +158,14 @@ assert(team_prompt.include?("teamharness-communication") && team_prompt.include?
 worker_prompt = read(plugin_root / agent_prompts.fetch("worker"))
 assert(worker_prompt.include?("NO_REPLY") && worker_prompt.include?("ping-pong"), "worker prompt must suppress ping-pong")
 assert(worker_prompt.include?("Direct Checks"), "worker prompt must define direct checks")
-assert(worker_prompt.include?("Do not use taskflow"), "worker prompt must avoid taskflow for direct checks")
+assert(!worker_prompt.include?("taskflow"), "worker prompt must avoid taskflow for direct checks")
 remote_prompt = read(plugin_root / agent_prompts.fetch("remoteMember"))
 assert(
   remote_prompt.include?("not") && remote_prompt.include?("AgentTeams-managed Worker"),
   "remote prompt must define remote worker boundary"
 )
 assert(remote_prompt.include?("current room/session"), "remote prompt must avoid message tool for current-session reports")
-assert(remote_prompt.include?("must leave"), "remote prompt must scope message tool to cross-session routing")
+assert(remote_prompt.include?("ask your Leader to route it"), "remote members must use their Leader for cross-room reports")
 leader_prompt = read(plugin_root / agent_prompts.fetch("leader"))
 assert(normalized(leader_prompt).include?("`accept` or `reject` the exact submission ID") &&
        normalized(leader_prompt).include?("`complete` the main Task"), "leader prompt must fence subtask acceptance and explicit main completion")
@@ -217,9 +200,7 @@ expected_skills = {
     "roomflow" => %w[leader],
     "team-coordination" => %w[leader],
     "project-management" => %w[leader],
-    "task-delegation" => %w[leader],
-    "task-management" => %w[leader],
-    "task-execution" => %w[worker remote-member]
+    "task-management" => %w[leader worker manager remote-member]
   }
 }
 assert(skills.keys.sort == expected_skills.keys.sort, "unexpected skill groups: #{skills.keys.inspect}")
@@ -245,12 +226,14 @@ roomflow_skill = read(team_skill_dir / "roomflow/SKILL.md")
 coordination_skill = read(team_skill_dir / "team-coordination/SKILL.md")
 project_skill = read(team_skill_dir / "project-management/SKILL.md")
 project_description = skill_frontmatter(team_skill_dir / "project-management/SKILL.md").fetch("description")
-assert(project_description.include?("legacy Task flows") && !project_description.match?(/\b(?:start_task|start_project)\b/),
-       "Project skill discovery must not advertise legacy start commands as the default for managed tasks")
-delegation_skill = read(team_skill_dir / "task-delegation/SKILL.md")
-execution_skill = read(team_skill_dir / "task-execution/SKILL.md")
-project_skill_text = normalized(project_skill)
-delegation_skill_text = normalized(delegation_skill)
+assert(project_description.include?("explicitly requested Projects"), "Project discovery must be scoped")
+[team_prompt, leader_prompt, worker_prompt, remote_prompt, manager_prompt, task_skill, project_skill].each do |content|
+  assert(!content.match?(/\b(?:taskflow|task-execution|task-delegation|ack_task|submit_task|delegate_task|start_task|start_project|create_quick_project)\b/i),
+         "retired Task operations must not enter the agent context")
+end
+[leader_prompt, worker_prompt, remote_prompt, manager_prompt].each do |content|
+  assert(content.include?("teamharness-task-management"), "all roles must use the common Task skill")
+end
 assert(communication_skill.include?("ordinary direct replies"), "communication skill must cover ordinary direct replies")
 assert(communication_skill.include?("lightweight one-off"), "communication skill must cover lightweight one-off routing")
 assert(communication_skill.include?("current room/session"), "communication skill must avoid message tool for current-session replies")
@@ -276,15 +259,12 @@ assert(roomflow_skill.include?("TASK：<projectId>"), "roomflow skill must docum
 assert(normalized(roomflow_skill).include?("Different projects from the same DingTalk group or same person still get different task rooms"), "roomflow skill must document project-scoped task-room reuse")
 assert(coordination_skill.include?("Choose Loop"), "coordination skill must retain Loop mode")
 assert(coordination_skill.include?("Do not pre-expand repeated Loop rounds"), "coordination skill must avoid flattening Loop into a large DAG")
-assert(project_skill.include?("taskflow start_task") && normalized(project_skill).include?('Use `create_quick_project` only for an explicitly requested single-node Project'), "project skill must reserve the legacy quick action for explicit Projects")
 assert(project_skill.include?("ordinary direct replies"), "project skill must exclude ordinary direct replies")
 assert(project_skill.include?("meta.json"), "project skill must use CoPaw meta.json state")
 assert(project_skill.include?("resolve_project"), "project skill must document project context resume")
 assert(project_skill.include?("accept_task_result"), "project skill must document explicit task result acceptance")
-assert(project_skill.include?("trusted Leader") && project_skill.include?('"accepted": true') && project_skill.include?("task.submission_id from check_task"), "project skill must document trusted fenced acceptance")
-assert(project_skill.include?('projectflow` with `action: "cancel_task"') && project_skill.include?('taskflow` with `action: "cancel_task"'), "project skill must route cancellation by runtime")
-assert(project_skill.include?("you must pass that exact\nvalue as `submissionId` to both acceptance and cancellation") && normalized(project_skill).include?("persisted legacy submission with no identity"), "project skill must require normal submission fences and preserve the legacy exception")
-assert(project_skill.include?("Native CoPaw decisions do not perform that migration") && project_skill.include?("compatibility for cancelling legacy TaskMeta that has no identity"), "project skill must distinguish CoPaw and standalone legacy decisions")
+assert(project_skill.include?("trusted Leader") && project_skill.include?('"accepted": true') && project_skill.include?("task.submission_id from resolve_project"), "project skill must document trusted fenced acceptance")
+assert(project_skill.include?("same `submissionId` and `accepted` decision"), "require fenced acceptance retries")
 assert(project_skill.include?("standalone MCP") && project_skill.include?("Native CoPaw `projectflow`") && project_skill.include?("does not invent a\n`requester_report`") && project_skill.include?("permission to omit the report"), "project skill must preserve requester reporting across runtime projections")
 assert(!project_skill.include?("check_active_tasks"), "project skill must not document cancelled hook recovery checks")
 assert(!project_skill.include?("Hook Recovery Checks"), "project skill must not expose cancelled hook recovery checks")
@@ -294,9 +274,7 @@ assert(project_skill.include?("ready_loop_nodes"), "project skill must document 
 assert(project_skill.include?("record_loop_iteration"), "project skill must document Loop iteration recording")
 assert(project_skill.include?("`teamharness-roomflow` owns task-room creation"), "project skill must leave room setup details to roomflow")
 assert(!project_skill.include?("roomBindingScope: \"sender\""), "project skill must not duplicate roomflow sender binding details")
-assert(project_skill.include?("DingTalk group, Matrix DM, or other source room") && project_skill.include?("sourceRoomId") && project_skill.include?("replyRoute"), "project skill must persist requester/source routes")
-assert(project_skill.include?("PROJECT_REQUESTED") && project_skill_text.include?("do not call `create_project` in the requester/source session"), "project skill must move source project creation into the task room")
-assert(project_skill.include?("Do not call this in the requester/source session"), "project skill quick task creation must run in the task room")
+assert(normalized(project_skill).include?("Do not call `create_project` in the source session"), "Project creation belongs in the Task room")
 assert(project_skill.include?("Project Status Reports"), "project skill must include requester status report template")
 assert(project_skill.include?("owner or executor cells are descriptive text") && project_skill.include?("Do not prefix them with `@`"), "project report template must avoid display-only Matrix mentions")
 assert(normalized(project_skill).include?("Keep intermediate results in the Task room; they do not trigger a Manager report") && project_skill.include?("once at final completion"), "project skill must retain intermediate progress in the task room and deliver the final requester report")
@@ -304,16 +282,6 @@ assert(project_skill.include?("publishArtifacts: true") && project_skill.include
 assert(project_skill.include?("non-Matrix channel") && project_skill.include?("do not claim that a file was attached") && project_skill.include?("platform object-storage view"), "project requester report template must avoid fake external-channel file attachment claims")
 assert(project_skill.include?("Task room coordination") && project_skill.include?("do not count as the requester report"), "project skill must not count task-room coordination as requester reporting")
 assert(!project_skill.include?("Loop planning, pause/resume/complete"), "project skill must not mark Loop planning as future")
-assert(delegation_skill.include?("ready project node"), "delegation skill must be scoped to ready project nodes")
-assert(delegation_skill.include?("ordinary conversation"), "delegation skill must not turn ordinary conversation into tasks")
-assert(delegation_skill.include?("start_task and acceptance dispatch ready execution specs") && delegation_skill.include?("Do not send duplicate assignments"), "delegation skill must avoid duplicate dispatch after automatic Task assignment")
-assert(delegation_skill.include?("automatically sends the") && delegation_skill.include?("Worker assignment notification with `m.mentions`"), "delegation skill must leave assignment notification to the task system")
-assert(delegation_skill.include?("`teamharness-roomflow` owns task-room creation"), "delegation skill must leave room setup details to roomflow")
-assert(!delegation_skill.include?("roomBindingScope: \"sender\""), "delegation skill must not duplicate roomflow sender binding details")
-assert(delegation_skill_text.include?("Do not fall back to the requester/source session"), "delegation skill must keep Project Work assignment inside the task room")
-assert(delegation_skill.include?("current `task.submission_id`") && delegation_skill.include?("boolean `accepted`") && delegation_skill.include?("trusted Leader runtime"), "delegation skill must preserve the trusted acceptance fence")
-assert(delegation_skill.include?("omitting `submissionId` is an error") && delegation_skill.include?("no-identity legacy migration"), "delegation skill must require a fence for normal accept and cancel decisions")
-assert(delegation_skill.include?("`INTERRUPTED`") && delegation_skill.include?("records the task and plan node as `blocked`") && delegation_skill.include?("`resolution: blocked`"), "delegation skill must map interrupted results to blocked terminal state")
 assert(communication_skill.include?("matrix:!roomid:domain"), "communication skill must support legacy Matrix requester routing")
 assert(communication_skill.include?("Matrix DM requester reports") && communication_skill.include?("targetSession"), "communication skill must document Matrix DM reply routes")
 assert(communication_skill.include?("requester report") && communication_skill.include?("mandatory"), "communication skill must require requester reports after accepted state changes")
@@ -322,21 +290,13 @@ assert(communication_skill.include?("same-agent manual Project Work handoff"), "
 assert(communication_skill.include?("same-agent") && communication_skill.include?("current runtime Matrix user id"), "communication skill must describe self-trigger identity as the runtime Matrix account")
 assert(normalized(communication_skill).include?("role names such as `leader`") && communication_skill.include?("workspace names such as"), "communication skill must reject role/workspace names for self-trigger identity")
 assert(normalized(communication_skill).include?("recorded requester route is exactly"), "communication skill must own requester route exclusion rules")
-assert(execution_skill.include?("Do not use this skill or taskflow"), "execution skill must exclude direct checks")
-assert(execution_skill.include?("meta.json"), "execution skill must use CoPaw meta.json state")
-assert(execution_skill.include?("submission_id") && execution_skill.include?("submitted_at") && execution_skill.include?("result_digest") && execution_skill.include?("continuation"), "execution skill must document the durable submission contract")
-assert(normalized(execution_skill).include?("retry with exactly the same status, summary, and ordered deliverables") && normalized(execution_skill).include?("retry conflicts"), "execution skill must document immutable idempotent submit retries")
-assert(execution_skill.include?("opaque fence") && execution_skill.include?("do not parse it"), "execution skill must treat submission ids as opaque")
-assert(execution_skill.include?("does not mean") && execution_skill.include?("Matrix wake"), "execution skill must not claim a pending continuation was delivered")
-assert(execution_skill.include?("cannot accept, reject, cancel, or resolve") && execution_skill.include?("cannot\noverride your Worker runtime identity"), "execution skill must forbid Worker terminal decisions")
-assert(execution_skill.include?("legacy task") && execution_skill.include?("exactly matches the persisted result") && execution_skill.include?("Do not invent\nan identity"), "execution skill must document fail-closed legacy adoption")
-assert(execution_skill.include?("`INTERRUPTED`") && execution_skill.include?("records the task and plan\nnode as `blocked`") && execution_skill.include?("`resolution: blocked`"), "execution skill must map interrupted results to blocked terminal state")
+assert(task_skill.include?("outputDirectory") && task_skill.include?("`action: submit`"), "Workers must submit from the prepared workspace")
 
 server = manifest.fetch("mcp").fetch("servers").fetch(0)
 assert(server.fetch("id") == "teamharness", "MCP server id must be teamharness")
 assert(server.fetch("transport") == "stdio", "TeamHarness MCP must use stdio")
 assert(
-  server.fetch("tools") == %w[health message roomflow filesync artifact projectflow taskflow],
+  server.fetch("tools") == %w[health message roomflow filesync artifact projectflow task],
   "unexpected MCP tools: #{server.fetch("tools").inspect}"
 )
 
@@ -349,7 +309,7 @@ plugin_files = Dir.glob((plugin_root / "**/*").to_s, File::FNM_DOTMATCH)
   .map { |path| Pathname.new(path) }
   .select(&:file?)
   .reject { |path| path.to_s.start_with?((plugin_root / "remote").to_s + "/") }
-  .reject { |path| path.extname == ".pyc" }
+  .reject { |path| path.extname == ".pyc" || path.to_s.include?("/.ruff_cache/") }
 
 combined = plugin_files.map { |path| read(path) }.join("\n")
 assert(!combined.match?(%r{/api/agentteam(?:/|\b)}), "forbidden legacy API path /api/agentteam")

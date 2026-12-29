@@ -193,7 +193,7 @@ Expected result:
 
 After this trigger, stop durable project work in the source session. The target
 task-room Leader session should copy the visible PROJECT_REQUESTED `replyRoute`
-into `projectflow create_quick_project` or `create_project` as
+into `projectflow create_project` as
 `payload.replyRoute`; `projectflow` then persists it in the existing project
 `meta.json.reply_route`.
 

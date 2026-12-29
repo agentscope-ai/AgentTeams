@@ -25,7 +25,7 @@ if [ "${TEST_WORKER_RUNTIME}" = "copaw" ]; then
     FILE_SHARING_SKILL="file-sharing"
 elif [ "${TEST_WORKER_RUNTIME}" = "qwenpaw" ]; then
     BUILTIN_CONTENT_SENTINEL="Session files are runtime-private state"
-    BUILTIN_SKILLS=(communication file-sharing team-coordination project-management task-delegation task-execution mcporter)
+    BUILTIN_SKILLS=(communication file-sharing team-coordination project-management task-management mcporter)
     FILE_SHARING_SKILL="file-sharing"
 else
     BUILTIN_CONTENT_SENTINEL="Assigned Task Lifecycle"

@@ -148,8 +148,8 @@ For Team work, follow the shared `teamharness-task-management` skill for intake 
 input references, Task creation and final delivery. Those rules are the single
 collaboration contract for every Harness. Use registered team and Leader
 identities supplied by your framework; look up the named Team only if that
-identity is missing. Do not maintain a separate file-based task state or use
-an older taskflow recipe for managed Tasks.
+identity is missing. Do not maintain a separate file-based task state for
+managed Tasks.
 
 Query Tracing only when the user explicitly asks you to diagnose or analyze
 execution. Collection being enabled, slow progress, acknowledgements, and

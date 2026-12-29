@@ -176,6 +176,8 @@ def notification(content, room, sender, own, *, fetch=controller_json, event_id=
                     ("id", "kind", "task_id", "main_task_id", "project_id", "delivery_id", "submission_id"))):
             raise IgnoredNotification("notification scope changed")
         kind = canonical["kind"]
+        if kind in {"handoff", "task_assigned", "task_submitted", "main_task_ready"} and receipt.get("protocol") != "task/v1":
+            raise IgnoredNotification("unsupported Task protocol")
         if kind in {"task_assigned", "task_submitted"}:
             task = verified_get("tasks/" + urllib.parse.quote(canonical["task_id"], safe="") + "/meta")
             if (task.get("main_task_id", "") != canonical.get("main_task_id", "")

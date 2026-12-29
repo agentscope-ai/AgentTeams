@@ -1,7 +1,7 @@
 {
   "version": "1.0.0",
   "status": "defined-not-enforced",
-  "description": "Durability level of every writing tool/action of the TeamHarness MCP. Data only. Every current write is level 'sync': an immediate atomic replace inside the call (_write_json -> _atomic_write_text: same-dir tempfile + fsync + os.replace). No async/background writer and no exit-time flush exist, so 'async' and 'exit' have no current instances.",
+  "description": "Local file durability for Project and workspace operations. The task tool uses the Controller Task API and its durable receipts.",
   "levels": [
     "sync",
     "async",
@@ -16,11 +16,6 @@
     {
       "tool": "projectflow",
       "action": "create_project",
-      "level": "sync"
-    },
-    {
-      "tool": "projectflow",
-      "action": "create_quick_project",
       "level": "sync"
     },
     {
@@ -61,36 +56,6 @@
     {
       "tool": "projectflow",
       "action": "complete_project",
-      "level": "sync"
-    },
-    {
-      "tool": "taskflow",
-      "action": "delegate_task",
-      "level": "sync"
-    },
-    {
-      "tool": "taskflow",
-      "action": "ack_task",
-      "level": "sync"
-    },
-    {
-      "tool": "taskflow",
-      "action": "submit_task",
-      "level": "sync"
-    },
-    {
-      "tool": "taskflow",
-      "action": "report_progress",
-      "level": "sync"
-    },
-    {
-      "tool": "taskflow",
-      "action": "request_attention",
-      "level": "sync"
-    },
-    {
-      "tool": "taskflow",
-      "action": "cancel_task",
       "level": "sync"
     },
     {
@@ -164,10 +129,6 @@
     {
       "tool": "projectflow",
       "action": "ready_loop_nodes"
-    },
-    {
-      "tool": "taskflow",
-      "action": "check_task"
     }
   ],
   "notes": [

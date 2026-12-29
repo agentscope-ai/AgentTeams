@@ -18,10 +18,7 @@ from agentscope.tool import ToolResponse
 
 from agentteams_manager.task import (
     FileSystemTaskStore,
-    TaskDecisionPersistenceError,
-    TaskflowError,
-    accept_task_result,
-    cancel_task,
+    ProjectError,
     canonical_worker_id,
     complete_project,
     create_project,
@@ -37,7 +34,6 @@ from agentteams_manager.task import (
     record_loop_iteration,
     resume_project,
 )
-from agentteams_manager.tools.filesync import create_sync
 
 
 def _response(payload: dict[str, Any]) -> ToolResponse:
@@ -87,7 +83,7 @@ def _current_actor() -> str:
         or ""
     ).strip()
     if not actor:
-        raise TaskflowError("current actor identity is required")
+        raise ProjectError("current actor identity is required")
     return actor
 
 
@@ -97,11 +93,11 @@ def _require_team_leader() -> str:
     try:
         config = yaml.safe_load(runtime_path.read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError) as exc:
-        raise TaskflowError("team leader runtime configuration is required") from exc
+        raise ProjectError("team leader runtime configuration is required") from exc
     member = config.get("member") if isinstance(config, dict) else None
     role = str((member or {}).get("role") or "").strip()
     if role != "team_leader":
-        raise TaskflowError(f"action requires team_leader role, current role: {role or 'unknown'}")
+        raise ProjectError(f"action requires team_leader role, current role: {role or 'unknown'}")
     return actor
 
 
@@ -110,18 +106,18 @@ def _coerce_payload(payload: dict[str, Any] | str | None) -> dict[str, Any]:
         try:
             payload = json.loads(payload)
         except json.JSONDecodeError as exc:
-            raise TaskflowError(f"payload must be a JSON object: {exc.msg}") from exc
+            raise ProjectError(f"payload must be a JSON object: {exc.msg}") from exc
     if payload is None:
         return {}
     if not isinstance(payload, dict):
-        raise TaskflowError("payload must be an object")
+        raise ProjectError("payload must be an object")
     return payload
 
 
 def _required_str(payload: dict[str, Any], key: str) -> str:
     value = payload.get(key)
     if not isinstance(value, str) or not value.strip():
-        raise TaskflowError(f"payload.{key} is required")
+        raise ProjectError(f"payload.{key} is required")
     return value.strip()
 
 
@@ -130,7 +126,7 @@ def _optional_str(payload: dict[str, Any], key: str) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
-        raise TaskflowError(f"payload.{key} must be a string")
+        raise ProjectError(f"payload.{key} must be a string")
     return value
 
 
@@ -139,11 +135,11 @@ def _coerce_tasks(tasks: list[dict[str, Any]] | str | None) -> list[dict[str, An
         try:
             tasks = json.loads(tasks)
         except json.JSONDecodeError as exc:
-            raise TaskflowError(f"tasks must be a JSON array: {exc.msg}") from exc
+            raise ProjectError(f"tasks must be a JSON array: {exc.msg}") from exc
     if not isinstance(tasks, list) or not tasks:
-        raise TaskflowError("tasks must be a non-empty list")
+        raise ProjectError("tasks must be a non-empty list")
     if not all(isinstance(task, dict) for task in tasks):
-        raise TaskflowError("tasks must be a list of objects")
+        raise ProjectError("tasks must be a list of objects")
     return tasks
 
 
@@ -156,7 +152,7 @@ def _coerce_optional_tasks(tasks: list[dict[str, Any]] | str | None) -> list[dic
 def _required_int(payload: dict[str, Any], key: str) -> int:
     value = payload.get(key)
     if isinstance(value, bool) or not isinstance(value, int):
-        raise TaskflowError(f"payload.{key} must be an integer")
+        raise ProjectError(f"payload.{key} must be an integer")
     return value
 
 
@@ -165,7 +161,7 @@ def _optional_int(payload: dict[str, Any], key: str, default: int) -> int:
     if value is None:
         return default
     if isinstance(value, bool) or not isinstance(value, int):
-        raise TaskflowError(f"payload.{key} must be an integer")
+        raise ProjectError(f"payload.{key} must be an integer")
     return value
 
 
@@ -210,7 +206,7 @@ async def _fetch_worker_runtime_status(
         with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
             data = json.loads(response.read().decode("utf-8"))
         if not isinstance(data, list):
-            raise TaskflowError("worker /api/chats response must be a list")
+            raise ProjectError("worker /api/chats response must be a list")
         running = any(
             isinstance(item, dict) and item.get("status") == "running"
             for item in data
@@ -234,7 +230,7 @@ async def _fetch_worker_runtime_status(
         TimeoutError,
         urllib.error.URLError,
         json.JSONDecodeError,
-        TaskflowError,
+        ProjectError,
     ) as exc:
         return {
             "runtimeStatus": "unknown",
@@ -284,7 +280,7 @@ async def _check_active_tasks(
             try:
                 task_meta = store.read_task_meta(task.task_id)
                 task_status = task_meta.status
-            except TaskflowError:
+            except ProjectError:
                 issues.append(
                     {
                         **base,
@@ -307,7 +303,7 @@ async def _check_active_tasks(
                     }
                 )
                 continue
-            except TaskflowError as exc:
+            except ProjectError as exc:
                 task_dir = store.shared_dir / "tasks" / task.task_id
                 if (task_dir / "result.md").exists():
                     issues.append(
@@ -506,7 +502,7 @@ async def projectflow(
             project_id = _optional_str(payload_data, "projectId")
             timeout_seconds = _optional_int(payload_data, "timeoutSeconds", 3)
             if timeout_seconds < 1:
-                raise TaskflowError("payload.timeoutSeconds must be greater than zero")
+                raise ProjectError("payload.timeoutSeconds must be greater than zero")
             if dryRun:
                 return _ok(
                     dryRun=True,
@@ -580,91 +576,12 @@ async def projectflow(
             meta = complete_project(store, project_id=project_id)
             return _ok(action=action, project=asdict(meta))
 
-        if action in {"accept_task_result", "cancel_task"}:
-            _require_team_leader()
-            project_id = _required_str(payload_data, "projectId")
-            task_id = _required_str(payload_data, "taskId")
-            submission_id = _required_str(payload_data, "submissionId")
-            if action == "accept_task_result":
-                accepted_value = payload_data.get("accepted")
-                if not isinstance(accepted_value, bool):
-                    raise TaskflowError("payload.accepted must be a boolean")
-            else:
-                reason = _required_str(payload_data, "reason")
-                replacement_task_id = _optional_str(payload_data, "replacementTaskId")
-            if dryRun:
-                return _ok(
-                    dryRun=True,
-                    action=action,
-                    projectId=project_id,
-                    taskId=task_id,
-                    submissionId=submission_id,
-                )
-            try:
-                if action == "accept_task_result":
-                    task, reused = accept_task_result(
-                        store,
-                        project_id=project_id,
-                        task_id=task_id,
-                        submission_id=submission_id,
-                        accepted=accepted_value,
-                    )
-                else:
-                    task, reused = cancel_task(
-                        store,
-                        project_id=project_id,
-                        task_id=task_id,
-                        reason=reason,
-                        replacement_task_id=replacement_task_id,
-                        submission_id=submission_id,
-                    )
-            except TaskDecisionPersistenceError as exc:
-                return _error(
-                    f"{action} project state persisted locally but task state write failed: {exc}",
-                    action=action,
-                    projectId=project_id,
-                    taskId=task_id,
-                    task=asdict(exc.task),
-                    reused=False,
-                    synced=False,
-                    retryable=True,
-                    statePersisted=True,
-                )
-            sync = create_sync()
-            try:
-                sync.push_shared_path(f"shared/projects/{project_id}/")
-                sync.push_shared_path(
-                    f"shared/tasks/{task_id}/",
-                    exclude=["spec.md", "base/"],
-                )
-            except Exception as exc:
-                return _error(
-                    f"{action} state persisted locally but shared-storage sync failed: {exc}",
-                    action=action,
-                    projectId=project_id,
-                    taskId=task_id,
-                    task=asdict(task),
-                    reused=reused,
-                    synced=False,
-                    retryable=True,
-                    statePersisted=True,
-                )
-            return _ok(
-                action=action,
-                projectId=project_id,
-                taskId=task_id,
-                task=asdict(task),
-                reused=reused,
-                synced=True,
-            )
-
-        raise TaskflowError(
+        raise ProjectError(
             "action must be one of: create_project, plan_dag, ready_nodes, "
             "plan_loop, ready_loop_nodes, record_loop_iteration, "
-            "check_active_tasks, pause_project, resume_project, complete_project, "
-            "accept_task_result, cancel_task",
+            "check_active_tasks, pause_project, resume_project, complete_project",
         )
-    except TaskflowError as exc:
+    except ProjectError as exc:
         return _error(
             str(exc),
             action=action,

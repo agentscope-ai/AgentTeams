@@ -22,18 +22,18 @@
     {
       "id": "r2",
       "name": "task_cancellation",
-      "description": "Cancelling a task (taskflow cancel_task): leader role, explicit reason, submission fence for already-submitted tasks, durable cancellation fields (cancel_reason, replacement_task_id, cancelled_at), and an idempotent committed-cancellation retry path (cancelled + cancelled_at + matching reason stays ok).",
+      "description": "Main Task cancellation requires a reason and an authorized caller.",
       "decision_points": [
-        "taskflow.cancel_task"
+        "task.cancel"
       ],
       "recommended_action": "require_human"
     },
     {
       "id": "r3",
       "name": "reassignment",
-      "description": "Re-delegating a task to a DIFFERENT assignee is a new delegation attempt, not a retry of a lost one: the per-attempt nonce and Matrix transaction id (delegate-{task_id}-{nonce}, pre-minted and persisted before send) rotate on re-delegation (including A->B->A), while a retry of the same attempt reuses the recorded identity and dedupes.",
+      "description": "Reassignment updates a Task plan and its active assignment.",
       "decision_points": [
-        "taskflow.delegate_task"
+        "task.amend"
       ],
       "recommended_action": "void_lease"
     },
@@ -60,10 +60,8 @@
     {
       "id": "r6",
       "name": "attention_escalation",
-      "description": "Raising a blocker or question to the leader and human members via taskflow request_attention with kind one of approval, decision, escalation, other (Matrix transaction attention-{task_id}-{kind}-{attempt}); the recorded event id is reused on an exact retry.",
-      "decision_points": [
-        "taskflow.request_attention"
-      ],
+      "description": "Historical escalation records can be read as evidence. No escalation writer is registered.",
+      "decision_points": [],
       "recommended_action": "require_human",
       "note": "kind=other is informational and maps to audit_only (no decision required)"
     }

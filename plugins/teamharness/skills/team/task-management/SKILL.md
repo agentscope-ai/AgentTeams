@@ -227,7 +227,7 @@ For ordinary planned nodes, `SUCCESS` or `SUCCESS_WITH_NOTES` completes your
 node and freezes its output. The task system sends the structured @ to each
 ready downstream Worker in the same Task room using your identity; you do not
 need a Leader turn or another message. This records delivery, not whole-request
-acceptance. Exceptions, explicit Human approval gates and legacy tasks still go
+acceptance. Exceptions and explicit Human approval gates still go
 to your Leader. End after the durable receipt; do not repeat assignments or poll.
 Your saved submission summary is the visible stage conclusion. Summarize what
 you changed or verified, the outcome and any remaining issue in one paragraph.
@@ -246,8 +246,8 @@ prevents an assigned, ready node from running from its Task context.
 
 ## Review as Leader
 
-Handle a prepared `task_submitted` exception, explicit Human approval gate or
-legacy review; ordinary successful planned nodes hand off automatically.
+Review a prepared `task_submitted` exception or explicit Human approval gate.
+Ordinary successful planned nodes hand off automatically.
 `REVISION_NEEDED` means the reviewed deliverable failed its criteria, even when
 your Reviewer correctly identified that defect. Do not accept it as pipeline
 success; reject it to schedule the needed correction and independent recheck.
@@ -429,8 +429,7 @@ interpreting any other pending Human inputs before ending your turn.
 Framework-generated receipts enter your context automatically. Queued notification
 means pending delivery, not recipient acceptance. Do not send duplicate reports,
 forge delivery facts, inspect private session files or wake another model to relay
-results. Use legacy taskflow/projectflow only for a verified legacy plan that
-explicitly requires those operations, never for a `task/v1` event.
+results. Follow the common Task protocol throughout every `task/v1` event.
 
 Start admitted work directly. Do not send separate received, starting, submission-receipt or duplicate handoff messages. The Task system routes normal dependency transitions; communicate a concrete blocker, correction decision or business result when needed.
 

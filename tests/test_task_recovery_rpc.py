@@ -58,12 +58,13 @@ class RecoveryRPCTest(unittest.TestCase):
                 submit.assert_called_once()
                 self.assertEqual(submit.call_args.args[0]['status'], 'BLOCKED')
 
-    def test_claim_preserves_authoritative_context_and_checkpoint_digest(self):
+    def test_claim_preserves_task_identity_and_progress_without_replaying_spec(self):
         self.recovery.claim.return_value = {'task': self.task, 'spec': 'Continue two and three',
                                             'execution': self.task['execution']}
         result = rpc.execute({'action': 'claim', 'snapshot': {'instance_id': 'container/start'},
                               'entry': {'team_id': 'team'}})
-        self.assertIn('Continue two and three', result['resume_text'])
+        self.assertNotIn('Continue two and three', result['resume_text'])
+        self.assertIn('"task_id": "T"', result['resume_text'])
         self.assertIn('"completed_steps": ["one"]', result['resume_text'])
         self.assertIn('checkpoint_digest', result)
 

@@ -130,7 +130,7 @@ type Task struct {
 	// the opaque residual task meta document (tasks.metadata_json).
 	// Read and written by the meta-commit endpoint only.
 	MetadataJSON json.RawMessage
-	// PersistJSON is the Persist watch sub-object (0063-task-persist.sql,
+	// PersistJSON is the Persist watch sub-object (0068-task-persist.sql,
 	// upstream meta.json `persist`). Written only by Store.SetPersist;
 	// `paused` is derived from it in the view, never stored as a state.
 	PersistJSON json.RawMessage

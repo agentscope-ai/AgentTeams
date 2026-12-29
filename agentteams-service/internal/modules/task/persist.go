@@ -1,7 +1,7 @@
 package task
 
 // Persist (upstream #2095, controller task_persist*.go) on the service
-// canonical store. The watch lives in tasks.persist_json (0063) mirroring
+// canonical store. The watch lives in tasks.persist_json (0068) mirroring
 // the upstream meta.json `persist` sub-object. `paused` is a VIEW derivation
 // only — the nine-state machine in state.go is untouched and the canonical
 // `status` column never gains a tenth state.

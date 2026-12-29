@@ -81,11 +81,11 @@ func TestMigrateWorkSchema(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate tables: %v", err)
 	}
-	// 38 tables as of this branch: work.project_history_snapshots
-	// (migration 0061-project-history-snapshots.sql, C① project lifecycle
-	// history) joined the canonical work schema.
-	if len(tables) != 38 {
-		t.Fatalf("work tables = %d, want 38: %v", len(tables), tables)
+	// 41 tables as of this branch: 38 + project_org_state/_groups/_items,
+	// added by migration 0063-project-org.sql (live work baseline 0063–0067
+	// is carried here so the chain matches the deployed schema; persist is 0068).
+	if len(tables) != 41 {
+		t.Fatalf("work tables = %d, want 41: %v", len(tables), tables)
 	}
 
 	var generated int

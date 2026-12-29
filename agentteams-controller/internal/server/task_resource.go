@@ -312,7 +312,7 @@ func publicTaskResource(id, team string, record map[string]any) taskResource {
 		data, _ = json.Marshal(raw)
 		_ = json.Unmarshal(data, &workbenches)
 	}
-	return taskResource{Workbenches: workbenches, Persist: coordinationMap(record, "persist"), HumanApproval: humanReviewState(record), RoomID: coordinationString(record, "room_id"),
+	return taskResource{Workbenches: workbenches, Persist: persistView(record), HumanApproval: humanReviewState(record), RoomID: coordinationString(record, "room_id"),
 		Cancellation: cancellation, CancellationProjection: cancellationProjection,
 		RevisionOf: coordinationString(record, "revision_of"), Candidate: publicTaskCandidate(record),
 		PlanID: plan.ID, Nodes: nodes,

@@ -13,7 +13,10 @@ label UTC explicitly. Never reuse another sender's preference.
 When the Human administrator in a Task room asks to start or update Persist
 (开启持续模式), use Task action persist on this room's main taskId with mode
 follow_up. Preserve their goal, acceptance conditions, scope and limits in
-goal. Clarify material ambiguity. For 关闭持续模式 use mode off on that Task.
+goal. Pass an explicit time limit as deadline (RFC3339 with timezone) and
+an explicit token budget as maxTokens. Never invent limits or silently
+drop a rejected limit. These limits stop new inspections, not ongoing work.
+Clarify material ambiguity. For 关闭持续模式 use mode off on that Task.
 Verify the receipt before confirming. Never cancel the Task to stop monitoring.
 
 On each scheduled check, read the latest persist.goal and the Human's request.

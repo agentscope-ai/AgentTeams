@@ -27,7 +27,7 @@ _ACTIONS = {
     "accept": (("submissionId", "note"), ("team",), {}),
     "reject": (("submissionId", "note"), ("team", "replacementSpec", "replacementNodes", "resumeInput"), {}),
     "complete": (("report",), ("team",), {"artifacts": "artifact"}),
-    "persist": (("mode",), ("team", "goal", "generation"), {}),
+    "persist": (("mode",), ("team", "goal", "generation", "deadline", "maxTokens"), {}),
     "cancel": (("reason",), ("team",), {}),
     "force_finish": (("report", "reason"), ("team",), {"artifacts": "artifact"}),
     "files_list": ((), ("team",), {}),
@@ -56,6 +56,9 @@ TASK_SCHEMA = {
         "properties": {
             "action": {"type": "string", "enum": list(_ACTIONS)},
             "mode": {"type": "string", "enum": ["follow_up", "off"]},
+            "deadline": {"type": "string", "description": "Explicit follow_up cutoff in RFC3339 with timezone."},
+            "maxTokens": {"type": "integer", "minimum": 1, "maximum": 9007199254740991,
+                          "description": "Explicit follow_up budget for reported main Task model tokens. Checked before scheduling, not a billing cap."},
             "generation": {"type": "string", "description": "Observed executionGeneration for recovery or persist.generation for stopping a goal."},
             "main": {"type": "string", "description": "Owning main Task ID for recovery."},
             "reviewToken": {"type": "string", "description": "Current recovery.reviewToken from get."},
@@ -188,6 +191,8 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
             raise ValueError("persist requires follow_up or off")
         if arguments["mode"] == "off" and arguments.get("goal"):
             raise ValueError("stop without a goal")
+        if arguments["mode"] == "off" and {"deadline", "maxTokens"} & arguments.keys():
+            raise ValueError("limits require follow_up")
     required, optional, repeated = _ACTIONS[action]
     if action == "amend" and "title" in arguments:
         required, optional = ("title", "note"), ("team",)
@@ -289,6 +294,10 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
                 argv += ["--json", json.dumps({"nodes": value}, ensure_ascii=False)]
             else:
                 argv += ["--replacement-nodes", json.dumps(value, ensure_ascii=False)]
+        elif field == "maxTokens":
+            if type(value) is not int or not 1 <= value <= 9007199254740991:
+                raise ValueError("maxTokens must be a positive safe integer")
+            argv += ["--max-tokens", str(value)]
         elif field in {"offset", "limit"}:
             if type(value) is not int:
                 raise ValueError(field + " must be an integer")

@@ -301,6 +301,10 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		return
 	}
 	if e.Kind == "task_persist" && h.taskNotifications != nil {
+		if !persistRunnable(p) || coordinationMap(p, "persist")["delivery"] != e.DeliveryID {
+			d.Status, d.Error = "ignored", ""
+			return
+		}
 		if code, _ := h.taskNotifications.taskExecutionAdmissionFailure(ctx, coordinationPlanPath(e, "meta.json"), p); code != 0 {
 			return
 		}

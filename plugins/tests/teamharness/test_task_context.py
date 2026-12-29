@@ -97,6 +97,13 @@ def test_scheduled_check_uses_full_progress_without_masking_blockers():
     assert "NO_REPLY" in fact and "resend files" in fact and "new gap" in fact
     task["nodes"][0]["status"] = "blocked"
     assert "NO_REPLY" not in context.prepare("task_persist", event, {"task": task})["fact"]
+    task["persist"]["details"] = {"stalled": True}
+    fact = context.prepare("task_persist", event, {"task": task})["fact"]
+    assert "stalled" in fact and "replacementNodes" in fact
+    for state in ("expired", "budget_reached", "usage_unavailable"):
+        task["persist"]["state"] = state
+        with pytest.raises(ValueError):
+            context.prepare("task_persist", event, {"task": task})
 
 
 def test_recovery_review_does_not_treat_missing_artifacts_as_failed_work():

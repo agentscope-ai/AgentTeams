@@ -5,6 +5,7 @@ projection: use the authenticated receipt's input, never the untrusted body.
 """
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -205,6 +206,11 @@ def notification(content, room, sender, own, *, fetch=controller_json, event_id=
                 raise IgnoredNotification("plan is not ready to close")
         elif kind == "task_persist":
             plan = verified_get("tasks/" + urllib.parse.quote(canonical["main_task_id"], safe="") + "/meta")
+            watch = plan.get("persist") or {}
+            deadline = watch.get("deadline")
+            if (watch.get("state") in {"budget_reached", "usage_unavailable", "expired"}
+                    or (deadline and time.time() >= datetime.fromisoformat(deadline.replace("Z", "+00:00")).timestamp())):
+                raise IgnoredNotification("persist limit reached or usage unavailable")
             if (sender != own or plan.get("room_id") != room or plan.get("task_kind") != "main"
                     or plan.get("status") not in {"assigned", "in_progress", "submitted"}
                     or not canonical.get("delivery_id")

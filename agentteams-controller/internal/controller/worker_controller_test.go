@@ -2265,7 +2265,7 @@ func TestWorkerReconcileEdgeWritesRuntimeConfigWithoutContainer(t *testing.T) {
 	rig.envBuilder.BuildFn = func(workerName string, prov *service.WorkerProvisionResult) map[string]string {
 		return map[string]string{
 			"AGENTTEAMS_WORKER_NAME": workerName,
-			"SKILLS_API_URL":         "nacos://market.agentteams.io:80/public",
+			"SKILLS_API_URL":         "nacos://registry.example.com:80/public",
 			"NACOS_AUTH_TYPE":        "sts-agentteams",
 		}
 	}
@@ -2310,7 +2310,7 @@ func TestWorkerReconcileEdgeWritesRuntimeConfigWithoutContainer(t *testing.T) {
 	if req.AIGatewayURL != "http://aigw.internal/v1/claude" {
 		t.Fatalf("AIGatewayURL=%q", req.AIGatewayURL)
 	}
-	if req.SkillRegistryURL != "nacos://market.agentteams.io:80/public" {
+	if req.SkillRegistryURL != "nacos://registry.example.com:80/public" {
 		t.Fatalf("SkillRegistryURL=%q", req.SkillRegistryURL)
 	}
 	if req.SkillRegistryAuthType != "sts-agentteams" {

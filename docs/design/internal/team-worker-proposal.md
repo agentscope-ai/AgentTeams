@@ -234,7 +234,7 @@ spec:
 | 格式 | 示例 | 处理方式 |
 |------|------|---------|
 | `file://` | `file://./alice.zip` | 容器外薄壳 `docker cp` 到 Manager 容器，controller 从本地读取 |
-| `http(s)://` | `http://market.agentteams.io/workers/alice.zip` | controller 内部下载到 `/tmp/import/` |
+| `http(s)://` | `http://registry.example.com/workers/alice.zip` | controller 内部下载到 `/tmp/import/` |
 | `nacos://` | `nacos://instance-xxx/namespace-xxx/agent-spec/worker-xxx/v1` | controller 通过 Nacos Open API 拉取配置，解析为 package 目录结构 |
 
 Nacos URI 格式：`nacos://{instance-id}/{namespace}/{group}/{data-id}/{version}`

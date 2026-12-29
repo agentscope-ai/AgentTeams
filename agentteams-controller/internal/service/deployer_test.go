@@ -1169,7 +1169,7 @@ func TestDeployMemberRuntimeConfigProjectsRemoteManagedLocalFields(t *testing.T)
 		MatrixAccessToken:     "matrix-access-token",
 		GatewayKey:            "gateway-key",
 		AIGatewayURL:          "http://aigw.internal/v1/claude",
-		SkillRegistryURL:      "nacos://market.agentteams.io:80/public",
+		SkillRegistryURL:      "nacos://registry.example.com:80/public",
 		SkillRegistryAuthType: "sts-agentteams",
 		Spec: v1beta1.WorkerSpec{
 			Model:   "claude-sonnet-4",
@@ -1208,7 +1208,7 @@ func TestDeployMemberRuntimeConfigProjectsRemoteManagedLocalFields(t *testing.T)
 	if got := fmt.Sprint(skillRegistry["provider"]); got != "nacos" {
 		t.Fatalf("desired.skillRegistry.provider=%q", got)
 	}
-	if got := fmt.Sprint(skillRegistry["url"]); got != "nacos://market.agentteams.io:80/public" {
+	if got := fmt.Sprint(skillRegistry["url"]); got != "nacos://registry.example.com:80/public" {
 		t.Fatalf("desired.skillRegistry.url=%q", got)
 	}
 	if got := fmt.Sprint(skillRegistry["authType"]); got != "sts-agentteams" {

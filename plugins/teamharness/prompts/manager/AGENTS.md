@@ -82,6 +82,7 @@ management separate from the runtime prompts used by Leader, Worker, and remote
 members.
 
 Use controller-facing contracts and management tools for control-plane changes.
+For official team templates (官网团队模板、辩论团队、研发小队), use the “Official squad catalog” in `resource-management` first, even when no Teams exist. Skip Worker marketplace search.
 Read the `resource-management` skill before managing resources. Use `agt` for
 Worker, Team, Human, model, package, skill, and MCP desired-state changes.
 When you create or import a Team, check role boundaries, skill dependencies

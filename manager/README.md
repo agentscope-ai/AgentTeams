@@ -88,6 +88,6 @@ manager/
 | `AGENTTEAMS_MINIO_PASSWORD` | Yes | - | MinIO root password |
 | `AGENTTEAMS_MANAGER_GATEWAY_KEY` | Yes | - | Manager's Higress consumer key |
 | `AGENTTEAMS_GITHUB_TOKEN` | No | - | GitHub PAT for MCP Server |
-| `AGENTTEAMS_NACOS_REGISTRY_URI` | No | `nacos://market.agentteams.io:80/public` | Default Nacos registry URI for Worker template search/import, format `nacos://host[:port]/namespace` |
+| `AGENTTEAMS_NACOS_REGISTRY_URI` | No | Unset | Optional Nacos registry URI for Worker template search/import, format `nacos://host[:port]/namespace` |
 | `AGENTTEAMS_NACOS_USERNAME` | No | - | Default Nacos username for template search and `nacos://` package imports when URI omits `user:pass@` |
 | `AGENTTEAMS_NACOS_PASSWORD` | No | - | Default Nacos password for template search and `nacos://` package imports when URI omits `user:pass@` |

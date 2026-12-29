@@ -133,7 +133,7 @@ desired:
     gatewayUrl: http://aigw-local.agentteams.io:8080 # master current: injected through AGENTTEAMS_AI_GATEWAY_URL
 
   agentPackage:
-    ref: nacos://market.agentteams.io:80/public/dev-worker?version=1.2.0 # master current: comes from spec.package; controller resolves and deploys it directly to OSS
+    ref: nacos://registry.example.com:80/public/dev-worker?version=1.2.0 # master current: comes from spec.package; controller resolves and deploys it directly to OSS
     name: dev-worker # master current: not written to worker
     version: 1.2.0 # master current: not written to worker
     digest: "sha256:..." # master current: not written to worker

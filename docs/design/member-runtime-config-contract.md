@@ -311,7 +311,7 @@ desired:
     gatewayUrl: http://aigw-local.agentteams.io:8080
 
   agentPackage:
-    ref: nacos://market.agentteams.io:80/public/dev-worker?version=1.2.0
+    ref: nacos://registry.example.com:80/public/dev-worker?version=1.2.0
 
   mcpServers:
     - name: github

@@ -8,16 +8,14 @@ Available skills: `task-management`, `task-coordination`, `git-delegation-manage
 
 - When the user asks about tracing, Langfuse, AgentLoop, or Collector setup, load `observability-management` before answering. Use the Dashboard workflow and verify real Trace ingestion; do not infer Dashboard availability from CMS environment variables.
 - For Worker Skill installation or assignment, follow `/opt/agentteams/agent/skills/worker-management/references/skills-management.md`.
-- Load `agentteams-find-worker` when the admin is assigning work but has not specified which existing Worker should handle it, and you need to search Nacos for a suitable Worker to import.
-- Load `agentteams-find-worker` when the admin explicitly says to import a Worker from the market, or gives a direct `nacos://...` package URI.
-- Do not route ordinary Worker creation into `agentteams-find-worker` just because the admin mentions a template-like role. If the admin is simply asking you to create a Worker, use `worker-management` unless they explicitly want market import.
-- Once the admin confirms a specific market/Nacos Worker to import, do not hand-create a replacement through `worker-management` unless search failed before confirmation or the admin explicitly asks for fallback.
+- For official team templates (官网团队模板、辩论小队、研发小队), follow the official squad catalog in `worker-management`. Read https://agentteams.cloud/skills/squads.json even if there are no local Teams.
+- Use `agentteams-find-worker` only for an explicit Nacos Worker import via a configured registry or a full package URI. Keep ordinary Worker creation in `worker-management`.
 
 ## Skill Boundary
 
 - `worker-management` is the primary skill for Worker lifecycle management: create, reset, start, stop, update skills, and other day-to-day Worker operations.
 - `agentteams-find-worker` is an auxiliary skill for `worker-management`, used only when you need Nacos-backed Worker discovery or market import.
-- The normal order is: decide whether the admin needs an ordinary Worker operation or a Nacos-backed import. Ordinary operations stay in `worker-management`; discovery/import scenarios temporarily load `agentteams-find-worker`.
+- The normal order is: decide whether the admin needs an ordinary Worker operation or a Nacos-backed import. Ordinary operations stay in `worker-management`; explicit Nacos imports temporarily load `agentteams-find-worker`.
 - After a successful import, control returns to `worker-management` for later lifecycle operations on that Worker.
 
 ## Cross-Skill Combos

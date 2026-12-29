@@ -62,6 +62,17 @@ func TestProjectCommandRegistered(t *testing.T) {
 	}
 }
 
+func TestPackageWithoutRegistry(t *testing.T) {
+	t.Setenv("AGENTTEAMS_NACOS_REGISTRY_URI", "")
+	if _, err := expandPackageURI("worker-name"); err == nil {
+		t.Fatal("shorthand must not use an implicit registry")
+	}
+	const uri = "nacos://private.example.org:8848/public/worker"
+	if got, err := expandPackageURI(uri); err != nil || got != uri {
+		t.Fatalf("explicit URI: %q, %v", got, err)
+	}
+}
+
 func TestExpandPackageURI(t *testing.T) {
 	t.Setenv("AGENTTEAMS_NACOS_REGISTRY_URI", "nacos://registry.example.com/public")
 

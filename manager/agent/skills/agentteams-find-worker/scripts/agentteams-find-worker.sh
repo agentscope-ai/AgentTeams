@@ -13,7 +13,7 @@ LIMIT=3
 QUERY=""
 EXACT_NAME=""
 OUTPUT_JSON=false
-NACOS_REGISTRY_URI="${AGENTTEAMS_NACOS_REGISTRY_URI:-nacos://market.agentteams.io:80/public}"
+NACOS_REGISTRY_URI="${AGENTTEAMS_NACOS_REGISTRY_URI:-}"
 NACOS_USERNAME="${AGENTTEAMS_NACOS_USERNAME:-}"
 NACOS_PASSWORD="${AGENTTEAMS_NACOS_PASSWORD:-}"
 NACOS_HOST=""
@@ -107,7 +107,10 @@ parse_registry_uri() {
 
 parse_registry_uri "$NACOS_REGISTRY_URI"
 
-NACOS_HOST="${NACOS_HOST:-market.agentteams.io}"
+if [[ "$NACOS_REGISTRY_URI" != nacos://* || -z "$NACOS_HOST" ]]; then
+    echo "Worker lookup requires an explicit nacos:// host in AGENTTEAMS_NACOS_REGISTRY_URI" >&2
+    exit 1
+fi
 NACOS_PORT="${NACOS_PORT:-8848}"
 NACOS_NAMESPACE="${NACOS_NAMESPACE:-public}"
 

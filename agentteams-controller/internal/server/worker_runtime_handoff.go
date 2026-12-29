@@ -160,7 +160,15 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 	if op := current.Handoff; op != nil && (op.Phase != "completed" || op.ID == input.RequestID) {
 		if op.ID != input.RequestID || op.TargetRuntime != input.Target || op.HandoffSelection != selection {
 			if op.ID == input.RequestID || h.handoffTargetFailure(r.Context(), worker.Name, op) == "" {
-				writeError(w, 409, "another handoff is already in progress")
+				hint := "agt worker runtime-status --name " + worker.Name
+				reason := "another handoff is already in progress"
+				if op.ID == input.RequestID {
+					reason = "handoff request ID already used with different settings"
+				}
+				httputil.WriteJSON(w, http.StatusConflict, map[string]string{
+					"message":    fmt.Sprintf("%s (request=%s phase=%s target=%s). Check with %s", reason, op.ID, op.Phase, op.TargetRuntime, hint),
+					"request_id": op.ID, "phase": op.Phase, "target_runtime": op.TargetRuntime,
+				})
 				return
 			}
 		} else {

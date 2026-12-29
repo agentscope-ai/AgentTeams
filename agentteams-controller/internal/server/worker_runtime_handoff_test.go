@@ -118,6 +118,13 @@ func TestRuntimeHandoffPreflightPersistsActualStartAndSurvivesControllerRestart(
 	changed := `{"request_id":"second","target_runtime":"qwenpaw"}`
 	if w := call(http.MethodPost, changed, "*"); w.Code != 409 {
 		t.Fatalf("conflicting preflight %d", w.Code)
+	} else {
+		var detail map[string]string
+		if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil ||
+			detail["request_id"] != "first" || detail["phase"] != "stopping" || detail["target_runtime"] != "codex" ||
+			!strings.Contains(detail["message"], "agt worker runtime-status --name member-cr") {
+			t.Fatalf("missing active handoff details: %s", w.Body)
+		}
 	}
 	if w := call(http.MethodPost, `{"request_id":"first","target_runtime":"qwenpaw"}`, etag); w.Code != 409 {
 		t.Fatalf("redefined original request %d", w.Code)

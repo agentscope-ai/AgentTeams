@@ -5,7 +5,6 @@ package integration
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -15,9 +14,13 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
 )
 
-// A2/A3 integration gate (13/30 sections 4/5): independent plans without a
-// project (owner=principal), team-only plans, the two-segment loop.trigger
-// outbox event, and the accepted -> delivered -> answered machine over HTTP.
+// A2/A3 integration gate (13/30 sections 4/5) — Persist era. Loop writes are
+// frozen (design §2: create, resume and manual trigger answer 410 Gone), so
+// the former write-flow assertions (HTTP creation, manual trigger outbox,
+// occurrence accepted -> delivered -> answered) no longer apply; the write
+// contract is pinned by TestLoopsWriteFrozen. This gate keeps the frozen HTTP
+// contract checked against a real DB and verifies that pre-existing plans are
+// still drained read-only with A1-style scope ACL.
 func TestLoopPlanA2A3(t *testing.T) {
 	ctx := context.Background()
 	ts, s := newACLTaskHTTP(t)
@@ -61,157 +64,84 @@ func TestLoopPlanA2A3(t *testing.T) {
 	h3TeamB := aclHeaders("human", "h3", "teamB")
 	admin := map[string]string{"X-Atf-Actor-Type": "system", "X-Atf-Actor": "svc-admin"}
 
-	code, body := do(http.MethodPost, "/api/v1/loops", jm(map[string]any{"name": "plan-h1"}), h1)
-	if code != http.StatusCreated {
-		t.Fatalf("independent plan create = %d, body=%s", code, body)
+	// Seed plans through the Store: HTTP creation is frozen. A2 identity is
+	// still pinned at the data layer: an independent plan is owned by its
+	// creator with no project/team scope; a team plan is likewise owned by
+	// the creating human; the dispatch target lands in the target columns.
+	plan, err := s.CreateLoop(ctx, &task.Loop{Name: "plan-h1"}, task.Actor{Type: "human", ID: "h1"})
+	if err != nil {
+		t.Fatalf("seed independent plan: %v", err)
 	}
-	var plan map[string]any
-	if err := json.Unmarshal([]byte(body), &plan); err != nil {
-		t.Fatalf("plan json: %v", err)
+	if plan.OwnerType != "user" || plan.OwnerID != "h1" {
+		t.Fatalf("independent plan owner = %s/%s, want user/h1", plan.OwnerType, plan.OwnerID)
 	}
-	if plan["owner_type"] != "user" || plan["owner_id"] != "h1" {
-		t.Fatalf("independent plan owner = %v/%v, want user/h1", plan["owner_type"], plan["owner_id"])
+	if plan.ProjectUID != "" || plan.TeamUID != "" {
+		t.Fatalf("independent plan scope = project %q team %q, want empty", plan.ProjectUID, plan.TeamUID)
 	}
-	if plan["project_uid"] != "" || plan["team_uid"] != "" {
-		t.Fatalf("independent plan scope = project %q team %q, want empty", plan["project_uid"], plan["team_uid"])
+	teamPlan, err := s.CreateLoop(ctx, &task.Loop{Name: "plan-teamA", TeamUID: "teamA"}, task.Actor{Type: "human", ID: "h1"})
+	if err != nil {
+		t.Fatalf("seed team plan: %v", err)
 	}
-	planID := fmt.Sprint(plan["id"])
+	// 13/30 section 4.2: the owner is the creator, not the team.
+	if teamPlan.OwnerType != "user" || teamPlan.OwnerID != "h1" {
+		t.Fatalf("team plan owner = %s/%s, want user/h1", teamPlan.OwnerType, teamPlan.OwnerID)
+	}
+	targetPlan, err := s.CreateLoop(ctx, &task.Loop{
+		Name: "plan-target", TeamUID: "teamA",
+		TargetKind: "worker", TargetID: "worker-9", TargetRoomID: "!room:mx",
+		SenderType: "agent", SenderID: "agent-1", Prompt: "check the board",
+	}, task.Actor{Type: "system", ID: "svc-admin"})
+	if err != nil {
+		t.Fatalf("seed target plan: %v", err)
+	}
+	if targetPlan.TargetKind != "worker" || targetPlan.Prompt != "check the board" ||
+		targetPlan.OwnerType != "system" || targetPlan.OwnerID != "svc-admin" {
+		t.Fatalf("target plan fields = %+v", targetPlan)
+	}
 
-	// 2. GET /loops is A1-scoped: h2 never sees h1's independent plan.
-	if code, body := do(http.MethodGet, "/api/v1/loops", "", h2); code != http.StatusOK || strings.Contains(body, planID) {
+	// Frozen write contract (design §2): create, resume and manual trigger
+	// answer 410 Gone with the loops_frozen code.
+	for _, tc := range []struct{ name, path, body string }{
+		{"create", "/api/v1/loops", jm(map[string]any{"name": "plan-new"})},
+		{"resume", "/api/v1/loops/" + plan.ID + "/resume", ""},
+		{"trigger", "/api/v1/loops/" + targetPlan.ID + "/trigger", ""},
+	} {
+		code, body := do(http.MethodPost, tc.path, tc.body, admin)
+		if code != http.StatusGone || !strings.Contains(body, "loops_frozen") {
+			t.Fatalf("%s = %d body=%s, want 410 loops_frozen", tc.name, code, body)
+		}
+	}
+
+	// GET /loops is A1-scoped: h2 never sees h1's independent plan.
+	if code, body := do(http.MethodGet, "/api/v1/loops", "", h2); code != http.StatusOK || strings.Contains(body, plan.ID) {
 		t.Fatalf("h2 list = %d body=%s (must not contain h1 plan)", code, body)
 	}
-	if code, body := do(http.MethodGet, "/api/v1/loops", "", h1); code != http.StatusOK || !strings.Contains(body, planID) {
+	if code, body := do(http.MethodGet, "/api/v1/loops", "", h1); code != http.StatusOK || !strings.Contains(body, plan.ID) {
 		t.Fatalf("h1 list = %d body=%s (must contain own plan)", code, body)
 	}
 	// single read of a foreign independent plan is a 404 (existence hidden).
-	if code, _ := do(http.MethodGet, "/api/v1/loops/"+planID, "", h2); code != http.StatusNotFound {
+	if code, _ := do(http.MethodGet, "/api/v1/loops/"+plan.ID, "", h2); code != http.StatusNotFound {
 		t.Fatalf("h2 get h1 plan = %d, want 404", code)
 	}
-
-	code, body = do(http.MethodPost, "/api/v1/loops", jm(map[string]any{"name": "plan-teamA", "team_uid": "teamA"}), h1TeamA)
-	if code != http.StatusCreated {
-		t.Fatalf("team-only plan create = %d, body=%s", code, body)
+	if code, body := do(http.MethodGet, "/api/v1/loops/"+plan.ID, "", h1); code != http.StatusOK || !strings.Contains(body, "plan-h1") {
+		t.Fatalf("h1 get own plan = %d body=%s", code, body)
 	}
-	var teamPlan map[string]any
-	if err := json.Unmarshal([]byte(body), &teamPlan); err != nil {
-		t.Fatalf("team plan json: %v", err)
-	}
-	// 13/30 section 4.2: the owner is the creator, not the team.
-	if teamPlan["owner_type"] != "user" || teamPlan["owner_id"] != "h1" {
-		t.Fatalf("team plan owner = %v/%v, want user/h1", teamPlan["owner_type"], teamPlan["owner_id"])
-	}
-	teamPlanID := fmt.Sprint(teamPlan["id"])
-	if code, _ := do(http.MethodPost, "/api/v1/loops", jm(map[string]any{"name": "plan-foreign", "team_uid": "teamA"}), h3TeamB); code != http.StatusForbidden {
-		t.Fatalf("foreign team plan create = %d, want 403", code)
-	}
-	if code, _ := do(http.MethodGet, "/api/v1/loops/"+teamPlanID, "", h3TeamB); code != http.StatusNotFound {
+	// a foreign team never sees the team plan (404); the owning team does.
+	if code, _ := do(http.MethodGet, "/api/v1/loops/"+teamPlan.ID, "", h3TeamB); code != http.StatusNotFound {
 		t.Fatalf("foreign team plan read = %d, want 404", code)
 	}
-
-	// A4 (13/30 section 6): an independent plan (no task_id) creates one
-	// execution task per trigger; a task-bound loop would only wake its own
-	// task and never create one.
-	code, body = do(http.MethodPost, "/api/v1/loops", jm(map[string]any{
-		"name": "plan-target", "team_uid": "teamA",
-		"target_kind": "worker", "target_id": "worker-9", "target_room_id": "!room:mx",
-		"sender_type": "agent", "sender_id": "agent-1", "prompt": "check the board",
-	}), admin)
-	if code != http.StatusCreated {
-		t.Fatalf("target plan create = %d, body=%s", code, body)
+	if code, _ := do(http.MethodGet, "/api/v1/loops/"+teamPlan.ID, "", h2); code != http.StatusNotFound {
+		t.Fatalf("teamless read of team plan = %d, want 404", code)
 	}
-	var targetPlan map[string]any
-	if err := json.Unmarshal([]byte(body), &targetPlan); err != nil {
-		t.Fatalf("target plan json: %v", err)
-	}
-	targetID := fmt.Sprint(targetPlan["id"])
-	if targetPlan["target_kind"] != "worker" || targetPlan["prompt"] != "check the board" {
-		t.Fatalf("target plan fields = %v", targetPlan)
-	}
-	code, body = do(http.MethodPost, "/api/v1/loops/"+targetID+"/trigger", "", admin)
-	if code != http.StatusOK {
-		t.Fatalf("manual trigger = %d, body=%s", code, body)
-	}
-	var trig struct {
-		Occurrence map[string]any `json:"occurrence"`
-	}
-	if err := json.Unmarshal([]byte(body), &trig); err != nil {
-		t.Fatalf("trigger json: %v", err)
-	}
-	occID := fmt.Sprint(trig.Occurrence["id"])
-	sched := task.NewScheduler(s, nil)
-	sched.Clock = func() time.Time { return now }
-	if stats, err := sched.Tick(ctx); err != nil || stats.Dispatched != 1 {
-		t.Fatalf("tick = %+v %v, want 1 dispatched", stats, err)
-	}
-	occ, err := s.GetOccurrence(ctx, occID)
-	if err != nil {
-		t.Fatalf("occurrence read: %v", err)
-	}
-	if occ.Status != "accepted" {
-		t.Fatalf("occurrence status = %q, want accepted", occ.Status)
-	}
-	if occ.RoomID != "!room:mx" || occ.SenderID != "agent-1" || occ.OwnerType != "system" || occ.OwnerID != "svc-admin" || occ.TaskID == "" {
-		t.Fatalf("occurrence identity = room %q sender %q owner %q/%q task %q", occ.RoomID, occ.SenderID, occ.OwnerType, occ.OwnerID, occ.TaskID)
-	}
-	execTaskID := occ.TaskID
-	var payload string
-	if err := s.DB.QueryRowContext(ctx, "SELECT payload_json FROM task_outbox WHERE event_kind = 'loop.trigger' AND payload_json LIKE ?", "%"+occID+"%").Scan(&payload); err != nil {
-		t.Fatalf("loop.trigger row: %v", err)
-	}
-	var trigEvent struct {
-		Message  map[string]any `json:"message"`
-		Dispatch map[string]any `json:"dispatch"`
-	}
-	if err := json.Unmarshal([]byte(payload), &trigEvent); err != nil {
-		t.Fatalf("loop.trigger payload: %v", err)
-	}
-	if trigEvent.Message["room_id"] != "!room:mx" || trigEvent.Message["sender_id"] != "agent-1" || trigEvent.Message["prompt"] != "check the board" {
-		t.Fatalf("message segment = %v", trigEvent.Message)
-	}
-	if trigEvent.Dispatch["target_kind"] != "worker" || trigEvent.Dispatch["target_id"] != "worker-9" || trigEvent.Dispatch["task_id"] != execTaskID {
-		t.Fatalf("dispatch segment = %v", trigEvent.Dispatch)
+	if code, _ := do(http.MethodGet, "/api/v1/loops/"+teamPlan.ID, "", h1TeamA); code != http.StatusOK {
+		t.Fatalf("owning team plan read = %d, want 200", code)
 	}
 
-	statusPath := "/api/v1/loops/" + targetID + "/occurrences/" + occID + "/status"
-	if code, _ := do(http.MethodPost, statusPath, jm(map[string]any{"status": "delivered"}), h1TeamA); code != http.StatusForbidden {
-		t.Fatalf("non-admin delivered = %d, want 403", code)
+	// Frozen writes produced no occurrences and no execution tasks.
+	if occs, err := s.ListOccurrences(ctx, targetPlan.ID, "", 10); err != nil || len(occs) != 0 {
+		t.Fatalf("occurrences after frozen writes = %+v %v, want none", occs, err)
 	}
-	if code, body := do(http.MethodPost, statusPath, jm(map[string]any{"status": "bogus"}), admin); code != http.StatusBadRequest {
-		t.Fatalf("bogus status = %d body=%s, want 400", code, body)
-	}
-	code, body = do(http.MethodPost, statusPath, jm(map[string]any{"status": "delivered"}), admin)
-	if code != http.StatusOK {
-		t.Fatalf("delivered = %d body=%s", code, body)
-	}
-	var delivered map[string]any
-	if err := json.Unmarshal([]byte(body), &delivered); err != nil {
-		t.Fatalf("delivered json: %v", err)
-	}
-	if delivered["status"] != "delivered" || delivered["delivered_at"] == nil {
-		t.Fatalf("delivered view = %v", delivered)
-	}
-	code, body = do(http.MethodPost, statusPath, jm(map[string]any{"status": "answered", "task_id": "exec-task-7"}), admin)
-	if code != http.StatusOK {
-		t.Fatalf("answered = %d body=%s", code, body)
-	}
-	var answered map[string]any
-	if err := json.Unmarshal([]byte(body), &answered); err != nil {
-		t.Fatalf("answered json: %v", err)
-	}
-	if answered["status"] != "answered" || answered["task_id"] != "exec-task-7" {
-		t.Fatalf("answered view = %v", answered)
-	}
-	// answered is terminal: no further transitions (409).
-	code, body = do(http.MethodPost, statusPath, jm(map[string]any{"status": "delivered"}), admin)
-	if code != http.StatusConflict {
-		t.Fatalf("delivered after answered = %d body=%s, want 409", code, body)
-	}
-	if !strings.Contains(body, "occurrence_transition") {
-		t.Fatalf("want occurrence_transition code, body=%s", body)
-	}
-	code, body = do(http.MethodGet, "/api/v1/loops/"+targetID+"/occurrences", "", admin)
-	if code != http.StatusOK || !strings.Contains(body, occID) {
-		t.Fatalf("occurrence list = %d body=%s", code, body)
+	if occs, err := s.ListOccurrences(ctx, plan.ID, "", 10); err != nil || len(occs) != 0 {
+		t.Fatalf("occurrences after frozen resume = %+v %v, want none", occs, err)
 	}
 }

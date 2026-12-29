@@ -134,11 +134,16 @@ func TestSchedulerCronAndHTTPTrigger(t *testing.T) {
 	s.Now = func() time.Time { return now }
 	const project = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 	const team = "01ARZ3NDEKTSV4RRFFQ69G5FAA"
-	code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/loops", `{"team_uid":"`+team+`","project_uid":"`+project+`","name":"loop-cron","trigger":{"kind":"cron","expr":"*/5 * * * *"},"max_iterations":5}`, nil)
-	if code != http.StatusCreated {
-		t.Fatalf("create loop = %d %v", code, body)
+	if _, err := s.CreateProject(ctx, &task.Project{UID: project, Key: "sched", Name: "Sched", OwnerScope: "team", OwnerTeamID: team}, task.Actor{Type: "human", ID: "h1"}); err != nil {
+		t.Fatalf("project: %v", err)
 	}
-	loopID, _ := body["id"].(string)
+	// Loop writes are frozen in the Persist era (410 Gone); seed the cron plan
+	// through the Store so the scheduler's drain path stays covered.
+	l, err := s.CreateLoop(ctx, &task.Loop{TeamUID: team, ProjectUID: project, Name: "loop-cron", Trigger: json.RawMessage(`{"kind":"cron","expr":"*/5 * * * *"}`), MaxIterations: 5}, task.Actor{Type: "human", ID: "h1"})
+	if err != nil {
+		t.Fatalf("create loop: %v", err)
+	}
+	loopID := l.ID
 	ops := openOpsForScheduler(t)
 	ls := &lease.Store{DB: ops, Now: func() time.Time { return now }}
 	sched := task.NewScheduler(s, ls)
@@ -148,16 +153,21 @@ func TestSchedulerCronAndHTTPTrigger(t *testing.T) {
 	if stats, err := sched.Tick(ctx); err != nil || stats.Created != 1 || stats.Dispatched != 1 {
 		t.Fatalf("cron tick = %+v %v", stats, err)
 	}
-	code, body = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/loops/"+loopID+"/occurrences", "", nil)
+	code, body := httpJSON(t, http.MethodGet, ts.URL+"/api/v1/loops/"+loopID+"/occurrences", "", nil)
 	if code != http.StatusOK {
 		t.Fatalf("occurrences = %d", code)
 	}
-	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/loops/"+loopID+"/trigger", `{}`, nil)
-	if code != http.StatusOK || body["created"] != true {
-		t.Fatalf("trigger = %d %v", code, body)
+	if list, _ := body["occurrences"].([]any); len(list) != 1 {
+		t.Fatalf("occurrences body = %v, want 1", body)
 	}
-	if stats, err := sched.Tick(ctx); err != nil || stats.Dispatched != 1 {
-		t.Fatalf("manual dispatch = %+v %v", stats, err)
+	// Manual trigger is frozen (410 Gone) and creates no occurrence, so the
+	// next scheduler tick has nothing new to dispatch.
+	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/loops/"+loopID+"/trigger", `{}`, nil)
+	if code != http.StatusGone || body["code"] != "loops_frozen" {
+		t.Fatalf("trigger = %d %v, want 410 loops_frozen", code, body)
+	}
+	if stats, err := sched.Tick(ctx); err != nil || stats.Created != 0 || stats.Dispatched != 0 {
+		t.Fatalf("tick after frozen trigger = %+v %v", stats, err)
 	}
 	code, body = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/loops/"+loopID+"/iterations", "", nil)
 	if code != http.StatusOK {

@@ -41,7 +41,6 @@ INSTALL = BUNDLE / "scripts" / "install.sh"
 UNINSTALL = BUNDLE / "scripts" / "uninstall.sh"
 PLUGIN_ID = "agentteams-teamharness"
 RUNTIME_BINARIES = ("openclaw", "hermes")
-SKILL_COUNT = 14
 
 BASH32_SKIP_MESSAGE = (
     "set TEAMHARNESS_BASH32 or install bash3.2; macOS system bash is the target"
@@ -213,7 +212,9 @@ def test_openclaw_only_install_and_uninstall(tmp_path, bash_bin):
     staged_root = home / ".openclaw" / "plugins" / PLUGIN_ID
     assert staged_root.is_dir()
     manifest = json.loads((staged_root / "openclaw.plugin.json").read_text(encoding="utf-8"))
-    assert len(manifest["skills"]) == SKILL_COUNT
+    expected = {str(p.parent.relative_to(BUNDLE)) for p in (BUNDLE / "skills").glob("*/*/SKILL.md")}
+    assert "skills/team/repository-changes" in expected
+    assert sorted(manifest["skills"]) == sorted(expected)
 
     result = run_entrypoint(UNINSTALL, env=env, bash_bin=bash_bin)
     assert result.returncode == 0, result.stdout + result.stderr

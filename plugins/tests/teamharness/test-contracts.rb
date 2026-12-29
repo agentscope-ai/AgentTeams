@@ -212,6 +212,7 @@ expected_skills = {
   },
   "team" => {
     "communication" => %w[leader worker manager remote-member],
+    "repository-changes" => %w[leader worker remote-member],
     "file-sharing" => %w[leader worker manager remote-member],
     "roomflow" => %w[leader],
     "team-coordination" => %w[leader],

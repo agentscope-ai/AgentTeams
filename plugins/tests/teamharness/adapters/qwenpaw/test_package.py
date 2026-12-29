@@ -51,6 +51,7 @@ def test_build_qwenpaw_native_plugin_package(tmp_path: Path) -> None:
             "prompts/team/TEAMS.md",
             "prompts/agent/leader.md",
             "skills/team/task-management/SKILL.md",
+            "skills/team/repository-changes/SKILL.md",
         ):
             source_path = REPO_ROOT / "plugins/teamharness" / path
             assert archive.read(f"{root}/teamharness/{path}") == source_path.read_bytes()
@@ -77,6 +78,12 @@ def test_build_qwenpaw_native_plugin_package(tmp_path: Path) -> None:
         task_skill = archive.read(f"{root}/teamharness/skills/team/task-management/SKILL.md").decode("utf-8")
         exposed_task_skill = archive.read(f"{root}/teamharness/qwenpaw-skills/task-management/SKILL.md").decode("utf-8")
         assert exposed_task_skill == task_skill
+        repository_skill = archive.read(f"{root}/teamharness/qwenpaw-skills/repository-changes/SKILL.md").decode("utf-8")
+        assert "name: teamharness-repository-changes" in repository_skill
+        assert "`teamharness-repository-changes`" in task_skill
+        for token in ("agt task branch", "--watch-for", "--watch-diff", "--include-diff"):
+            assert token not in task_skill
+            assert token in repository_skill
         phase_end = re.search(r"After a valid durable ([^.]+)\.", task_skill)
         assert phase_end and "create" not in phase_end.group(1)
         assert "Creating one Task does not settle the others" in task_skill

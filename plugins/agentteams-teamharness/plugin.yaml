@@ -36,6 +36,9 @@ skills:
     - id: communication
       path: skills/team/communication
       roles: [leader, worker, manager, remote-member]
+    - id: repository-changes
+      path: skills/team/repository-changes
+      roles: [leader, worker, remote-member]
     - id: file-sharing
       path: skills/team/file-sharing
       roles: [leader, worker, manager, remote-member]

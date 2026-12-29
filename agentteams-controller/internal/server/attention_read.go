@@ -14,10 +14,8 @@ import (
 
 // Project attention read surface (workbench decision modal).
 //
-// The worker records in-flight attention requests (approval / decision /
-// escalation) into the per-task meta.json `attention` list (TeamHarness
-// taskflow request_attention); the answer still goes to the Task room as a
-// human Matrix message, never through the controller. This endpoint is the
+// Per-task meta.json can contain an attention list for approvals, decisions
+// and escalations. Answers go to the Task room as a human Matrix message, never through the controller. This endpoint is the
 // read-only aggregate that lets the workbench pop the unanswered questions:
 // same team scope and 404/409/403 semantics as GetProjectSignalEvents,
 // filtered to the project's graph tasks.

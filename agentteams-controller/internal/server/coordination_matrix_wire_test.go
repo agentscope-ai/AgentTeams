@@ -24,9 +24,8 @@ func f044LargeHandoffEvent() coordinationEvent {
 	}
 }
 
-func TestLegacyHandoffPreservesPendingTaskWithoutRestartingTaskFlow(t *testing.T) {
+func TestTaskHandoffPreservesPendingTaskIdentity(t *testing.T) {
 	e := f044LargeHandoffEvent()
-	e.Protocol = ""
 	full, err := json.Marshal(coordinationPayload(e))
 	if err != nil {
 		t.Fatal(err)

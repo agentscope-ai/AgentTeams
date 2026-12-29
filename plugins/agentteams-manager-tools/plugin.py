@@ -1,6 +1,6 @@
 """Register AgentTeams Manager tools as a QwenPaw 2.0 plugin.
 
-The four tools (projectflow, taskflow, message, filesync) were previously
+The tools (projectflow, message, filesync) were previously
 injected via ``install_tool_hooks()`` which monkey-patched
 ``CoPawAgent._create_toolkit``.  QwenPaw 2.0's ``QwenPawAgent`` does not
 have that method, so the tools are now registered through the plugin API's
@@ -11,8 +11,8 @@ Tool dependencies (verified against agentscope 2.0.4.post1):
   - ``agentscope.tool.ToolResponse``
   - ``agentteams_manager.task / sync / message_filter`` — pure stdlib + agentscope
 
-No dependency on ``copaw`` 1.0.2 at module-import time.  The message and
-taskflow tools read Matrix credentials directly from ``agent.json`` instead
+No dependency on ``copaw`` 1.0.2 at module-import time.  The message
+tool reads Matrix credentials directly from ``agent.json`` instead
 of importing ``copaw.config.config``.
 """
 
@@ -20,7 +20,6 @@ of importing ``copaw.config.config``.
 class AgentTeamsManagerToolsPlugin:
     def register(self, api):
         from agentteams_manager.tools.projectflow import projectflow
-        from agentteams_manager.tools.taskflow import taskflow
         from agentteams_manager.tools.message import message
         from agentteams_manager.tools.filesync import filesync
 
@@ -28,13 +27,6 @@ class AgentTeamsManagerToolsPlugin:
             tool_name="projectflow",
             tool_func=projectflow,
             description="AgentTeams project/DAG lifecycle management",
-            tool_type="internal",
-            enabled=True,
-        )
-        api.register_tool(
-            tool_name="taskflow",
-            tool_func=taskflow,
-            description="AgentTeams task state management",
             tool_type="internal",
             enabled=True,
         )

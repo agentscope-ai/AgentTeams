@@ -135,37 +135,13 @@ Note: the pre-existing claude/gemini cases already run skip-permissions-class fl
 
 ## Workflow visibility (TeamHarness)
 
-**Default ownership: the Worker manages the coding CLI.** The Worker has the
-`coding-cli` skill and runs/stops the CLI itself; a Manager/Leader runs it on
-the Worker's behalf only as a fallback (return the `run_id`/status to the
-Worker). The CLI is an **execution tool**, not a TeamHarness client. When a CLI
-run serves a TeamHarness task (the task id is in the assignment/spec), the
-**Worker** owns the run lifecycle and records it in the existing workflow task —
-no separate CLI task is created:
+Let the assigned Worker run and stop the coding CLI. If you run it on the
+Worker's behalf, return the run ID and terminal status to that Worker.
 
-1. **Dispatch**: the Worker calls
-   `taskflow report_progress` with a short note, e.g.
-   `coding-cli:<cli> run=<run_id> dispatched` (worker/remote-member role;
-   note ≤ 200 chars; it lands in the task audit history, state unchanged).
-2. **Terminal**: When the CLI finishes, that is **not** the task result —
-   the Worker reviews the generated changes, then checks them against the
-   task's acceptance criteria:
-   - whole task complete and criteria pass → `taskflow submit_task` with
-     `SUCCESS` / `SUCCESS_WITH_NOTES` (+ summary/deliverables; put the run
-     id in the summary);
-   - more work remains → keep reporting progress
-     (`coding-cli:<cli> run=<run_id> completed; remaining: <...>`) and
-     continue;
-   - blocked or interrupted → `BLOCKED` / `INTERRUPTED`.
-3. **Cancellation**: stopping the CLI process is **Worker-managed**; the
-   workflow task's `cancel_task` is **Leader-only** by TeamHarness contract.
-   The Worker reports the stopped run, and the Leader cancels the task when
-   appropriate. Do not invent a second task or a parallel state.
-
-If a Manager/Leader runs the CLI **on behalf of** a Worker, it must return the
-`run_id` and terminal status to that Worker; only the Worker can call
-`report_progress` / `submit_task` for its own task. This keeps the workflow
-view = the existing task's status + history (dispatch/completed/blocked/cancelled).
+When you own the execution, keep the run ID in your task notes. Review the
+changes and check the acceptance criteria before you call `task` with action
+`submit`. Include the run ID in your summary. Report blockers through your
+Task protocol. Stopping a CLI process does not cancel the main Task.
 
 ## Persistence: installs go to the runtime's persisted home
 

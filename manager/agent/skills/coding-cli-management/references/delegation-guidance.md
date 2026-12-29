@@ -139,7 +139,7 @@ These apply to the session/daemon form (Part B shapes), not to the one-shot path
 A delegated session is not fire-and-forget. The supervising side should:
 
 - **Define signals** — completion / failure / blocked / pending-approval — and derive them from structured events or status probes, never from parsing prose.
-- **Watch without babysitting** — consume the session's event stream and/or a light status probe; push a notification to the orchestrator on completion or failure instead of having someone watch a terminal. This mirrors the taskflow attention model (`docs/design/task-completion-notification.md`): signals first, sync-then-notify.
+- **Watch without babysitting** — consume the session's event stream and/or a light status probe; push a notification to the orchestrator on completion or failure instead of having someone watch a terminal.
 - **Steer losslessly** — mid-turn instructions queue; issuing a cancel stops the current turn and the queued instruction resumes. Use this to redirect long runs; do not assume mid-turn messages interrupt.
 - **Keep state outside the session** — sessions expire between uses; durable state belongs in the workspace (task records, result files), not in session memory.
 - **Resolve pending approvals on cancel** — a client that cancels a turn must resolve any pending permission request as cancelled (ACP semantics).
@@ -183,7 +183,7 @@ A runner operating under workspace governance will refuse injected work — trea
 - **Audit every decision** — who / when / what / why per answer; this is what lets a reviewer reconstruct an unattended run (the durable audit store behind `GET /api/v1/audit` is a natural home).
 - **Unanswered requests stall sessions indefinitely.** Plan the human surface (`approval_level` / attention events) so long runs do not depend on someone being online.
 - **The room leg already exists upstream.** The runner's channel base ships a productized permission relay: per-channel dispatch, a pending table, a rendered approval (allow-once / always-allow / deny, with a request-id suffix under multi-task), and the human reply parsed back into the strict option-id vote the flow requires (single-flight; a lost race surfaces as a 404 → cancel); unroutable or failed delivery auto-cancels — no orphaned pending state. The room leg of the approval bridge is therefore inherited by any channel; the open question is which surface renders the approval card and how it is audited — a routing/UX decision, not a protocol one.
-- **Ride the attention model, don't add a surface.** Notifications should use the taskflow attention model (`request_attention`, kind=approval — sync-before-notify, idempotent per kind, mentions the leader and the human initiator, auto-resolved on result acceptance). The payload and routing conventions are now defined in the same design doc — an option payload (`options: [{id, label}]` with optional `suggested` / `expires_at`, strict option-id echoing, mode-switching options human-only, expiry resolving as denied-with-reason) and routing with `console-first` as the default and `room` as opt-in (exactly one route). The remaining gap is implementation: emitting and transporting those payloads on the attention-event path.
+- Use your existing human approval channel for decisions. Wait for the authorized response before continuing.
 
 ### Pitfalls → what to do (field-verified)
 

@@ -20,15 +20,12 @@ STORAGE_PREFIX="${STORAGE_PREFIX:-${TEST_STORAGE_PREFIX:-agentteams/agentteams-s
 TEST_WORKER_RUNTIME="${AGENTTEAMS_DEFAULT_WORKER_RUNTIME:-qwenpaw}"
 
 if [ "${TEST_WORKER_RUNTIME}" = "copaw" ]; then
-    BUILTIN_CONTENT_SENTINEL="Task Execution Workflow"
     BUILTIN_SKILLS=(communication file-sharing find-skills mcporter organization task-management)
     FILE_SHARING_SKILL="file-sharing"
 elif [ "${TEST_WORKER_RUNTIME}" = "qwenpaw" ]; then
-    BUILTIN_CONTENT_SENTINEL="Session files are runtime-private state"
     BUILTIN_SKILLS=(communication file-sharing team-coordination project-management task-management mcporter)
     FILE_SHARING_SKILL="file-sharing"
 else
-    BUILTIN_CONTENT_SENTINEL="Assigned Task Lifecycle"
     BUILTIN_SKILLS=(file-sync task-progress mcporter find-skills project-participation)
     FILE_SHARING_SKILL="file-sync"
 fi
@@ -140,37 +137,44 @@ log_section "Verify AGENTS.md"
 AGENTS_CONTENT=$(read_worker_runtime_file "${TEST_WORKER}" "AGENTS.md")
 assert_not_empty "${AGENTS_CONTENT}" "AGENTS.md exists in MinIO"
 
-# QwenPaw loads TeamHarness prompts and skills through the public plugin API;
-# its workspace AGENTS.md remains the user/package prompt. Other runtimes keep
-# the legacy merged marker layout.
-if [ "${TEST_WORKER_RUNTIME}" != "qwenpaw" ]; then
-    assert_contains "${AGENTS_CONTENT}" "agentteams-builtin-start" "AGENTS.md has builtin-start marker"
-    assert_contains "${AGENTS_CONTENT}" "agentteams-builtin-end" "AGENTS.md has builtin-end marker"
-fi
+# stage-agent-assets installs the same TeamHarness prompt for the merged
+# workspace runtimes. Only standalone marker lines delimit the managed text:
+# the header also quotes the end marker in its instructions.
+assert_worker_prompt() {
+    local content="$1" section expected extra
+    section=$(sed -n '/^<!-- agentteams-builtin-start -->$/,/^<!-- agentteams-builtin-end -->$/p' <<< "${content}")
+    assert_contains "${section}" '^<!-- agentteams-builtin-start -->$' "AGENTS.md has builtin-start marker"
+    assert_contains "${section}" '^<!-- agentteams-builtin-end -->$' "AGENTS.md has builtin-end marker"
 
-# QwenPaw injects the built-in prompt through TeamHarness' public prompt hook;
-# its workspace AGENTS.md intentionally contains only the AgentPackage prompt.
-if [ "${TEST_WORKER_RUNTIME}" != "qwenpaw" ]; then
-    assert_contains "${AGENTS_CONTENT}" "${BUILTIN_CONTENT_SENTINEL}" \
-        "AGENTS.md builtin section matches ${TEST_WORKER_RUNTIME} runtime"
-fi
+    if ! expected=$(cat "${SCRIPT_DIR}/../plugins/teamharness/prompts/agent/worker.md") || [[ -z "${expected}" ]]; then
+        log_fail "Shared Worker prompt is missing or empty"
+        return
+    fi
+    if [[ "${section}" == *"${expected}"* ]]; then
+        log_pass "AGENTS.md contains the shared Worker prompt for ${TEST_WORKER_RUNTIME}"
+    else
+        log_fail "AGENTS.md is missing the shared Worker prompt for ${TEST_WORKER_RUNTIME}"
+    fi
 
+    # The shared text describes the Manager role for standalone work. Addresses
+    # belong to the injected coordination block, outside the builtin prompt.
+    extra=${section/"$expected"/}
+    if [[ "${section}" == *"@manager:"* || "${extra}" == *Manager* ]]; then
+        log_fail "Builtin section hardcodes the Manager as coordinator"
+    else
+        log_pass "Builtin section leaves coordinator addressing to the team context"
+    fi
+}
+
+# QwenPaw gets its builtins through the public plugin hook.
 if [ "${TEST_WORKER_RUNTIME}" != "qwenpaw" ]; then
+    assert_worker_prompt "${AGENTS_CONTENT}"
     assert_contains "${AGENTS_CONTENT}" "agentteams-team-context-start" "AGENTS.md has team-context-start marker"
     assert_contains "${AGENTS_CONTENT}" "agentteams-team-context-end" "AGENTS.md has team-context-end marker"
     assert_contains "${AGENTS_CONTENT}" "@manager:" "Coordination block references Manager as coordinator"
 fi
 
-# User custom content preserved
 assert_contains "${AGENTS_CONTENT}" "My Custom Agent Instructions" "User-provided AGENTS.md content preserved"
-
-# No hardcoded "Manager" in builtin section (should use "coordinator")
-BUILTIN_SECTION=$(echo "${AGENTS_CONTENT}" | sed -n '/agentteams-builtin-start/,/agentteams-builtin-end/p')
-if echo "${BUILTIN_SECTION}" | grep -q "Manager"; then
-    log_fail "Builtin section still contains hardcoded 'Manager' (should use 'coordinator')"
-else
-    log_pass "Builtin section uses generic 'coordinator' (no hardcoded Manager)"
-fi
 
 # ============================================================
 # Section 3: Verify builtin skills in MinIO
@@ -352,7 +356,7 @@ fi
 # Verify AGENTS.md still has all sections
 AGENTS_AFTER=$(read_worker_runtime_file "${TEST_WORKER}" "AGENTS.md")
 if [ "${TEST_WORKER_RUNTIME}" != "qwenpaw" ]; then
-    assert_contains "${AGENTS_AFTER}" "agentteams-builtin-start" "AGENTS.md still has builtin markers after update"
+    assert_worker_prompt "${AGENTS_AFTER}"
     assert_contains "${AGENTS_AFTER}" "agentteams-team-context-start" "AGENTS.md still has team-context after update"
 else
     if wait_qwenpaw_api_matches "${TEST_WORKER}" /api/teamharness/health '.ok == true and .adapter == "qwenpaw-2"' 180; then

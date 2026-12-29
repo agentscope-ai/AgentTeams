@@ -12,8 +12,11 @@ import (
 
 // TestProjectlessTaskLifecycleDecouple pins #1808 A1 end to end at the
 // Store level: a task with an empty ProjectUID (team scope, then principal
-// scope) goes claim -> start -> submit -> accept -> complete without any
-// project row, and projectTerminalGuardTx never fires on the empty UID.
+// scope) goes claim -> submit -> accept without any project row, and
+// projectTerminalGuardTx never fires on the empty UID. Claim performs the
+// planned -> in_progress transition itself and accept completes the task
+// (submitted -> completed), so the team-scope flow issues neither a
+// separate start nor a separate complete action.
 func TestProjectlessTaskLifecycleDecouple(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newTaskStore(t)
@@ -35,18 +38,12 @@ func TestProjectlessTaskLifecycleDecouple(t *testing.T) {
 	if _, err := s.Claim(ctx, created.ID, "worker", "w1", 300*time.Second, 0, task.Actor{Type: "worker", ID: "w1"}); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
-	if _, err := s.Transition(ctx, created.ID, task.ActionStart, task.Actor{Type: "worker", ID: "w1"}, task.TransitionOpts{}); err != nil {
-		t.Fatalf("start: %v", err)
-	}
 	if _, err := s.Transition(ctx, created.ID, task.ActionSubmit, task.Actor{Type: "worker", ID: "w1"}, task.TransitionOpts{SubmissionID: "sub-decouple-team"}); err != nil {
 		t.Fatalf("submit: %v", err)
 	}
-	if _, err := s.Transition(ctx, created.ID, task.ActionAccept, task.Actor{Type: "leader", ID: "l1"}, task.TransitionOpts{}); err != nil {
-		t.Fatalf("accept: %v", err)
-	}
-	done, err := s.Transition(ctx, created.ID, task.ActionComplete, task.Actor{Type: "leader", ID: "l1"}, task.TransitionOpts{})
+	done, err := s.Transition(ctx, created.ID, task.ActionAccept, task.Actor{Type: "leader", ID: "l1"}, task.TransitionOpts{})
 	if err != nil {
-		t.Fatalf("complete: %v", err)
+		t.Fatalf("accept: %v", err)
 	}
 	if done.Status != task.StateCompleted {
 		t.Fatalf("status = %q, want completed", done.Status)
@@ -71,8 +68,5 @@ func TestProjectlessTaskLifecycleDecouple(t *testing.T) {
 	}
 	if _, err := s.Transition(ctx, created2.ID, task.ActionAccept, task.Actor{Type: "human", ID: "h1"}, task.TransitionOpts{}); err != nil {
 		t.Fatalf("principal accept: %v", err)
-	}
-	if _, err := s.Transition(ctx, created2.ID, task.ActionComplete, task.Actor{Type: "human", ID: "h1"}, task.TransitionOpts{}); err != nil {
-		t.Fatalf("principal complete: %v", err)
 	}
 }

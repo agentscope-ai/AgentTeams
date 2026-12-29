@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
@@ -120,5 +121,53 @@ func TestBrowserWorkerTickets(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDeviceLoginAcrossModelChange(t *testing.T) {
+	w := &v1.Worker{}
+	w.Name, w.Namespace, w.UID, w.Spec.Runtime, w.Spec.Subscription = "assistant-01", "default", "original", "codex", "chatgpt"
+	w.Generation = 1
+	s := newSecureInputs(&gatewayAssets{resources: &ResourceHandler{}}, nil, "default")
+	spec := secureInputSpec{Name: w.Name, Provider: "chatgpt-worker"}
+	resolve := func() (inputBinding, nativeDestination) {
+		s.reader = fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithObjects(w).Build()
+		b, d, err := s.nativeTarget(t.Context(), spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b, d
+	}
+	b, d := resolve()
+	ticket := secureInput{secureInputSpec: spec, binding: b, loginTarget: d, Status: "pending", started: true, loginAttempt: 1, ExpiresAt: time.Now().Add(time.Minute)}
+	w.Generation++
+	next, dest := resolve()
+	if !ticket.permitsNativeAction(next, dest, "status") {
+		t.Fatal("same member status unavailable after model update")
+	}
+	for _, action := range []string{"start", "cancel", "logout", "submit", "models"} {
+		if ticket.permitsNativeAction(next, dest, action) {
+			t.Fatalf("stale ticket allowed %s", action)
+		}
+	}
+	w.UID = "recreated"
+	next, dest = resolve()
+	if ticket.permitsNativeAction(next, dest, "status") {
+		t.Fatal("read status of replacement member")
+	}
+	view := ticket
+	ticket.loginAttempt++
+	ticket.confirmDeviceLogin(view)
+	if !ticket.started || ticket.Status != "pending" {
+		t.Fatal("stale reply completed new attempt")
+	}
+	ticket.confirmDeviceLogin(ticket)
+	if ticket.started || ticket.Status != "saved" {
+		t.Fatal("successful login did not settle the card")
+	}
+	ticket.Status = "cancelled"
+	ticket.confirmDeviceLogin(view)
+	if ticket.Status != "cancelled" {
+		t.Fatal("late response revived cancelled ticket")
 	}
 }

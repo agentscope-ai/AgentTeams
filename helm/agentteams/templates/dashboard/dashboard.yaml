@@ -89,6 +89,22 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.dashboard.existingSecret | default $name }}
                   key: DASHBOARD_SESSION_SECRET
+            {{- if .Values.dashboard.storageSecret }}
+            {{- if not (has .Values.storage.provider (list "minio" "s3")) }}
+            {{- fail "dashboard.storageSecret requires MinIO or S3 storage" }}
+            {{- end }}
+            - name: AGENTTEAMS_FS_ENDPOINT
+              value: {{ include "agentteams.storage.endpoint" . | quote }}
+            - name: AGENTTEAMS_FS_BUCKET
+              value: {{ include "agentteams.storage.bucket" . | quote }}
+            {{- range $key := list "AGENTTEAMS_FS_ACCESS_KEY" "AGENTTEAMS_FS_SECRET_KEY" }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.dashboard.storageSecret | quote }}
+                  key: {{ $key }}
+            {{- end }}
+            {{- end }}
             - name: AGENTTEAMS_CONTROLLER_URL
               value: {{ include "agentteams.controller.internalURL" . | quote }}
             - name: AGENTTEAMS_MATRIX_URL

@@ -30,6 +30,16 @@ dashboard.existingSecret with a stable DASHBOARD_SESSION_SECRET key containing
 64 random hexadecimal characters. No controller administrator token or
 Kubernetes service account token is required by the Dashboard.
 
+To enable team files on MinIO or S3, set dashboard.storageSecret to a
+Secret in the release namespace containing AGENTTEAMS_FS_ACCESS_KEY and
+AGENTTEAMS_FS_SECRET_KEY. Use a dedicated account with bucket listing
+restricted to the required prefixes and object read/write access under
+teams/*/shared/ for team files. The chart supplies AGENTTEAMS_FS_ENDPOINT
+and AGENTTEAMS_FS_BUCKET from storage settings. An independent Dashboard
+needs all four variables on its server Deployment. Restart it after rotating
+the Secret. With no Secret, file storage remains disabled (HTTP 503).
+The Dashboard does not inherit MinIO root keys or OSS STS credentials.
+
 Use a gateway-backed model for Kubernetes. Native subscription login requires
 Docker account isolation. Publishing a Harness image alone does not enable
 that login flow. Before upgrading, review the CRD changes in crds/ and

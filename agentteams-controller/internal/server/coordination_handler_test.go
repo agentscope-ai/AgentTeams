@@ -807,7 +807,7 @@ func TestCoordinationMainTaskFormResolvesFromServiceRow(t *testing.T) {
 func TestCoordinationTaskFormFallsBackToStoreOnRowMiss(t *testing.T) {
 	h, _ := coordinationFixture(t)
 	h.deps.TaskStateBackend = r1TestService(t, nil) // every id answers 404
-	e, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	e, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", MainTaskID: "p1", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
 		t.Fatalf("row-miss fallback resolve failed: %v", err)
 	}
@@ -822,7 +822,7 @@ func TestCoordinationTaskFormFallsBackToStoreOnRowMiss(t *testing.T) {
 func TestCoordinationTaskFormNoLineKeepsClassicError(t *testing.T) {
 	h, _ := coordinationFixture(t)
 	h.deps.TaskStateBackend = r1TestService(t, nil)
-	_, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", TaskID: "ghost", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	_, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", MainTaskID: "p1", TaskID: "ghost", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err == nil {
 		t.Fatal("missing document admitted")
 	}

@@ -729,7 +729,7 @@ func TestTaskProtocolCreateMainTaskConflict_DualBackend(t *testing.T) {
 		name string
 		body string
 	}{{"file", fw.Body.String()}, {"r1", rw.Body.String()}} {
-		if !strings.Contains(side.body, "project meta changed since the read") {
+		if !strings.Contains(side.body, "task meta changed since the read") {
 			t.Fatalf("%s side create-conflict body must be the standard conflict body: %s", side.name, side.body)
 		}
 	}

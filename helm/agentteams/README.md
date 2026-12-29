@@ -36,3 +36,31 @@ that login flow. Before upgrading, review the CRD changes in crds/ and
 apply them separately with your cluster administrator. Helm does not update
 existing CRDs during upgrades. Check explicit component tag overrides in
 your values and images pinned on existing Manager and Worker resources.
+
+## Offline Higress plugins
+
+When using the bundled Higress chart, mirror the Wasm artifacts in addition to
+the container images. Set the following values before registering providers.
+Use a registry host without a URL scheme. Check that the gateway can pull the
+same plugin names and versions using its configured credentials.
+
+```yaml
+higress:
+  higress-console:
+    pluginServer:
+      imageRegistry: harbor.example.internal
+      imageNamespace: mirror-plugins
+```
+
+Higress Console 2.2.8 uses these settings for new plugins. For example, a new
+AI provider can create `oci://harbor.example.internal/mirror-plugins/ai-proxy:2.0.5`.
+Verify the installed version in your cluster. Existing plugin URLs can persist
+across Console restarts and additional provider registrations.
+
+For an existing installation, inspect each WasmPlugin in the gateway namespace.
+Back up the resources securely because they can contain provider credentials.
+Update only `spec.url` in place, preserving plugin configuration, rules and
+the installed version. Do not delete and recreate `ai-proxy.internal` to
+change registries. Its configuration contains provider state. Verify that
+the provider list, gateway listeners and a model request still work after
+the change and again after restarting Console.

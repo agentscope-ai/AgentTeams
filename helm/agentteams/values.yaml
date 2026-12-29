@@ -180,6 +180,11 @@ higress:
       replicas: 1
       image: higress
   higress-console:
+    # For air-gapped deployments mirror the Wasm artifacts separately from
+    # container images. Existing WasmPlugins need a URL-only update (README).
+    pluginServer:
+      imageRegistry: ""  # e.g. harbor.example.internal
+      imageNamespace: "" # e.g. mirror-plugins
     admin:
       password: ""   # leave empty — controller initializes via /system/init using credentials.adminPassword
 

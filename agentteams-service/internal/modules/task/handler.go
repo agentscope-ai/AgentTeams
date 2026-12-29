@@ -360,7 +360,12 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 			// A1: a non-admin may list the scope tasks of its own team only;
 			// an unfiltered task listing stays admin-only.
 			if !caller.IsAdmin() {
-				if teamID == "" || caller.TeamUID == "" {
+				if caller.TeamUID == "" && !workerList {
+					// Team-less (principal/agent) scope: no team filter can
+					// name the scope, so fall through to the per-task ACL
+					// filter below instead of denying the whole list.
+					filterByTaskACL = true
+				} else if teamID == "" || caller.TeamUID == "" {
 					// D11 Worker cross-team visibility: a filtered list for
 					// a team the Worker does not belong to is hidden like a
 					// missing resource, while an unfiltered Worker list
@@ -372,7 +377,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 					writeTaskError(w, ErrForbidden)
 					return
 				}
-				if !h.Store.TeamRefsEquivalent(r.Context(), caller.TeamUID, teamID) {
+				if teamID != "" && caller.TeamUID != "" && !h.Store.TeamRefsEquivalent(r.Context(), caller.TeamUID, teamID) {
 					if workerList {
 						writeTaskError(w, ErrACLHidden)
 						return

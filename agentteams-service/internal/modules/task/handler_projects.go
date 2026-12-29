@@ -90,9 +90,11 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		// the legacy protocol meta.json residual is the fallback for
 		// callers that only carry the document.
 		RoomID string `json:"room_id"`
-		// Standalone explicitly permits a task without project context: the
-		// service materialises a standalone project (owner_scope=global) and
-		// the task joins it. Without this flag a project-less create is a 400.
+		// Standalone is a compatibility path: when set (and no project is
+		// resolved), the service materialises a standalone project
+		// (owner_scope=global) and the task joins it. The project is
+		// optional (A1): a create without project_uid and without this flag
+		// creates a project-less task scoped by the caller's claims instead.
 		Standalone bool `json:"standalone"`
 	}
 	if err := decodeBody(r, &body); err != nil {
@@ -123,7 +125,8 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	// project's ACL scope (the existing explicit path below then runs
 	// unchanged). An explicit project_uid always wins, a lookup error
 	// fails the create (never an unlinked task = the defect this
-	// inference closes), and an unbound room stays project-less (A1).
+	// inference closes), and an unbound room stays project-less (A1):
+	// the project is only an optional index, never a requirement.
 	if body.ProjectUID == "" && roomID != "" {
 		uid, err := h.Store.GetProjectUIDByRoom(r.Context(), roomID)
 		if err != nil {
@@ -133,11 +136,12 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		body.ProjectUID = uid
 	}
 	ensuredStandalone := false
-	if body.ProjectUID == "" {
-		if !body.Standalone {
-			writeTaskError(w, invalidRequest("task: create: project_uid is required (or pass standalone=true for an explicit standalone task)"))
-			return
-		}
+	// Explicit standalone=true keeps its materialisation contract; the
+	// default project-less path (no project_uid, no flag) creates the row
+	// with an empty project_uid and lets resolveScope carry access from
+	// the caller's claims (team/agent/principal). EnsureStandaloneProject
+	// is no longer on the default path.
+	if body.ProjectUID == "" && body.Standalone {
 		standaloneCaller := CallerFromRequest(r)
 		// Impersonation guard (the project-less path has always enforced
 		// this): a non-admin caller may only materialise a standalone task

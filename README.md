@@ -180,13 +180,13 @@ helm install agentteams agentteams/agentteams \
 
 | Value | Required | Description |
 |---|---|---|
-| `credentials.llmApiKey` | yes | API key for your LLM provider |
-| `gateway.publicURL` | yes | Public URL where users will reach Element Web (e.g. `http://localhost:18080` for port-forward, or `https://agentteams.example.com` for an Ingress) |
+| `credentials.llmApiKey` | no | API key for your LLM provider |
+| `gateway.publicURL` | yes | Public URL where users will reach Dashboard (e.g. `http://localhost:18080` for port-forward, or `https://agentteams.example.com` for an Ingress) |
 | `credentials.adminPassword` | recommended | Matrix admin password; auto-generated if left empty (you'll have to read it back from the Secret) |
 | `credentials.llmProvider` | no | LLM provider name, defaults to `openai-compat` |
 | `credentials.defaultModel` | no | Default model, defaults to `gpt-5.4` |
 | `credentials.llmBaseUrl` | no | OpenAI-compatible base URL (e.g. `https://api.deepseek.com/v1`). Leave empty for official OpenAI API |
-| `preflight.llm.enabled` | no | Run an install/upgrade hook that validates the LLM API key, base URL, and model before the controller starts. Defaults to `true` |
+| `preflight.llm.enabled` | no | Run an install/upgrade hook that validates the LLM API key, base URL, and model before the controller starts. Defaults to `false` |
 | `preflight.llm.strict` | no | Fail the Helm install/upgrade when the LLM preflight fails. Defaults to `true`; set to `false` to emit a warning and continue |
 | `preflight.llm.timeoutSeconds` | no | Per-request timeout for the LLM preflight HTTP probe. Defaults to `30` |
 | `preflight.llm.retries` | no | Retry count for transient LLM preflight failures such as rate limits and provider 5xx responses. Defaults to `2` |
@@ -195,7 +195,7 @@ helm install agentteams agentteams/agentteams \
 | `manager.runtime` | no | Current source chart: `qwenpaw` (default), `openclaw` (legacy, not recommended), `hermes`, `deepseek-harness`, or `openhuman`; `copaw` is a QwenPaw compatibility alias. The Harness image is selected automatically unless overridden |
 | `worker.defaultRuntime` | no | `codex` (chart default), `qwenpaw`, `openclaw` (legacy, not recommended), `hermes`, `deepseek-harness`, `openhuman`, or `codex`; legacy `copaw` requires an explicitly pinned old image |
 
-Helm installs run an LLM preflight hook by default. The hook sends a minimal OpenAI-compatible `/chat/completions` request using `credentials.llmApiKey`, `credentials.llmBaseUrl`, and `credentials.defaultModel`; invalid keys, unreachable base URLs, unsupported models, quota errors, and provider outages fail the install before the controller starts. To bypass this check for restricted or offline clusters:
+The source chart serves Dashboard at `/dashboard/` through Higress by default. You can configure a model after installation. To require a successful model probe before installation, opt in below.
 
 ```bash
 helm install agentteams agentteams/agentteams \
@@ -203,7 +203,7 @@ helm install agentteams agentteams/agentteams \
   --set credentials.llmApiKey=<your-api-key> \
   --set credentials.adminPassword=<your-admin-password> \
   --set gateway.publicURL=http://localhost:18080 \
-  --set preflight.llm.enabled=false
+  --set preflight.llm.enabled=true --set preflight.llm.strict=true
 ```
 
 <details>
@@ -239,7 +239,7 @@ Images point to the China region by default. When deploying outside China, use a
 | North America | `higress-registry.us-west-1.cr.aliyuncs.com/higress` |
 | Southeast Asia | `higress-registry.ap-southeast-7.cr.aliyuncs.com/higress` |
 
-`global.imageRegistry` affects only subcharts that consume that global value. The Controller, Manager, Workers, Tuwunel, MinIO, and Element Web use their own complete `image.repository` values. Override every relevant image in a values file when switching regions or using a private registry. See the [Kubernetes Deployment Guide](docs/usage/deployment/kubernetes.md) and [`helm/agentteams/values.yaml`](helm/agentteams/values.yaml) for the complete configuration.
+`global.imageRegistry` affects only subcharts that consume that global value. The Controller, Manager, Workers, Tuwunel, MinIO, and Dashboard use their own complete `image.repository` values. Override every relevant image in a values file when switching regions or using a private registry. See the [Kubernetes Deployment Guide](docs/usage/deployment/kubernetes.md) and [`helm/agentteams/values.yaml`](helm/agentteams/values.yaml) for the complete configuration.
 
 **Access**
 
@@ -249,12 +249,11 @@ For a temporary local admin session, forward the Higress Gateway:
 kubectl port-forward -n agentteams-system svc/higress-gateway 18080:80
 ```
 
-Then open http://localhost:18080 and log in to Element Web. The port-forward
+Then open http://localhost:18080/dashboard/ and log in to Dashboard. The port-forward
 ends when the command exits and is not suitable for shared access.
 
 For company or Internet access, expose only `svc/higress-gateway` through an
-HTTPS Ingress or LoadBalancer. `gateway.publicURL` is written into the Element
-Web configuration as its Matrix homeserver URL, so it must exactly match the
+HTTPS Ingress or LoadBalancer. `gateway.publicURL` must exactly match the
 public origin that users open (for example, `https://agentteams.example.com`).
 
 1. Point the public DNS name at your Ingress controller or load balancer.

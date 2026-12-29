@@ -45,26 +45,43 @@ echo "PASS: controller Role allows read-only Loop cache access"
 grep -qF '# Source: agentteams/templates/matrix/tuwunel-statefulset.yaml' "${render}"
 grep -qF '# Source: agentteams/templates/matrix/tuwunel-service.yaml' "${render}"
 
-# Only the base-path build can serve the unified Dashboard.
-if grep -qF 'templates/dashboard/dashboard.yaml' "${render}"; then
-    echo "FAIL: Dashboard must be opt-in"
-    exit 1
-fi
+# A default installation serves Dashboard over Higress without probing a model.
+grep -qF 'agentteams-dashboard:v9.9.9"' "${render}"
+grep -qF 'http://agentteams-dashboard.default.svc.cluster.local:3000' "${render}"
+if grep -Eq 'templates/(element-web|preflight)/|AGENTTEAMS_ELEMENT_WEB_URL' "${render}"; then exit 1; fi
+helm template agentteams "${CHART}" --set gateway.publicURL=http://localhost:18080 > "${upg_render}"
+grep -Fq 'AGENTTEAMS_LLM_API_KEY: ""' "${upg_render}"
+if helm template agentteams "${CHART}" --set gateway.publicURL=http://localhost:18080 --set preflight.llm.enabled=true >/dev/null 2>"${drift_err}"; then exit 1; fi
+grep -qF 'credentials.llmApiKey is required' "${drift_err}"
+helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" --is-upgrade --set elementWeb.enabled=false --set dashboard.image.tag=v1.3.2-preview-unified > "${upg_render}"
+grep -qF 'agentteams-dashboard:v1.3.2-preview-unified"' "${upg_render}"
+for strict in true false; do
+    helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" --is-upgrade --set preflight.llm.enabled=true --set preflight.llm.strict="$strict" > "${upg_render}"
+    grep -qF 'templates/preflight/llm-job.yaml' "${upg_render}"
+    grep -qF "AGENTTEAMS_LLM_PREFLIGHT_STRICT: \"$strict\"" "${upg_render}"
+done
+if helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" --set elementWeb.enabled=true >/dev/null 2>"${drift_err}"; then exit 1; fi
+grep -qF 'elementWeb.enabled' "${drift_err}"
+for option in dashboard.enabled=false unifiedEntry.enabled=false unifiedEntry.dashboardURL=http://external; do
+    helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" --set "$option" > "${upg_render}"
+    if grep -qF 'templates/dashboard/dashboard.yaml' "${upg_render}"; then exit 1; fi
+done
+grep -qF 'http://external' "${upg_render}"
 DASH_ARGS=("${COMMON_ARGS[@]}" --set dashboard.enabled=true)
-if helm template agentteams "${CHART}" "${DASH_ARGS[@]}" > /dev/null 2>"${drift_err}"; then
+if helm template agentteams "${CHART}" "${DASH_ARGS[@]}" --set unifiedEntry.enabled=false > /dev/null 2>"${drift_err}"; then
     echo "FAIL: Dashboard without unified entry"
     exit 1
 fi
 grep -q 'dashboard.enabled requires' "${drift_err}"
 DASH_ARGS+=(--set unifiedEntry.enabled=true)
-for invalid in dashboard.image.tag=v9.9.9 unifiedEntry.dashboardURL=http://external; do
+for invalid in unifiedEntry.dashboardURL=http://external; do
     if helm template agentteams "${CHART}" "${DASH_ARGS[@]}" --set "${invalid}" >/dev/null 2>"${drift_err}"; then
         echo "FAIL: accepted ${invalid}"
         exit 1
     fi
 done
 helm template agentteams "${CHART}" "${DASH_ARGS[@]}" > "${upg_render}"
-grep -qF 'agentteams-dashboard:v9.9.9-unified"' "${upg_render}"
+grep -qF 'agentteams-dashboard:v9.9.9"' "${upg_render}"
 grep -qF 'http://agentteams-dashboard.default.svc.cluster.local:3000' "${upg_render}"
 grep -qF 'DASHBOARD_SESSION_SECRET:' "${upg_render}"
 dashboard_env() {

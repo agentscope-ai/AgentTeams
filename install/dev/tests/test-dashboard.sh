@@ -12,7 +12,7 @@ cat >"$d/docker" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >>"$LOG"
 case "$1 $2" in
-    "build --build-arg") echo sha256:test > "$5" ;;
+    "build --build-arg") while [[ $# -gt 0 && "$1" != --iidfile ]]; do shift; done; echo sha256:test > "$2" ;;
     "container inspect"|"stop qa-dashboard"|"rm qa-dashboard") ;;
     "image inspect") echo "${LABEL-/dashboard}" ;;
     "inspect --format") echo true ;;
@@ -41,7 +41,7 @@ reject() {
 }
 make build-dashboard DASHBOARD_VERSION=test
 grep -F 'NEXT_PUBLIC_BASE_PATH=/dashboard' "$LOG"
-grep -F 'agentteams-dashboard:test-unified' "$LOG"
+grep -F 'agentteams-dashboard:test' "$LOG"
 export AGENTTEAMS_RESOURCE_PREFIX=qa-
 printf 'AGENTTEAMS_UNIFIED_ENTRY=0\nAGENTTEAMS_PORT_DASHBOARD=13333\n' >"$d/qa-manager.env"
 LABEL='' ASSET_BASE='' make update-dashboard DASHBOARD_IMAGE=local:web

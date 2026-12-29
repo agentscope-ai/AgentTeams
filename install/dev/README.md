@@ -77,7 +77,7 @@ cannot move those assets from `/` to `/dashboard/`.
 # Fresh installs use /dashboard/. Match an existing instance by its prefix.
 export AGENTTEAMS_RESOURCE_PREFIX=example-
 export DASHBOARD_CONTEXT=../agentteams-dashboard
-export DASHBOARD_IMAGE=agentteams/agentteams-dashboard:dev-unified
+export DASHBOARD_IMAGE=agentteams/agentteams-dashboard:dev
 make build-dashboard
 # On a running instance with the same settings:
 make install-dashboard

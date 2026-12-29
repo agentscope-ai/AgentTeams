@@ -186,13 +186,13 @@ helm install agentteams agentteams/agentteams \
 
 | 参数 | 是否必填 | 说明 |
 |---|---|---|
-| `credentials.llmApiKey` | 必填 | LLM 服务商 API Key |
-| `gateway.publicURL` | 必填 | 用户访问 Element Web 的对外地址（端口转发场景填 `http://localhost:18080`，正式环境填 `https://agentteams.example.com` 等） |
+| `credentials.llmApiKey` | 可选 | LLM 服务商 API Key |
+| `gateway.publicURL` | 必填 | 用户访问 Dashboard 的对外地址（端口转发场景填 `http://localhost:18080`，正式环境填 `https://agentteams.example.com` 等） |
 | `credentials.adminPassword` | 推荐 | Matrix 管理员密码；留空时会自动生成（之后需要从 Secret 中读取） |
 | `credentials.llmProvider` | 可选 | LLM 服务商名，默认 `openai-compat` |
 | `credentials.defaultModel` | 可选 | 默认模型，默认 `gpt-5.4` |
 | `credentials.llmBaseUrl` | 可选 | OpenAI 兼容的 Base URL（例如 `https://api.deepseek.com/v1`）。使用官方 OpenAI API 时留空 |
-| `preflight.llm.enabled` | 可选 | 安装或升级前通过 hook 验证 LLM API Key、Base URL 和模型；默认 `true` |
+| `preflight.llm.enabled` | 可选 | 安装或升级前通过 hook 验证 LLM API Key、Base URL 和模型；默认 `false` |
 | `preflight.llm.strict` | 可选 | LLM 探测失败时终止安装或升级；默认 `true`，设为 `false` 时仅告警并继续 |
 | `preflight.llm.timeoutSeconds` | 可选 | LLM 探测单次 HTTP 请求的超时时间；默认 `30` 秒 |
 | `preflight.llm.retries` | 可选 | 限流、网络错误和服务商 5xx 等临时错误的重试次数；默认 `2` |
@@ -201,7 +201,7 @@ helm install agentteams agentteams/agentteams \
 | `manager.runtime` | 可选 | 当前源码 Chart 支持 `qwenpaw`（默认）、`openclaw`（兼容，不推荐）、`hermes`、`deepseek-harness`、`openhuman`；`copaw` 为 QwenPaw 兼容别名。未覆盖镜像时自动选择对应 Harness |
 | `worker.defaultRuntime` | 可选 | `codex`（Chart 默认）、`qwenpaw`、`openclaw`（兼容，不推荐）、`hermes`、`deepseek-harness`、`openhuman`、`codex`；旧版 `copaw` 必须显式固定旧镜像 |
 
-Helm 默认在安装和升级前执行 LLM 探测，使用 `credentials.llmApiKey`、`credentials.llmBaseUrl` 和 `credentials.defaultModel` 发送一个最小的 OpenAI 兼容请求。无效密钥、无法访问的 Base URL、不支持的模型、额度错误或服务商故障会在 Controller 启动前终止安装。受限或离线集群可以临时关闭：
+源码 Chart 默认通过 Higress 在 `/dashboard/` 提供 Dashboard。可以先安装，再配置模型。需要在安装前验证模型时，显式启用严格预检。
 
 ```bash
 helm install agentteams agentteams/agentteams \
@@ -209,7 +209,7 @@ helm install agentteams agentteams/agentteams \
   --set credentials.llmApiKey=<你的-API-Key> \
   --set credentials.adminPassword=<你的-管理员密码> \
   --set gateway.publicURL=http://localhost:18080 \
-  --set preflight.llm.enabled=false
+  --set preflight.llm.enabled=true --set preflight.llm.strict=true
 ```
 
 <details>
@@ -245,7 +245,7 @@ helm install agentteams ./helm/agentteams \
 | 北美 | `higress-registry.us-west-1.cr.aliyuncs.com/higress` |
 | 东南亚 | `higress-registry.ap-southeast-7.cr.aliyuncs.com/higress` |
 
-`global.imageRegistry` 只会影响读取该全局值的子 Chart；Controller、Manager、Worker、Tuwunel、MinIO 和 Element Web 使用各自的完整 `image.repository`。切换地域或私有仓库时，请在 values 文件中逐项覆盖相关镜像地址。完整示例和可配置项参见 [Kubernetes 部署指南](docs/zh-cn/usage/deployment/kubernetes.md)与 [`helm/agentteams/values.yaml`](helm/agentteams/values.yaml)。
+`global.imageRegistry` 只会影响读取该全局值的子 Chart；Controller、Manager、Worker、Tuwunel、MinIO 和 Dashboard 使用各自的完整 `image.repository`。切换地域或私有仓库时，请在 values 文件中逐项覆盖相关镜像地址。完整示例和可配置项参见 [Kubernetes 部署指南](docs/zh-cn/usage/deployment/kubernetes.md)与 [`helm/agentteams/values.yaml`](helm/agentteams/values.yaml)。
 
 **访问**
 
@@ -255,12 +255,11 @@ helm install agentteams ./helm/agentteams \
 kubectl port-forward -n agentteams-system svc/higress-gateway 18080:80
 ```
 
-然后在浏览器中打开 http://localhost:18080 登录 Element Web。命令退出后转发即停止，
+然后在浏览器中打开 http://localhost:18080/dashboard/ 登录 Dashboard。命令退出后转发即停止，
 因此该方式不适合多人共享。
 
 公司内网或公网访问时，只需通过 HTTPS Ingress 或 LoadBalancer 暴露
-`svc/higress-gateway`。`gateway.publicURL` 会写入 Element Web 配置，作为 Matrix
-Homeserver 地址，因此必须与用户实际打开的公网 Origin 完全一致，例如
+`svc/higress-gateway`。`gateway.publicURL` 必须与用户实际打开的公网 Origin 完全一致，例如
 `https://agentteams.example.com`。
 
 1. 将公网域名解析到 Ingress Controller 或负载均衡器。

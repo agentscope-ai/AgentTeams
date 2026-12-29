@@ -96,3 +96,13 @@ Validate public values at render time. Supported combinations:
   {{- fail "credentialProvider.image.repository is required when the sidecar is enabled" -}}
   {{- end -}}
 {{- end -}}
+
+{{- $legacy := .Values.elementWeb | default dict -}}
+{{- if $legacy.enabled }}
+  {{- fail "elementWeb.enabled is retired. Migrate the old Higress root route to Dashboard and set elementWeb.enabled=false." }}
+{{- else if and .Release.IsUpgrade (not (hasKey $legacy "enabled")) }}
+  {{- $oldName := printf "%s-element-web" (include "agentteams.fullname" .) | trunc 63 | trimSuffix "-" }}
+  {{- if lookup "apps/v1" "Deployment" (include "agentteams.namespace" .) $oldName }}
+    {{- fail "Existing Element Web detected. Verify Dashboard and remove the old element-web root route before confirming migration with elementWeb.enabled=false." }}
+  {{- end }}
+{{- end }}

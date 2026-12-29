@@ -98,10 +98,6 @@ Shared runtime Secret name.
 {{- printf "%s-minio" (include "agentteams.fullname" .) | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
-{{- define "agentteams.elementWeb.fullname" -}}
-{{- printf "%s-element-web" (include "agentteams.fullname" .) | trunc 63 | trimSuffix "-" }}
-{{- end }}
-
 {{/* ── Component label helpers ─────────────────────────────────────────── */}}
 
 {{- define "agentteams.component.labels" -}}
@@ -216,8 +212,16 @@ app.kubernetes.io/component: {{ .component }}
 {{- printf "%s-dashboard" (include "agentteams.fullname" . | trunc 53 | trimSuffix "-") -}}
 {{- end }}
 
+{{- define "agentteams.dashboard.enabled" -}}
+{{- if kindIs "bool" .Values.dashboard.enabled -}}
+{{- .Values.dashboard.enabled -}}
+{{- else -}}
+{{- and .Values.unifiedEntry.enabled (not .Values.unifiedEntry.dashboardURL) (eq .Values.gateway.mode "managed") (eq .Values.gateway.provider "higress") -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "agentteams.dashboard.url" -}}
-{{- if .Values.dashboard.enabled -}}
+{{- if eq (include "agentteams.dashboard.enabled" .) "true" -}}
 {{- printf "http://%s.%s.svc.cluster.local:3000" (include "agentteams.dashboard.fullname" .) (include "agentteams.namespace" .) -}}
 {{- else -}}
 {{- .Values.unifiedEntry.dashboardURL -}}

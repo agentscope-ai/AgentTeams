@@ -15,7 +15,7 @@ The default profile deploys a self-contained AgentTeams instance:
 | Higress | Helm subchart | Model and API gateway; also routes Web and Matrix traffic |
 | Tuwunel | StatefulSet + PVC | Matrix homeserver |
 | MinIO | StatefulSet + PVC | Agent configuration, workspaces, and shared file storage |
-| Element Web | Deployment | Default Matrix web client |
+| Dashboard | Deployment | Default web client behind Higress |
 | AgentTeams Controller | Deployment | Manages Manager, Worker, Team, and Human CRs |
 | Manager | Pod created from a `Manager` CR | Receives user goals and orchestrates Workers |
 | Worker | Pod created on demand | Executes focused tasks; no Worker is pre-created during installation |
@@ -31,7 +31,7 @@ Before installing, confirm that you have:
 - A `kubectl` context that points to the target cluster, with permission to create Namespaces, CRDs, ClusterRoles, StatefulSets, Deployments, Jobs, and Secrets.
 - Cluster nodes that can pull the selected images and reach the model service.
 - A default StorageClass, or a prepared StorageClass name, when using the default Tuwunel and MinIO deployments.
-- A model API key and model name, plus a Base URL when using a custom OpenAI-compatible service.
+- For inference, a model API key and model name, plus a Base URL when using a custom OpenAI-compatible service.
 
 Check the environment first:
 
@@ -103,7 +103,7 @@ Choose `gateway.publicURL` before installation:
 | Shared intranet | `https://agentteams.example.internal` | Expose through an internal Ingress or LoadBalancer |
 | Internet access | `https://agentteams.example.com` | Requires a trusted TLS certificate and access controls |
 
-This value is written into Element Web and Matrix-related configuration. It must exactly match the origin users open. Plan the hostname and HTTPS configuration before installing a shared production instance, because changing the address later can disrupt client connectivity.
+This value is written into Dashboard and Matrix-related configuration. It must exactly match the origin users open. Plan the hostname and HTTPS configuration before installing a shared production instance, because changing the address later can disrupt client connectivity.
 
 ### 3.3 Manager runtime
 
@@ -140,7 +140,7 @@ The Helm chart uses `credentials.*` for the default model service:
 
 | Value | Default | Meaning | Example |
 |---|---|---|---|
-| `credentials.llmApiKey` | None | Model service API key; required | `sk-...` |
+| `credentials.llmApiKey` | None | Optional unless preflight is enabled | `sk-...` |
 | `credentials.llmProvider` | `openai-compat` | Model service type used by the gateway | `openai-compat`, `qwen` |
 | `credentials.defaultModel` | `gpt-5.4` | Model used by the Manager and Workers without an explicit model | `gpt-5.4`, `qwen3.5-plus` |
 | `credentials.llmBaseUrl` | Empty | Base URL for an OpenAI-compatible API; leave empty for official OpenAI or a provider default | `https://api.deepseek.com/v1` |
@@ -210,7 +210,7 @@ credentials:
   defaultModel: qwen3.5-plus
 ```
 
-Before installation and upgrades, the chart creates a temporary Job that probes the model service by default:
+Model preflight is off by default. Configure a model later in Dashboard or opt into a strict check before installation and upgrades.
 
 ```yaml
 preflight:
@@ -303,7 +303,7 @@ Restrict a file containing secrets to the current user:
 chmod 600 agentteams-values.yaml
 ```
 
-Do not commit real secrets to Git. Production environments can use a Secret management tool to generate or inject values. Regardless of the mechanism, `credentials.llmApiKey` must be available when Helm renders the release.
+Do not commit real secrets to Git. Production environments can use a Secret management tool to generate or inject values. When preflight is enabled, `credentials.llmApiKey` must be available when Helm renders the release.
 
 When `credentials.adminPassword` is empty, the chart generates a password and reuses the existing Secret value on later upgrades. Explicitly managing a strong password is preferable in production.
 
@@ -378,7 +378,7 @@ Expect the Helm status to be `deployed`, all infrastructure Pods to be `Running`
 
 ### 7.2 Verify the model preflight
 
-The default LLM preflight is a Helm pre-install/pre-upgrade hook. In strict mode, Helm proceeds with the main installation only when the API key, Base URL, provider, and model name are usable.
+The optional LLM preflight is a Helm pre-install/pre-upgrade hook. In strict mode, Helm proceeds with the main installation only when the API key, Base URL, provider, and model name are usable.
 
 A successful hook Job is deleted automatically, so it may no longer appear in `kubectl get job` after installation. Add `--debug` to the Helm command when you need diagnostic output, and observe the hook while it runs:
 
@@ -414,11 +414,11 @@ kubectl logs -n agentteams-system deployment/agentteams-controller --tail=200
 
 The Controller Deployment name usually changes when the release name is not `agentteams`. Run `kubectl get deployment -n agentteams-system` first to find the actual name.
 
-The Manager CR `PHASE` should be `Running`. Once the Manager Pod is Ready, also log in to Element Web and send the Manager a short message. Confirm that it can call the model and return content; Pod readiness alone does not prove that inference works.
+The Manager CR `PHASE` should be `Running`. Once the Manager Pod is Ready, also log in to Dashboard and send the Manager a short message. Confirm that it can call the model and return content; Pod readiness alone does not prove that inference works.
 
 ### 7.4 Create a Worker and close the message loop
 
-Log in to Element Web and ask the Manager to create an acceptance-test Worker:
+Log in to Dashboard and ask the Manager to create an acceptance-test Worker:
 
 ```text
 Create a Worker named e2e-worker with the default model and the openclaw runtime. Report its state briefly when it is ready.
@@ -450,7 +450,9 @@ kubectl logs -n agentteams-system \
 
 `embedded run start` together with the expected model name confirms that the Matrix → Worker → model path started. A complete acceptance test still requires the Worker to post its result in the room and the Manager to receive and report it.
 
-## 8. Access Element Web
+## 8. Access Dashboard
+
+Managed Higress serves Dashboard at `/dashboard/` by default. Before upgrading an Element Web installation, verify the new endpoint, migrate users and retire the old `element-web` root route. Confirm migration with `elementWeb.enabled=false`. For the historical preview image set `dashboard.image.tag=v1.3.2-preview-unified`.
 
 ### 8.1 Temporary port-forward
 
@@ -460,7 +462,7 @@ When `gateway.publicURL` is `http://localhost:18080`, run:
 kubectl port-forward -n agentteams-system svc/higress-gateway 18080:80
 ```
 
-Open `http://localhost:18080`. The default username comes from `credentials.adminUser` and is `admin`.
+Open `http://localhost:18080/dashboard/`. The default username comes from `credentials.adminUser` and is `admin`.
 
 If you did not set an administrator password during installation, read the generated value:
 
@@ -523,7 +525,7 @@ Expose only the Higress Gateway. Keep the Controller API, Tuwunel, MinIO, and Hi
 
 ## 9. Create the first Worker
 
-The recommended path is to log in to Element Web and ask the Manager directly:
+The recommended path is to log in to Dashboard and ask the Manager directly:
 
 ```text
 Create a development Worker named alice with the default model and runtime.
@@ -598,7 +600,7 @@ Resources can be set independently through:
 - `worker.resources`
 - `matrix.tuwunel.resources`
 - `storage.minio.resources`
-- `elementWeb.resources`
+- `dashboard.resources`
 - `credentialProvider.resources`
 - `preflight.llm.resources`
 
@@ -610,7 +612,7 @@ Resources can be set independently through:
 - `controller.metrics.enabled`: expose the metrics Service.
 - `controller.metrics.serviceMonitor.enabled`: create a ServiceMonitor when Prometheus Operator is installed.
 - `cms.enabled`: enable Alibaba Cloud CMS/ARMS observability; endpoint, license key, project, and workspace are also required.
-- `elementWeb.enabled`: deploy the default web client. If disabled, provide another Matrix client entry point.
+- `dashboard.enabled`: deploy the default web client. If disabled, provide another Matrix client entry point.
 
 ## 11. External AI Gateway and OSS
 
@@ -739,7 +741,7 @@ Replace `latest` with a fixed version after validation succeeds.
 
 The current dependency combination can print a warning similar to `destination for higress-core.controller.image is a table`. If the Helm release reaches `deployed` and the Higress Controller and Gateway Pods are Ready, this warning does not block the deployment by itself. Record it and recheck values compatibility when upgrading the Higress subchart.
 
-### Element Web opens but cannot log in or connect to Matrix
+### Dashboard opens but cannot log in or connect to Matrix
 
 Confirm that `gateway.publicURL` matches the browser origin and that `/_matrix/client/versions` works. For an Ingress, also check WebSocket support, long-lived connections, request-body limits, and timeouts.
 

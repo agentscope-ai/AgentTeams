@@ -15,7 +15,7 @@
 | Higress | Helm 子 Chart | 模型与 API 网关，同时承载 Web、Matrix 等入口路由 |
 | Tuwunel | StatefulSet + PVC | Matrix Homeserver |
 | MinIO | StatefulSet + PVC | Agent 配置、工作空间和共享文件存储 |
-| Element Web | Deployment | 默认的 Matrix Web 客户端 |
+| Dashboard | Deployment | 通过 Higress 提供的默认 Web 客户端 |
 | AgentTeams Controller | Deployment | 管理 Manager、Worker、Team 和 Human CR |
 | Manager | 由 `Manager` CR 创建的 Pod | 接收用户目标并编排 Worker |
 | Worker | 按需创建的 Pod | 执行具体任务；安装时不会预先创建 |
@@ -31,7 +31,7 @@ Kubernetes 模式不会把这些组件塞进同一个容器。基础设施、Man
 - 当前 `kubectl` context 指向目标集群，并拥有创建 Namespace、CRD、ClusterRole、StatefulSet、Deployment、Job 和 Secret 的权限。
 - 集群节点可以拉取所选镜像，并能访问模型服务。
 - 使用默认 Tuwunel 和 MinIO 时，集群存在默认 StorageClass，或已经准备好可用的 StorageClass 名称。
-- 已准备模型服务 API Key、模型名，以及自定义 OpenAI 兼容服务所需的 Base URL。
+- 如需模型推理，准备模型服务 API Key、模型名，以及自定义 OpenAI 兼容服务所需的 Base URL。
 
 先执行以下命令检查环境：
 
@@ -103,7 +103,7 @@ credentials:
 | 团队内网 | `https://agentteams.example.internal` | 通过内网 Ingress 或 LoadBalancer 暴露 |
 | 公网访问 | `https://agentteams.example.com` | 必须配置可信 TLS 证书和访问控制 |
 
-该值会写入 Element Web 和 Matrix 相关配置，必须与用户实际打开的 Origin 完全一致。正式共享实例应先规划好域名和 HTTPS，避免安装后更换地址造成客户端连接异常。
+该值会写入 Dashboard 和 Matrix 相关配置，必须与用户实际打开的 Origin 完全一致。正式共享实例应先规划好域名和 HTTPS，避免安装后更换地址造成客户端连接异常。
 
 ### 3.3 Manager runtime
 
@@ -140,7 +140,7 @@ Helm Chart 使用 `credentials.*` 配置默认模型服务：
 
 | 配置项 | 默认值 | 意义 | 示例 |
 |---|---|---|---|
-| `credentials.llmApiKey` | 无 | 模型服务 API Key；必填 | `sk-...` |
+| `credentials.llmApiKey` | 无 | 可选，启用预检时必填 | `sk-...` |
 | `credentials.llmProvider` | `openai-compat` | 网关采用的模型服务类型 | `openai-compat`、`qwen` |
 | `credentials.defaultModel` | `gpt-5.4` | Manager 和未显式指定模型的 Worker 使用的模型名 | `gpt-5.4`、`qwen3.5-plus` |
 | `credentials.llmBaseUrl` | 空 | OpenAI 兼容 API 的 Base URL；官方 OpenAI 或已有 provider 默认地址可留空 | `https://api.deepseek.com/v1` |
@@ -198,7 +198,7 @@ credentials:
   defaultModel: qwen3.5-plus
 ```
 
-安装和升级前，Chart 默认创建一个临时 Job 探测模型服务：
+默认跳过模型预检。可先安装再通过 Dashboard 配置模型。若要在安装和升级前强制验证模型，使用以下配置。
 
 ```yaml
 preflight:
@@ -291,7 +291,7 @@ worker:
 chmod 600 agentteams-values.yaml
 ```
 
-不要把真实密钥提交到 Git。生产环境可以结合 Secret 管理工具生成或注入 values；无论采用哪种方式，最终的 `credentials.llmApiKey` 都必须在 Helm 渲染时可用。
+不要把真实密钥提交到 Git。生产环境可以结合 Secret 管理工具生成或注入 values；启用预检时， `credentials.llmApiKey` 都必须在 Helm 渲染时可用。
 
 首次安装时，`credentials.adminPassword` 留空会由 Chart 生成密码。保留数据升级时，Controller 会校验旧 `runtime-env` 中的密码并迁入 `*-admin-credentials` Secret。后续以该 Secret 中的凭据为准。
 
@@ -366,7 +366,7 @@ kubectl wait --for=condition=Ready pod --all \
 
 ### 7.2 确认模型预检通过
 
-默认的 LLM preflight 是 Helm 的 pre-install/pre-upgrade hook。严格模式下，只有模型 API Key、Base URL、provider 和模型名均可用，Helm 才会继续安装正式组件。
+可选的 LLM preflight 是 Helm 的 pre-install/pre-upgrade hook。严格模式下，只有模型 API Key、Base URL、provider 和模型名均可用，Helm 才会继续安装正式组件。
 
 成功的 hook Job 会被自动删除，因此安装完成后可能无法再通过 `kubectl get job` 找到它。需要保留排查信息时，为安装命令增加 `--debug`，并在执行期间观察：
 
@@ -402,11 +402,11 @@ kubectl logs -n agentteams-system deployment/agentteams-controller --tail=200
 
 Release 名称不是 `agentteams` 时，Controller Deployment 名称通常也会变化。先通过 `kubectl get deployment -n agentteams-system` 确认实际名称。
 
-Manager CR 的 `PHASE` 应为 `Running`。如果 Manager Pod 已经 Ready，还应登录 Element Web 向 Manager 发送一条短消息，确认它能实际调用模型并返回内容；仅有 Pod Ready 不能证明模型推理链路可用。
+Manager CR 的 `PHASE` 应为 `Running`。如果 Manager Pod 已经 Ready，还应登录 Dashboard 向 Manager 发送一条短消息，确认它能实际调用模型并返回内容；仅有 Pod Ready 不能证明模型推理链路可用。
 
 ### 7.4 创建 Worker 并完成消息闭环
 
-登录 Element Web 后，请 Manager 创建一个验收 Worker：
+登录 Dashboard 后，请 Manager 创建一个验收 Worker：
 
 ```text
 请创建一个名为 e2e-worker 的 Worker，使用默认模型和 openclaw runtime；创建完成后简洁汇报状态。
@@ -438,7 +438,9 @@ kubectl logs -n agentteams-system \
 
 看到 `embedded run start` 和期望的模型名，表示 Matrix → Worker → 模型链路已经启动；最终还应以 Worker 在房间中返回结果、Manager 收到并汇报为完整验收标准。
 
-## 8. 访问 Element Web
+## 8. 访问 Dashboard
+
+使用内置 Higress 时，默认通过 `/dashboard/` 访问 Dashboard。升级旧版前请先验证新入口，迁移原有 Element Web 用户并清理旧的 `element-web` 根路由，再显式设置 `elementWeb.enabled=false` 确认迁移。旧的预览镜像需要指定 `dashboard.image.tag=v1.3.2-preview-unified`。
 
 ### 8.1 临时端口转发
 
@@ -448,7 +450,7 @@ kubectl logs -n agentteams-system \
 kubectl port-forward -n agentteams-system svc/higress-gateway 18080:80
 ```
 
-然后打开 `http://localhost:18080`。默认用户名来自 `credentials.adminUser`，默认是 `admin`。
+然后打开 `http://localhost:18080/dashboard/`。默认用户名来自 `credentials.adminUser`，默认是 `admin`。
 
 如果安装时没有设置管理员密码，可以读取自动生成的值：
 
@@ -511,7 +513,7 @@ curl -fsS https://agentteams.example.com/_matrix/client/versions
 
 ## 9. 创建第一个 Worker
 
-推荐登录 Element Web 后直接告诉 Manager：
+推荐登录 Dashboard 后直接告诉 Manager：
 
 ```text
 请创建一个名为 alice 的开发 Worker，使用默认模型和 runtime。
@@ -586,7 +588,7 @@ kubectl apply -f worker-alice.yaml
 - `worker.resources`
 - `matrix.tuwunel.resources`
 - `storage.minio.resources`
-- `elementWeb.resources`
+- `dashboard.resources`
 - `credentialProvider.resources`
 - `preflight.llm.resources`
 
@@ -598,7 +600,7 @@ kubectl apply -f worker-alice.yaml
 - `controller.metrics.enabled`：是否暴露指标 Service。
 - `controller.metrics.serviceMonitor.enabled`：集群已安装 Prometheus Operator 时创建 ServiceMonitor。
 - `cms.enabled`：启用阿里云 CMS/ARMS 可观测集成；还需填写 endpoint、license key、project 和 workspace。
-- `elementWeb.enabled`：是否部署默认 Web 客户端。关闭后需要准备其他 Matrix 客户端入口。
+- `dashboard.enabled`：是否部署默认 Web 客户端。关闭后需要准备其他 Matrix 客户端入口。
 
 ## 11. 外部 AI Gateway 与 OSS
 
@@ -729,7 +731,7 @@ helm upgrade --install agentteams ./helm/agentteams \
 
 当前依赖组合可能输出类似 `destination for higress-core.controller.image is a table` 的警告。如果 Helm 最终状态为 `deployed`，并且 Higress Controller 与 Gateway Pod 均 Ready，该警告本身不阻塞部署；仍应记录警告，并在升级 Higress 子 Chart 时重新检查 values 兼容性。
 
-### Element Web 能打开但无法登录或连接 Matrix
+### Dashboard 能打开但无法登录或连接 Matrix
 
 确认 `gateway.publicURL` 与浏览器 Origin 一致，并验证 `/_matrix/client/versions`。如果使用 Ingress，还要检查 WebSocket、长连接、请求体大小和超时配置。
 

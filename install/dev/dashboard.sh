@@ -33,15 +33,15 @@ if [[ -f "$file" && -z "$saved_mode" ]]; then
 fi
 mode=${AGENTTEAMS_UNIFIED_ENTRY:-${saved_mode:-1}}
 case "$mode" in
-    1) base=/dashboard; suffix=-unified ;;
-    0) base=''; suffix='' ;;
+    1) base=/dashboard ;;
+    0) base='' ;;
     *) fail "AGENTTEAMS_UNIFIED_ENTRY must be 0 or 1" ;;
 esac
 if [[ "$action" != build-dashboard && -n "$saved_mode" && "$mode" != "$saved_mode" ]]; then
     fail "entry mode conflicts with $file; change the Controller configuration first"
 fi
 version=${DASHBOARD_VERSION:?}
-image=${DASHBOARD_IMAGE:-$REGISTRY/$REPO/agentteams-dashboard:$version$suffix}
+image=${DASHBOARD_IMAGE:-$REGISTRY/$REPO/agentteams-dashboard:$version}
 port=${AGENTTEAMS_PORT_DASHBOARD:-$(saved AGENTTEAMS_PORT_DASHBOARD)}
 gateway=${AGENTTEAMS_PORT_GATEWAY:-$(saved AGENTTEAMS_PORT_GATEWAY)}
 entry=${AGENTTEAMS_ENTRY_EXTERNAL_URL:-$(saved AGENTTEAMS_ENTRY_EXTERNAL_URL)}
@@ -58,7 +58,7 @@ trap 'rm -rf "$tmp"' EXIT
 case "$action" in
     build-dashboard|update-dashboard)
         [[ -f "$DASHBOARD_CONTEXT/Dockerfile" ]] || fail "missing $DASHBOARD_CONTEXT/Dockerfile"
-        docker build --build-arg "NEXT_PUBLIC_BASE_PATH=$base" --iidfile "$tmp/id" "$DASHBOARD_CONTEXT"
+        docker build --build-arg "NEXT_PUBLIC_BASE_PATH=$base" --build-arg "DASHBOARD_BUILD_ID=$version" --iidfile "$tmp/id" "$DASHBOARD_CONTEXT"
         id=$(cat "$tmp/id")
         check_image "$id"
         docker tag "$id" "$image"

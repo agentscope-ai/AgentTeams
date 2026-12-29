@@ -225,11 +225,6 @@ spec:
               value: {{ .Values.manager.enabled | quote }}
             - name: AGENTTEAMS_MANAGER_SPEC
               value: {{ include "agentteams.manager.spec" . | quote }}
-            {{- /* Element Web URL (for Gateway route initialization) */}}
-            {{- if .Values.elementWeb.enabled }}
-            - name: AGENTTEAMS_ELEMENT_WEB_URL
-              value: {{ printf "http://%s-element-web.%s.svc.cluster.local:%d" (include "agentteams.fullname" .) (include "agentteams.namespace" .) (.Values.elementWeb.service.port | int) | quote }}
-            {{- end }}
             {{- /* Credential persistence */}}
             - name: AGENTTEAMS_CREDS_DIR
               value: "/data/worker-creds"

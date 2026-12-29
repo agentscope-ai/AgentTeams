@@ -15,7 +15,10 @@ When the Human administrator in a Task room asks to start or update Persist
 follow_up. Preserve their goal, acceptance conditions, scope and limits in
 goal. Pass an explicit time limit as deadline (RFC3339 with timezone) and
 an explicit token budget as maxTokens. Never invent limits or silently
-drop a rejected limit. These limits stop new inspections, not ongoing work.
+drop a rejected limit. At either limit, your main Task pauses. Running steps
+can finish. Resume only on explicit Human instruction, by extending the
+deadline or raising the total token budget above reported usage. Turning off
+monitoring also releases this pause, so explain that effect to the Human.
 Clarify material ambiguity. For 关闭持续模式 use mode off on that Task.
 Verify the receipt before confirming. Never cancel the Task to stop monitoring.
 

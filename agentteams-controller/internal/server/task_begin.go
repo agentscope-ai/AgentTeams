@@ -97,6 +97,7 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 	mainKey := path.Join(path.Dir(path.Dir(key)), mainID, "meta.json")
 	body, err := h.oss.GetObject(r.Context(), mainKey)
 	var main struct {
+		Persist  map[string]any              `json:"persist"`
 		ID       string                      `json:"task_id"`
 		Kind     string                      `json:"task_kind"`
 		Status   string                      `json:"status"`
@@ -109,6 +110,9 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 	}
 	if err != nil || json.Unmarshal(body, &main) != nil {
 		return nil, nil, errors.New("main task unavailable")
+	}
+	if task["status"] == "assigned" && persistStopped(main.Persist, time.Now()) {
+		return nil, nil, errors.New("main task paused at monitoring limit")
 	}
 	if main.ID != mainID || main.Kind != "main" || (main.Status != "assigned" && main.Status != "in_progress") {
 		return nil, nil, errors.New("main task is not active")
@@ -410,6 +414,13 @@ func (h *ProjectHandler) taskExecutionAdmission(w http.ResponseWriter, r *http.R
 }
 
 func (h *ProjectHandler) taskExecutionAdmissionFailure(ctx context.Context, key string, task map[string]any) (int, string) {
+	if persistPaused(task) {
+		return 409, "main task paused at monitoring limit"
+	}
+	return h.taskResultAdmissionFailure(ctx, key, task)
+}
+
+func (h *ProjectHandler) taskResultAdmissionFailure(ctx context.Context, key string, task map[string]any) (int, string) {
 	if decision := coordinationString(task, "decision_status"); decision != "" && decision != "open" {
 		return 409, "task requires a decision before execution"
 	}

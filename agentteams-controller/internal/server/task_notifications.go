@@ -41,7 +41,7 @@ type taskNotificationStatus struct {
 const maxSettledTaskVersions = 4096
 
 func taskHasNoRecoveryWork(task map[string]json.RawMessage, intents map[string]taskNotificationIntent) bool {
-	for _, field := range []string{"task_cancellation", "task_cancellation_applied", "task_plan", "task_handoff", "task_review", "task_revision"} {
+	for _, field := range []string{"persist", "task_cancellation", "task_cancellation_applied", "task_plan", "task_handoff", "task_review", "task_revision"} {
 		if len(task[field]) > 0 {
 			return false
 		}
@@ -74,6 +74,12 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 		if intent.Status == "queued" {
 			return taskNotificationStatus{Status: "queued", EventID: intent.EventID, Recipient: intent.Recipient}
 		}
+		if kind == "ready" || kind == "persist" {
+			var main map[string]any
+			if json.Unmarshal(body, &main) == nil && persistPaused(main) {
+				return taskNotificationStatus{Status: "pending", Error: "main task paused"}
+			}
+		}
 		if intent.Status == "delivered" || intent.Status == "failed" {
 			return taskNotificationStatus{Status: intent.Status, EventID: intent.EventID, Recipient: intent.Recipient, Error: intent.Error}
 		}
@@ -98,7 +104,7 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 			var latest, status string
 			_ = json.Unmarshal(task["amend_notification"], &latest)
 			_ = json.Unmarshal(task["status"], &status)
-			retired, err := h.taskExecutionSuperseded(ctx, key, task)
+			retired, err := h.checkTaskExecution(ctx, key, task, true)
 			if err != nil {
 				return taskNotificationStatus{Status: "pending", Error: err.Error()}
 			}
@@ -118,7 +124,7 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 			}
 			mainKey := path.Join(path.Dir(path.Dir(key)), intent.Event.MainTaskID, "meta.json")
 			main, plan, _, err := h.readTaskPlan(ctx, mainKey, coordinationString(execution, "task_plan_id"))
-			if err != nil || execution["room_id"] != plan.RoomID || taskStatusIsTerminal(coordinationString(main, "status")) {
+			if err != nil || persistPaused(main) || execution["room_id"] != plan.RoomID || taskStatusIsTerminal(coordinationString(main, "status")) {
 				return taskNotificationStatus{Status: "pending", Error: "assignment task room unavailable"}
 			}
 			if err := h.coordination.ensureTaskPlanWorkerInRoom(ctx, main, plan, coordinationString(execution, "assigned_to")); err != nil {
@@ -339,6 +345,7 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 					_ = h.reconcileTaskCancellation(ctx, key)
 				}
 				if len(task["persist"]) > 0 {
+					h.reconcilePersistPause(ctx, key, body)
 					active[key] = true
 				}
 				if len(task["task_plan"]) > 0 {

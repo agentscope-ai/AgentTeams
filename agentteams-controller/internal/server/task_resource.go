@@ -321,7 +321,7 @@ func publicTaskResource(id, team string, record map[string]any) taskResource {
 		CompletionID: completion.ID, ForceFinishReason: completion.ForceFinishReason, Artifacts: completion.Artifacts,
 		ID: id, Team: team,
 		Kind: coordinationString(record, "task_kind"), Title: taskDisplayTitle(record),
-		Status: coordinationString(record, "status"), AssignedTo: coordinationString(record, "assigned_to"),
+		Status: taskPublicStatus(record), AssignedTo: coordinationString(record, "assigned_to"),
 		AssignmentID: coordinationString(record, "notifyTxn"), ParentTaskID: coordinationString(record, "parent_task_id"),
 		MainTaskID: coordinationString(record, "main_task_id"), ProjectID: coordinationString(record, "project_id"),
 		Spec: coordinationString(record, "spec"), Summary: coordinationString(record, "summary"),

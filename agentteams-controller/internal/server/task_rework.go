@@ -236,6 +236,12 @@ func reworkIntentID(mainID, id string, input taskReworkRequest) string {
 // A reworked execution remains readable as history, but cannot be recovered
 // into an active turn once the main plan points at another execution.
 func (h *ProjectHandler) taskExecutionSuperseded(ctx context.Context, key string, task map[string]json.RawMessage) (bool, error) {
+	return h.checkTaskExecution(ctx, key, task, false)
+}
+
+var errMainPaused = errors.New("main task paused")
+
+func (h *ProjectHandler) checkTaskExecution(ctx context.Context, key string, task map[string]json.RawMessage, requireActive bool) (bool, error) {
 	var mainID, planID string
 	_ = json.Unmarshal(task["task_plan_id"], &planID)
 	_ = json.Unmarshal(task["main_task_id"], &mainID)
@@ -248,6 +254,9 @@ func (h *ProjectHandler) taskExecutionSuperseded(ctx context.Context, key string
 	main, _, _, err := h.readTaskPlan(ctx, path.Join(path.Dir(path.Dir(key)), mainID, "meta.json"), planID)
 	if err != nil {
 		return false, err
+	}
+	if requireActive && persistPaused(main) {
+		return false, errMainPaused
 	}
 	attempt := coordinationMap(coordinationMap(main, "task_attempts"), path.Base(path.Dir(key)))
 	return coordinationString(attempt, "rework_to") != "", nil

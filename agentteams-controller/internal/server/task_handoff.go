@@ -50,7 +50,7 @@ func (h *ProjectHandler) directTaskHandoff(r *http.Request, key string, task map
 	if err != nil || plan.ID == "" || main["status"] != "in_progress" || !taskReviewMembership(main, task) {
 		return false, fmt.Errorf("active main-task assignment required for handoff")
 	}
-	if _, message := h.taskExecutionAdmissionFailure(r.Context(), mainKey, main); message != "" {
+	if _, message := h.taskResultAdmissionFailure(r.Context(), mainKey, main); message != "" {
 		return false, fmt.Errorf("%s", message)
 	}
 	return true, nil

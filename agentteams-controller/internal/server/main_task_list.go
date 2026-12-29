@@ -102,7 +102,8 @@ func (h *ProjectHandler) appendMainTasks(ctx context.Context, tasks []teamTask, 
 						row.Issue = stalledIssue(record, run)
 					}
 				}
-				if watch := coordinationMap(main, "persist"); parent == "" && watch != nil {
+				if watch := persistView(main); parent == "" && watch != nil {
+					row.Status = taskPublicStatus(main)
 					row.Persist = map[string]any{"details": watch["details"]}
 					for _, field := range []string{"mode", "state", "generation", "goal"} {
 						row.Persist[field] = coordinationString(watch, field)

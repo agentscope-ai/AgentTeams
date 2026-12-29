@@ -183,6 +183,11 @@ func (h *ProjectHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := coordinationMap(task, "persist")
+	paused := persistPaused(task)
+	if in.Generation != "" && p["generation"] != in.Generation {
+		writeError(w, 409, "watch changed")
+		return
+	}
 	now := time.Now().UTC()
 	if (in.Deadline != nil || in.MaxTokens != nil) && in.Mode != "follow_up" {
 		writeError(w, 400, "limits require follow_up")
@@ -191,8 +196,8 @@ func (h *ProjectHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 	wake := false
 	switch {
 	case in.Mode == "off":
-		if in.Generation != "" && p["generation"] != in.Generation {
-			writeError(w, 409, "watch changed")
+		if paused && caller.Role == authpkg.RoleTeamLeader && in.Generation != "" {
+			writeError(w, 409, "scheduled checks cannot resume paused tasks")
 			return
 		}
 		clearPersist(task)
@@ -209,6 +214,9 @@ func (h *ProjectHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 		if !persistLabel.MatchString(in.Mode) || len(in.Goal) > 8192 || strings.Contains(in.Goal, "\x00") {
 			writeError(w, 400, "invalid persist configuration")
 			return
+		}
+		if strings.TrimSpace(in.Goal) == "" && paused {
+			in.Goal = coordinationString(p, "goal")
 		}
 		if strings.TrimSpace(in.Goal) == "" {
 			in.Goal = coordinationString(task, "title")
@@ -228,6 +236,10 @@ func (h *ProjectHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 				writeError(w, 400, "maxTokens must be a positive safe integer")
 				return
 			}
+		}
+		if used, ok := nonnegativeMetric(p, "tokensUsed"); ok && budget > 0 && budget <= used {
+			writeError(w, 409, "increase the total budget above reported usage")
+			return
 		}
 		if budget > 0 {
 			if _, err := h.langfuseConfiguration(r.Context()); err != nil {
@@ -339,6 +351,9 @@ func (h *ProjectHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 	h.settledTaskMu.Unlock()
 	if wake {
 		h.flushTaskNotification(r.Context(), key, "persist")
+	}
+	if paused && !persistPaused(task) && task["task_plan"] != nil {
+		_ = h.reconcileTaskPlan(r.Context(), key)
 	}
 	httputil.WriteJSON(w, 200, map[string]any{"ok": true, "task": publicTaskResource(id, team, task)})
 }

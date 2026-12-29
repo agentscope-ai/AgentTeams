@@ -421,7 +421,10 @@ func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg
 			if !recoveryStatus(task) || !taskAssignedTo(task, owners...) {
 				continue
 			}
-			superseded, err := h.project.taskExecutionSuperseded(ctx, key, task)
+			superseded, err := h.project.checkTaskExecution(ctx, key, task, requiresActiveTask(task))
+			if errors.Is(err, errMainPaused) {
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -507,7 +510,11 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		writeError(w, 409, "task is not recoverable")
 		return
 	}
-	if superseded, err := h.project.taskExecutionSuperseded(r.Context(), key, task); err != nil {
+	starting := (input.Action == "claim" || input.Action == "resume_interrupted") && requiresActiveTask(task)
+	if superseded, err := h.project.checkTaskExecution(r.Context(), key, task, starting); errors.Is(err, errMainPaused) {
+		writeError(w, 409, err.Error())
+		return
+	} else if err != nil {
 		writeError(w, 503, "main task plan unavailable")
 		return
 	} else if superseded {

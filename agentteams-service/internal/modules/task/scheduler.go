@@ -207,6 +207,13 @@ func (s *Scheduler) Tick(ctx context.Context) (SchedulerStats, error) {
 		} else if paused {
 			continue
 		}
+		if l.TaskID != "" {
+			if paused, err := s.Store.taskPersistPaused(ctx, l.TaskID); err != nil {
+				return stats, err
+			} else if paused {
+				continue
+			}
+		}
 		spec, err := parseTrigger(l.Trigger, l.MinIntervalSec)
 		if err != nil {
 			continue
@@ -254,6 +261,15 @@ func (s *Scheduler) Tick(ctx context.Context) (SchedulerStats, error) {
 			return stats, err
 		} else if paused {
 			continue
+		}
+		// Persist fence: a task-bound loop never dispatches while its main
+		// task is Persist-paused; pending occurrences stay pending.
+		if l.TaskID != "" {
+			if paused, err := s.Store.taskPersistPaused(ctx, l.TaskID); err != nil {
+				return stats, err
+			} else if paused {
+				continue
+			}
 		}
 		// A4 (13/30 section 6): a task-bound loop never replays a wake once
 		// its task is terminal; end it instead of dispatching.

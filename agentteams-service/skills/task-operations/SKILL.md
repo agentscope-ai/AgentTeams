@@ -57,6 +57,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `project.rooms` | GET | `/api/v1/projects/{id}/rooms` | get/project | no | List a project room bindings (uid or key addressed) |
 | `project.unbindRoom` | DELETE | `/api/v1/projects/{id}/rooms/{roomId}` | delete/project | yes | Unbind one Matrix room from the project (idempotent 404 when not bound) |
 | `task.accept` | POST | `/api/v1/tasks/{id}/accept` | update/task | yes | Accept submitted work |
+| `task.amend` | POST | `/api/v1/tasks/{id}/amend` | update/task | yes | Amend title/description/priority (task/v1) |
 | `task.approvals.request` | POST | `/api/v1/tasks/{id}/approvals` | update/task | yes | Request a restore approval |
 | `task.artifacts` | GET | `/api/v1/tasks/{id}/artifacts` | get/task | no | List task artifacts |
 | `task.artifacts.register` | POST | `/api/v1/tasks/{id}/artifacts` | update/task | yes | Register an artifact reference (sha256 required) |
@@ -64,6 +65,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `task.attention.list` | GET | `/api/v1/tasks/{id}/attention` | read/task | no | List attention records and stall counts |
 | `task.attention.request` | POST | `/api/v1/tasks/{id}/attention` | update/task | yes | Raise or resolve an attention loop (one open loop per kind) |
 | `task.attention.resolve` | POST | `/api/v1/tasks/{id}/attention/resolve` | update/task | yes | Close the latest pending attention record with a structured human answer |
+| `task.begin` | POST | `/api/v1/tasks/{id}/begin` | update/task | yes | Begin a task (task/v1 alias of start) |
 | `task.block` | POST | `/api/v1/tasks/{id}/block` | update/task | yes | Block a task with an optional unblock condition |
 | `task.cancel` | POST | `/api/v1/tasks/{id}/cancel` | update/task | yes | Cancel a task |
 | `task.checklist.get` | GET | `/api/v1/tasks/{id}/checklist` | read/task | no | Read the task checklist entries with the denormalized done/total counters and the current task version (for the If-Match CAS gate on write) |
@@ -75,9 +77,16 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `task.claim` | POST | `/api/v1/tasks/{id}/claim` | update/task | yes | Claim a task lease |
 | `task.complete` | POST | `/api/v1/tasks/{id}/complete` | update/task | yes | Complete an in-progress task with its final report and artifacts (S4 D5) |
 | `task.create` | POST | `/api/v1/tasks` | create/task | yes | Create a task in a project |
+| `task.files.get` | GET | `/api/v1/tasks/{id}/files/{artifact_id}` | get/task | yes | Get one task file (task/v1 files_get/files_read alias) |
+| `task.files.list` | GET | `/api/v1/tasks/{id}/files` | list/task | yes | List task files (task/v1 alias of artifacts) |
+| `task.files.put` | POST | `/api/v1/tasks/{id}/files` | create/task | yes | Register a task file (task/v1 files_put alias) |
+| `task.force_finish` | POST | `/api/v1/tasks/{id}/force_finish` | update/task | yes | Force-finish a task (task/v1 alias of complete) |
 | `task.get` | GET | `/api/v1/tasks/{id}` | get/task | no | Get one task |
 | `task.list` | GET | `/api/v1/tasks` | list/task | no | List tasks (project_uid required for non-admin) |
 | `task.meta_commit` | PUT | `/api/v1/tasks/{id}/meta` | update/task | yes | CAS commit of the full task meta document (S4 D4; typed fields extracted, residual stored in tasks.metadata_json, response is the taskView with the new version + ETag) |
+| `task.persist.active` | GET | `/api/v1/tasks/persist/active` | list/task | yes | List runnable Persist watches |
+| `task.persist.set` | POST | `/api/v1/tasks/{id}/persist` | update/task | yes | Set the Persist watch (upstream #2095) |
+| `task.plan` | POST | `/api/v1/tasks/{id}/plan` | update/task | yes | Store the task plan document (task/v1 plan) |
 | `task.prepare` | POST | `/api/v1/tasks/{id}/prepare` | update/task | yes | planned -> prepared |
 | `task.progress` | POST | `/api/v1/tasks/{id}/progress` | update/task | yes | Record a progress report on an assigned or in_progress task |
 | `task.reassign` | POST | `/api/v1/tasks/{id}/reassign` | update/task | yes | Change the assignee with a version CAS |
@@ -92,6 +101,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `task.review_gate.get` | GET | `/api/v1/tasks/{id}/review-gate` | read/task | no | Read the gate state (status, round, budget, reviewers, vote history) |
 | `task.review_gate.start` | POST | `/api/v1/tasks/{id}/review-gate/start` | write/task | yes | Open the next review round; escalates to admin when the budget is exhausted |
 | `task.review_gate.vote` | POST | `/api/v1/tasks/{id}/review-gate/votes` | write/task | yes | Cast a gate vote; the first cast of the round settles it (first-cast-decides) |
+| `task.rework` | POST | `/api/v1/tasks/{id}/rework` | update/task | yes | Rework a submitted task (task/v1 alias of reject) |
 | `task.start` | POST | `/api/v1/tasks/{id}/start` | update/task | yes | Move a task to in_progress |
 | `task.submit` | POST | `/api/v1/tasks/{id}/submit` | update/task | yes | Submit work with a submission id |
 | `task.timeline` | GET | `/api/v1/tasks/{id}/timeline` | get/task | no | Task event timeline |

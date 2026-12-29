@@ -1,14 +1,5 @@
 #!/usr/bin/env python3
-"""Integration tests for AgentTeams Task-Trace correlation.
-
-Uses a real OTel SDK (TracerProvider + InMemorySpanExporter) together with
-the TeamHarness MCP server to verify that ``agentteams.task.id`` and
-``agentteams.project.id`` appear on exported spans at every stage of the task
-lifecycle:  delegate → ack → tool calls → submit → post-submit.
-
-Prerequisites:
-    pip install opentelemetry-api opentelemetry-sdk
-"""
+"""Observe prepared and active Task contexts through the real tracing SDK."""
 
 from __future__ import annotations
 
@@ -36,7 +27,6 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 TRACE_MODULE_PATH = (
     REPO_ROOT / "qwenpaw/adapters/teamharness" / "task_trace.py"
 )
-SERVER_MODULE_PATH = REPO_ROOT / "plugins" / "teamharness" / "mcp" / "server.py"
 
 
 def _load_module(name: str, path: Path):
@@ -105,70 +95,6 @@ def otel_env(tmp_path: Path):
     provider.shutdown()
 
 
-@pytest.fixture()
-def mcp_server(otel_env):
-    """Load the TeamHarness MCP server module with env configured for the
-    test workspace.  Patches _sync_task / _pull_task to avoid real MinIO calls.
-    """
-    old_env = {}
-    env_overrides = {
-        "QWENPAW_WORKING_DIR": str(otel_env.workspace.parent.parent),
-        "AGENTTEAMS_WORKER_NAME": "worker-a",
-        # Simulate a configured Matrix environment (unreachable URL is fine —
-        # the automatic assignment notification is patched below).
-        "AGENTTEAMS_MATRIX_URL": "http://127.0.0.1:1",
-        "AGENTTEAMS_WORKER_MATRIX_TOKEN": "test-token",
-    }
-    env_clear = [
-        "COPAW_WORKING_DIR",
-        "TEAMHARNESS_RUNTIME_CONFIG",
-        "TEAMHARNESS_SHARED_DIR",
-        "AGENTTEAMS_SHARED_STORAGE_PREFIX",
-        "AGENTTEAMS_MATRIX_USER_ID",
-        # AGENTTEAMS_AGENT_ROLE shadows arguments["role"] inside _role()
-        # and would silently downgrade delegate/leader tests (which pass
-        # role="leader" via arguments) to a non-leader, making the
-        # notification path a no-op and delegate_result["ok"] False.
-        # Clear it so arguments wins.
-        "AGENTTEAMS_AGENT_ROLE",
-    ]
-    for k, v in env_overrides.items():
-        old_env[k] = os.environ.get(k)
-        os.environ[k] = v
-    for k in env_clear:
-        old_env[k] = os.environ.get(k)
-        os.environ.pop(k, None)
-
-    server = _load_module("teamharness_mcp_server_integ", SERVER_MODULE_PATH)
-
-    # Stub out MinIO sync operations — we only care about local meta.json changes
-    server._sync_task = lambda *a, **kw: True
-    server._pull_task = lambda *a, **kw: True
-    server._sync_project = lambda *a, **kw: True
-    # The authoritative project pull must succeed so mutating actions do not
-    # take the retryable pull-failure path (this fixture has no real MinIO).
-    server._pull_project = lambda *a, **kw: True
-    # Room-membership validation would otherwise hit the unreachable Matrix
-    # URL configured below (AGENTTEAMS_MATRIX_URL=http://127.0.0.1:1).
-    server._validate_assignee_membership = lambda *a, **kw: {"ok": True}
-    # The automatic delegate_task notification must succeed (no real Matrix
-    # server in this unit-test fixture) so the delegation commits assigned.
-    server._send_delegate_notification = lambda *a, **kw: {
-        "sent": True,
-        "eventId": "$fake-delegate",
-        "roomId": "!worker-room:m.org",
-        "assignee": "worker-a",
-    }
-
-    yield server
-
-    for k, v in old_env.items():
-        if v is None:
-            os.environ.pop(k, None)
-        else:
-            os.environ[k] = v
-
-
 # ===================================================================
 # Helpers
 # ===================================================================
@@ -210,35 +136,12 @@ def _write_task(workspace: Path, task_id: str, meta: dict, *, write_project: boo
     )
 
 
-def _write_project(workspace: Path, project_id: str, meta: dict) -> None:
-    project_dir = workspace / "shared" / "projects" / project_id
-    project_dir.mkdir(parents=True, exist_ok=True)
-    (project_dir / "meta.json").write_text(
-        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8",
-    )
-
-
 def _spans_with_task(exporter: InMemorySpanExporter, task_id: str):
     """Return exported spans that carry the given agentteams.task.id."""
     return [
         s for s in exporter.get_finished_spans()
         if s.attributes and s.attributes.get("agentteams.task.id") == task_id
     ]
-
-
-def _spans_without_task(exporter: InMemorySpanExporter):
-    """Return exported spans that do NOT carry agentteams.task.id."""
-    return [
-        s for s in exporter.get_finished_spans()
-        if not s.attributes or "agentteams.task.id" not in s.attributes
-    ]
-
-
-def _mcp_call(server, name: str, arguments: dict) -> dict:
-    """Call a TeamHarness MCP tool and return the parsed JSON payload."""
-    result = server.call_tool(name, arguments)
-    text = result["content"][0]["text"]
-    return json.loads(text)
 
 
 @contextmanager
@@ -299,55 +202,6 @@ class TestBeforeAck:
         assert tagged[0].attributes["agentteams.project.id"] == "p1"
 
 
-class TestAckTask:
-    """After ack_task changes meta.json to in_progress, spans get attributes."""
-
-    def test_spans_after_ack_carry_task_attrs(self, otel_env, mcp_server) -> None:
-        ws = otel_env.workspace
-        project_id = "proj-integ"
-        task_id = "task-integ"
-
-        _write_project(ws, project_id, {
-            "project_id": project_id,
-            "tasks": [{"task_id": task_id, "status": "assigned"}],
-        })
-        _write_task(ws, task_id, {
-            "task_id": task_id,
-            "project_id": project_id,
-            "room_id": "!room:m.org",
-            "status": "assigned",
-            "spec_path": f"shared/tasks/{task_id}/spec.md",
-        })
-        spec_dir = ws / "shared" / "tasks" / task_id
-        (spec_dir / "spec.md").write_text("do something", encoding="utf-8")
-
-        # Simulate: Agent's Entry span starts
-        with _room(otel_env.trace_mod, "!room:m.org"):
-            with otel_env.tracer.start_as_current_span("enter_ai_application_system"):
-                # Agent calls ack_task via MCP — this changes meta.json to in_progress
-                with otel_env.tracer.start_as_current_span("mcp-tool-call"):
-                    payload = _mcp_call(mcp_server, "taskflow", {
-                        "workspaceDir": str(ws),
-                        "action": "ack_task",
-                        "role": "worker",
-                        "payload": {"taskId": task_id},
-                    })
-                    assert payload["ok"] is True
-                    assert payload["task"]["status"] == "in_progress"
-
-                # Subsequent work stays as child spans; only the entry span is tagged.
-                with otel_env.tracer.start_as_current_span("llm-call-post-ack"):
-                    pass
-                with otel_env.tracer.start_as_current_span("tool-call-filesync"):
-                    pass
-
-        # Verify: the entry span carries the assigned task context.
-        tagged = _spans_with_task(otel_env.exporter, task_id)
-        assert len(tagged) == 1
-        assert tagged[0].name == "enter_ai_application_system"
-        assert tagged[0].attributes["agentteams.project.id"] == project_id
-
-
 class TestDuringWork:
     """The per-turn entry span carries task attributes during work."""
 
@@ -400,168 +254,6 @@ class TestDuringWork:
         tagged = _spans_with_task(otel_env.exporter, "deep-task")
         assert len(tagged) == 1
         assert tagged[0].name == "enter_ai_application_system"
-
-
-class TestSubmitTask:
-    """The submit turn is still tagged; subsequent turns are not."""
-
-    def test_submit_turn_tagged_and_next_turn_clean(self, otel_env, mcp_server) -> None:
-        ws = otel_env.workspace
-        project_id = "proj-submit"
-        task_id = "task-submit"
-
-        _write_project(ws, project_id, {
-            "project_id": project_id,
-            "tasks": [{"task_id": task_id, "status": "in_progress"}],
-        })
-        _write_task(ws, task_id, {
-            "task_id": task_id,
-            "project_id": project_id,
-            "room_id": "!room:m.org",
-            "status": "in_progress",
-            "spec_path": f"shared/tasks/{task_id}/spec.md",
-        })
-
-        # --- Submit turn ---
-        with _room(otel_env.trace_mod, "!room:m.org"):
-            with otel_env.tracer.start_as_current_span("enter_ai_application_system"):
-                # Entry span is created BEFORE submit — task is still in_progress
-                with otel_env.tracer.start_as_current_span("mcp-submit"):
-                    submit_result = _mcp_call(mcp_server, "taskflow", {
-                        "workspaceDir": str(ws),
-                        "action": "submit_task",
-                        "role": "worker",
-                        "payload": {
-                            "taskId": task_id,
-                            "summary": "done",
-                            "status": "SUCCESS",
-                            "deliverables": [f"shared/tasks/{task_id}/output.md"],
-                        },
-                    })
-                    assert submit_result["ok"] is True
-
-        # Verify: submit turn entry span is tagged
-        submit_spans = _spans_with_task(otel_env.exporter, task_id)
-        assert len(submit_spans) >= 1
-        entry_names = {s.name for s in submit_spans}
-        assert "enter_ai_application_system" in entry_names
-
-        otel_env.exporter.clear()
-
-        # --- Next turn (after submit) ---
-        with _room(otel_env.trace_mod, "!room:m.org"):
-            with otel_env.tracer.start_as_current_span("enter_ai_application_system"):
-                with otel_env.tracer.start_as_current_span("idle-work"):
-                    pass
-
-        post_spans = otel_env.exporter.get_finished_spans()
-        for span in post_spans:
-            assert "agentteams.task.id" not in (span.attributes or {}), \
-                f"span '{span.name}' should NOT have task attributes after submit"
-
-
-class TestFullLifecycle:
-    """End-to-end: delegate → ack → work → submit → idle."""
-
-    def test_delegate_ack_work_submit_idle(self, otel_env, mcp_server) -> None:
-        ws = otel_env.workspace
-        project_id = "proj-e2e"
-        task_id = "task-e2e"
-
-        # --- Phase 1: Manager delegates task (leader role) ---
-        _write_project(ws, project_id, {
-            "project_id": project_id,
-            "source_room_id": "!team:m.org",
-            "tasks": [{"task_id": task_id, "status": "ready"}],
-        })
-
-        with otel_env.tracer.start_as_current_span("manager-delegate"):
-            delegate_result = _mcp_call(mcp_server, "taskflow", {
-                "workspaceDir": str(ws),
-                "action": "delegate_task",
-                "role": "leader",
-                "payload": {
-                    "projectId": project_id,
-                    "taskId": task_id,
-                    "roomId": "!worker-room:m.org",
-                    "assignedTo": "@worker-a:m.org",
-                    "spec": "Build the feature",
-                },
-            })
-            assert delegate_result["ok"] is True
-
-        # At this point task status is "assigned" — no spans should be tagged
-        delegate_spans = otel_env.exporter.get_finished_spans()
-        for span in delegate_spans:
-            assert "agentteams.task.id" not in (span.attributes or {})
-
-        otel_env.exporter.clear()
-
-        # --- Phase 2: Worker acks task ---
-        with _room(otel_env.trace_mod, "!worker-room:m.org"):
-            with otel_env.tracer.start_as_current_span("enter_ai_application_system"):
-                _mcp_call(mcp_server, "taskflow", {
-                    "workspaceDir": str(ws),
-                    "action": "ack_task",
-                    "role": "worker",
-                    "payload": {"taskId": task_id},
-                })
-
-                # Post-ack work
-                with otel_env.tracer.start_as_current_span("post-ack-work"):
-                    pass
-
-        ack_tagged = _spans_with_task(otel_env.exporter, task_id)
-        assert len(ack_tagged) == 1
-        otel_env.exporter.clear()
-
-        # --- Phase 3: Worker performs multiple work turns ---
-        for i in range(3):
-            with _room(otel_env.trace_mod, "!worker-room:m.org"):
-                with otel_env.tracer.start_as_current_span("enter_ai_application_system"):
-                    with otel_env.tracer.start_as_current_span(f"llm-{i}"):
-                        pass
-
-        work_spans = otel_env.exporter.get_finished_spans()
-        assert len(work_spans) == 6
-        tagged_work_spans = _spans_with_task(otel_env.exporter, task_id)
-        assert len(tagged_work_spans) == 3
-        for span in tagged_work_spans:
-            assert span.name == "enter_ai_application_system"
-            assert span.attributes["agentteams.task.id"] == task_id
-            assert span.attributes["agentteams.project.id"] == project_id
-        otel_env.exporter.clear()
-
-        # --- Phase 4: Worker submits ---
-        with _room(otel_env.trace_mod, "!worker-room:m.org"):
-            with otel_env.tracer.start_as_current_span("enter_ai_application_system"):
-                submit_result = _mcp_call(mcp_server, "taskflow", {
-                    "workspaceDir": str(ws),
-                    "action": "submit_task",
-                    "role": "worker",
-                    "payload": {
-                        "taskId": task_id,
-                        "summary": "feature built",
-                        "status": "SUCCESS",
-                        "deliverables": [f"shared/tasks/{task_id}/feature.py"],
-                    },
-                })
-                assert submit_result["ok"] is True
-
-        submit_tagged = _spans_with_task(otel_env.exporter, task_id)
-        assert any(s.name == "enter_ai_application_system" for s in submit_tagged)
-        otel_env.exporter.clear()
-
-        # --- Phase 5: Post-submit idle --- no task attributes
-        with _room(otel_env.trace_mod, "!worker-room:m.org"):
-            with otel_env.tracer.start_as_current_span("enter_ai_application_system"):
-                with otel_env.tracer.start_as_current_span("health-check"):
-                    pass
-
-        idle_spans = otel_env.exporter.get_finished_spans()
-        assert len(idle_spans) == 2
-        for span in idle_spans:
-            assert "agentteams.task.id" not in (span.attributes or {})
 
 
 class TestRegisterViaRealProvider:

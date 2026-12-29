@@ -15,7 +15,6 @@ component check: it does not claim full gateway or MCP acceptance.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -31,13 +30,15 @@ EXPECTED_SKILLS = {
     "communication",
     "file-sharing",
     "find-skills",
+    "gateway-management",
     "mcporter",
     "organization",
+    "task-management",
     "project-management",
+    "resource-management",
     "roomflow",
+    "task-diagnosis",
     "team-coordination",
-    "task-delegation",
-    "task-execution",
 }
 
 _hermes_root = os.environ.get("HERMES_416_ROOT") or "/tmp/hermes-416"

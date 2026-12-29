@@ -48,15 +48,9 @@ skills:
     - id: project-management
       path: skills/team/project-management
       roles: [leader]
-    - id: task-delegation
-      path: skills/team/task-delegation
-      roles: [leader]
     - id: task-management
       path: skills/team/task-management
-      roles: [leader]
-    - id: task-execution
-      path: skills/team/task-execution
-      roles: [worker, remote-member]
+      roles: [leader, worker, manager, remote-member]
 mcp:
   servers:
     - id: teamharness

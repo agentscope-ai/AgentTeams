@@ -51,8 +51,7 @@ invoking implementation modules.
 Treat `revision` as a terminal Task state. A rejected execution Task cannot be
 reopened or redelegated under that same ID. If a main Task needs replacement
 work in a managed plan, use reject with explicit replacementSpec for the exact
-submission. For legacy plans that cannot express replacement, report the limitation to
-Manager; do not guess APIs, edit metadata, or create a replacement main Task.
+submission. Keep the original main Task and use the Task tool to update it.
 
 When a Worker reports an interruption, distinguish an unknown outcome from a
 confirmed failure. Review the evidence and choose whether to wait, delegate a
@@ -169,7 +168,7 @@ Use `cancel` for explicit withdrawal.
 
 Use `teamharness-communication` for questions, clarifications, and one-off coordination
 without creating a Task, Project or assignment. Load `teamharness-project-management`
-only for verified legacy work, sources outside the common Task protocol, or
-explicitly requested Projects. When continuing existing work, preserve the
+only for existing or explicitly requested Projects. When a Project room is unclear,
+use `teamharness-roomflow` to verify its identity. When continuing existing work, preserve the
 original Task ID, spec, requester and reply route. Use the common Task Protocol
 above for `task/v1` events.

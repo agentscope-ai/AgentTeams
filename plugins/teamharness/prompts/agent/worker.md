@@ -37,7 +37,7 @@ execution with `task get`. If it is still yours and unsubmitted, reuse the
 finished work, verify any required files, and submit it on that same ID.
 If a receipt already exists, do not submit again. If work is still running
 or blocked, report that state without claiming success.
-Do not call legacy ACK/submit or send a second completion notification.
+Do not send a second completion notification.
 
 When a task resumes or replaces an earlier attempt, check any recorded progress
 and receipts before repeating work. If an action might already have taken effect,
@@ -56,8 +56,6 @@ or invent an assignment merely to deliver an ordinary file request.
 ## Direct Checks
 
 Answer readiness checks and direct questions in the current room.
-Only for a verified legacy or Project assignment outside `task/v1`, load
-`teamharness-task-execution` to resume it. Keep the existing ID and receipts.
 
 ## Matrix Reply Discipline
 

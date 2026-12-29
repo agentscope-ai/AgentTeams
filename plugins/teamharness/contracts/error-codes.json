@@ -15,11 +15,6 @@
       "hint": "projectId must reference an existing shared/projects/{projectId}/meta.json; resolve_project recovers the project from a taskId"
     },
     {
-      "code": "task_already_exists",
-      "message": "task already exists",
-      "hint": "task ids are stable anchors; delegate a different task or reuse the existing one"
-    },
-    {
       "code": "project_already_exists",
       "message": "project already exists",
       "hint": "project ids are unique; create_project generates a fresh id"
@@ -38,41 +33,6 @@
       "code": "accept_task_result_requires_leader",
       "message": "accept_task_result requires leader role",
       "hint": "result acceptance is reserved for the trusted Leader"
-    },
-    {
-      "code": "delegate_task_requires_leader",
-      "message": "delegate_task requires leader role",
-      "hint": "only the Leader assigns work"
-    },
-    {
-      "code": "cancel_task_requires_leader",
-      "message": "cancel_task requires leader role",
-      "hint": "only the Leader cancels tasks"
-    },
-    {
-      "code": "check_task_requires_leader",
-      "message": "check_task requires leader role",
-      "hint": "only the Leader inspects submitted results"
-    },
-    {
-      "code": "ack_task_requires_worker",
-      "message": "ack_task requires worker or remote-member role",
-      "hint": "only the assigned worker/remote member acknowledges a task"
-    },
-    {
-      "code": "submit_task_requires_worker",
-      "message": "submit_task requires worker or remote-member role",
-      "hint": "only the assigned worker/remote member submits a result"
-    },
-    {
-      "code": "report_progress_requires_worker",
-      "message": "report_progress requires worker or remote-member role",
-      "hint": "only the assigned worker/remote member reports progress"
-    },
-    {
-      "code": "request_attention_requires_worker_or_leader",
-      "message": "request_attention requires worker, leader, or remote-member role",
-      "hint": "attention may be raised by any working member or the leader"
     },
     {
       "code": "message_tool_blocked",
@@ -98,16 +58,6 @@
       "code": "accept_requires_submission_identity",
       "message": "accept_task_result requires a submission identity",
       "hint": "the submitted task meta must carry submission_id before acceptance"
-    },
-    {
-      "code": "submission_conflict",
-      "message": "submit_task conflicts with existing submission",
-      "hint": "a result was already submitted for this task state; do not resubmit"
-    },
-    {
-      "code": "cancellation_conflict",
-      "message": "cancel_task conflicts with existing cancellation",
-      "hint": "the task was already cancelled; a committed-cancellation retry with the matching reason stays ok"
     },
     {
       "code": "result_digest_mismatch",
@@ -140,24 +90,9 @@
       "hint": "the loop's task mapping disagrees with the task meta identity; align project.loop.task_id before plan_loop"
     },
     {
-      "code": "legacy_resubmit_blocked",
-      "message": "legacy submitted task has no submission identity and cannot be resubmitted",
-      "hint": "pre-identity legacy submissions are adopted once and never resubmitted"
-    },
-    {
       "code": "sync_failed",
       "message": "state persisted locally but shared-storage sync failed; retry to complete",
       "hint": "retryable; the local state is already advanced, the retry completes the shared-storage projection"
-    },
-    {
-      "code": "assignment_sync_failed",
-      "message": "task assigned but shared-storage sync failed; retry to complete",
-      "hint": "retryable; the idempotent retry (assigned + eventId) finishes the assignment"
-    },
-    {
-      "code": "task_files_publish_failed",
-      "message": "failed to publish task files to shared storage",
-      "hint": "retryable; the task stays prepared, so a retry cannot produce a duplicate assignment"
     },
     {
       "code": "room_membership_validation_failed",
@@ -207,7 +142,7 @@
     {
       "code": "unknown_tool",
       "message": "unknown_tool",
-      "hint": "the MCP server exposes health, message, roomflow, filesync, artifact, projectflow, taskflow"
+      "hint": "Use tools/list to discover the operations available to your runtime role."
     },
     {
       "code": "forbidden_tool",
@@ -215,44 +150,14 @@
       "hint": "the tool is not available to the caller's role (see team-protocol.json message_tool)"
     },
     {
-      "code": "cancel_reason_required",
-      "message": "reason is required",
-      "hint": "cancellation is durable and audited; it always carries a reason"
-    },
-    {
-      "code": "attention_kind_invalid",
-      "message": "kind must be one of approval, decision, escalation, other",
-      "hint": "request_attention kinds are approval | decision | escalation | other"
-    },
-    {
       "code": "iteration_exceeds_max",
       "message": "currentIteration cannot exceed maxIterations",
       "hint": "the loop plan's currentIteration must stay within maxIterations"
     },
     {
-      "code": "task_id_not_in_project",
-      "message": "taskId must belong to projectId",
-      "hint": "create_quick_project ties the generated task to the generated project"
-    },
-    {
       "code": "target_must_be_room",
       "message": "target must be a Matrix room target such as room:!room:domain",
       "hint": "messages target Matrix rooms, not users or role names"
-    },
-    {
-      "code": "missing_decision_class",
-      "message": "decision_class is required (r1..r6, see contracts/decision-classes.json)",
-      "hint": "W2 protocol guard (protocol.enforce on): delegate_task must carry payload.decisionClass r1..r6"
-    },
-    {
-      "code": "unknown_decision_class",
-      "message": "decision_class must be one of r1, r2, r3, r4, r5, r6 (see contracts/decision-classes.json)",
-      "hint": "W2 protocol guard: the decision classes are r1..r6; an absent field reads as r4"
-    },
-    {
-      "code": "self_review_forbidden",
-      "message": "reviewer must differ from submitted_by",
-      "hint": "W2 review gate: the reviewer (role:account) must not be the same identity or account as the submitting identity"
     },
     {
       "code": "review_not_passed",
@@ -263,11 +168,6 @@
       "code": "approval_required",
       "message": "r1 task result requires a resolved approval record before it can be decided",
       "hint": "W2 accept gate: resolve an attention record of kind=approval before deciding an r1 result"
-    },
-    {
-      "code": "frozen_unfreeze_requires_approval",
-      "message": "task is frozen; only a resolved approval record (kind=approval) can unfreeze it",
-      "hint": "W2 stall chain: the task reached decision_status frozen (3 unanswered stalls); resolve the open approval record to unfreeze"
     }
   ]
 }

@@ -1,6 +1,6 @@
 ---
 name: teamharness-project-management
-description: "Use as Leader for explicitly requested Projects, existing Project DAG and Loop work, and legacy Task flows. For managed task/v1 work, use the Task Collaboration skill."
+description: "Use as Leader for explicitly requested Projects and existing DAG and Loop records. Use Task Collaboration for execution."
 ---
 
 # Project Management
@@ -22,36 +22,16 @@ These commands use your Controller identity. You cannot archive private chats,
 ordinary groups or Team rooms, and your Leader role cannot delete task rooms.
 Keep historical messages available through the existing conversation history.
 
-## Existing legacy plans
+## Project boundaries
 
-Answer ordinary direct replies without creating durable Task or Project state.
-For ordinary team work, use `teamharness-task-management` and the `task` tool.
-Reuse the registered main Task ID and original request with `plan`. Only create
-a Project when the user explicitly requests one.
+Keep ordinary direct replies in the current conversation. Use
+`teamharness-task-management` for all Worker execution. A Project plan
+records dependencies and progress. Its ready nodes do not assign work.
 
-If you need to finish an existing legacy plan or a Project node, load
-`mcporter` for compatibility calls. Preserve the original main Task ID, room,
-ownership, requester route and accepted work. Use `advance_task` only to
-dispatch ready nodes already persisted in that legacy plan.
-
-On `task_submitted`, use your runtime-prepared check_task receipt, review the
-exact submission, and call `taskflow accept_task_result` with
-`{mainTaskId, taskId, submissionId, resultStatus, accepted}`. Submission alone
-never unlocks dependencies. The task system dispatches newly ready subtasks
-only after your acceptance. Preserve independent QA and required boundary checks.
-
-When the final acceptance receipt returns `mainTaskReady` and `nextAction`,
-continue from that authoritative receipt directly; do not wait for another
-callback merely to repeat it. Otherwise resume on `main_task_ready`. Verify the
-whole original request using accepted results,
-then call `taskflow complete_task` with `{taskId, report}`. This saves the final
-report under `shared/tasks/{main-task-id}/result.md`, completes only that main
-Task and notifies its original source. Do not repeat testing or write accepted
-Worker outputs. Inspect requesterNotification; do not send a duplicate report.
-
-For explicit Project work and existing manual DAG/Loop plans, use the legacy
-Project operations below. A Loop's iteration rules remain unchanged; do not
-replace an iterative plan with finite automatic completion.
+For manual Project Work from a DingTalk group, Matrix DM, or other source room,
+`teamharness-roomflow` owns task-room creation. Use `teamharness-communication`
+to send the PROJECT_REQUESTED handoff and stop in the source room.
+Do not call `create_project` in the source session. Resume in the Task room.
 
 ## Project Files
 
@@ -111,59 +91,6 @@ JSON string.
 Use these creation operations only when the user explicitly requested a Project.
 Ordinary team tasks use the common Task tool, even when they have multiple members.
 
-When API coordination is enabled and every execution task can be specified up
-front, set `dispatchMode: "automatic"` on `start_project` and include `spec` and
-`assignedTo` on every leaf. After you check and accept a result, the task system
-dispatches newly ready leaves using the stored plan. Do not send duplicate
-assignment messages or call `delegate_task` again. Submitted results do not
-unlock dependencies. Use normal manual planning when later specs require a new
-Human decision; do not invent those decisions to enable automatic dispatch.
-
-Put the shared original request and acceptance criteria once in
-`start_project.payload.spec`. The tool materializes it in every execution
-leaf's stored spec; each Worker receives the full contract in its ACK without
-an extra context lookup. Keep each leaf's `spec` concise: its own assignment,
-required input paths and output paths. Do not repeat the shared contract in
-every leaf. Do not put role-specific requirements in the common request. Reference accepted upstream
-artifacts instead of copying their contents into every downstream spec. Do not
-repeat task protocol, status report templates or CLI instructions in specs;
-the runtime already supplies those. Scale the plan to the request rather than
-expanding a small function into a long implementation document. For report-only
-work, use the task's canonical `result.md` as the report instead of requiring a
-second document with the same findings. Preserve any filename or separate
-artifact explicitly requested by the user. Workers can save the full report
-with `submit_task.resultMarkdown` in the submission call.
-
-Add a dependency only when the task actually consumes that predecessor's
-output or the requester requires the order. Role order alone is not a data
-dependency. When the original request already fixes inputs, outputs and
-acceptance criteria, analysis and implementation can independently use that
-same contract; make QA consume both accepted outputs. If analysis must resolve
-an ambiguity or choose the contract, implementation must wait for it. Never
-invent parallelism across a real prerequisite. Implementation documentation and independent QA can
-both use the accepted implementation in parallel; only make documentation wait
-for QA when its requested content needs the QA result. Final acceptance still
-requires all required branches to finish.
-
-For an explicitly requested Project whose initial owners and acceptance criteria are known, use
-`start_project` in the source session. It reuses the existing room creation,
-plan validation and delegation operations in one call; you do not send a
-`PROJECT_REQUESTED` self-trigger for this path. Supply the normal
-`create_project` fields, a safe explicit `projectId`, and `tasks`. Each initially
-ready leaf needs `assignedTo` and a bounded `spec`; later tasks can wait for
-their accepted inputs. Runtime-roster names or full Matrix IDs identify owners.
-
-```json
-{"action":"start_project","payload":{"projectId":"delivery-001","title":"Bounded delivery","source":"matrix","sourceRoomId":"!source:matrix.local","requester":"@requester:matrix.local","replyRoute":{"channel":"matrix","target_session":"!coordinator:matrix.local","target_user":"@coordinator:matrix.local"},"tasks":[{"taskId":"delivery-001-analysis","assignedTo":"@analyst:matrix.local","spec":"Describe the requested behavior and acceptance cases. Submit requirements.md under your task directory."},{"taskId":"delivery-001-implementation","assignedTo":"@developer:matrix.local","dependsOn":["delivery-001-analysis"],"spec":"Implement the accepted requirements under your task directory and submit code plus verification evidence."}]}}
-```
-
-After successful initial assignments, end the source turn with `NO_REPLY`.
-Worker completion events wake you in the returned task room. An exact retry
-reuses the plan and preserves accepted/assigned work. A partial failure returns
-the room, project and assignment receipts; resolve the reported failure rather
-than create a second plan. The existing explicit room/self-trigger flow remains
-available when the request needs further planning in its task room.
-
 ## Manual and Loop reference
 
 For the explicit manual workflow, create the project before planning tasks:
@@ -188,8 +115,7 @@ For the explicit manual workflow, create the project before planning tasks:
 This creates `meta.json` and `plan.md`.
 When the initial DAG is already known, include its `tasks` array in this
 same `create_project` payload (using the `plan_dag` task fields). The tool
-validates and saves the plan together, returning `readyNodes`; delegate those
-nodes directly instead of calling `plan_dag` and `ready_nodes` again.
+validates and saves the plan together, returning `readyNodes` for your review.
 
 Keep intermediate results in the task room. `complete_project` sends the
 verified final report to the requester automatically after committing terminal
@@ -224,70 +150,6 @@ For DingTalk requester compatibility, `requester` may use
 `dingtalk:{user_id}:{session_id}`; TeamHarness derives `reply_route` from that
 value when `replyRoute` is not provided.
 
-## Create an explicit single-node Project
-
-Use `create_quick_project` only for an explicitly requested single-node Project
-after a manual handoff to its Matrix Task room. For an ordinary Task request,
-use the common `task` tool. This legacy Project action is a shortcut for:
-
-```text
-create_project + plan single-node DAG + assigned task spec
-```
-
-Do not call this in the requester/source session. If the current session is
-still a DingTalk group, Matrix DM, Team room, or other source room, return to
-`TEAMS.md`: create or reuse the task room with `teamharness-roomflow`, hand the
-request to that room with `teamharness-communication`, and stop in the source
-session.
-
-Before calling this action in the Task room:
-
-1. Use the current Matrix task room as `roomId`.
-2. Preserve the original `source`, `requester`, `sourceRoomId`, and `replyRoute`
-   from the task request message. Do not guess route values.
-3. Choose the one Worker owner from the team roster.
-4. Write a bounded task spec that includes the completion report instruction
-   from `teamharness-task-delegation`.
-
-`teamharness-roomflow` owns task-room creation, project-scoped reuse, source
-metadata capture, and Worker invites. This skill only creates durable project
-and task state after the Task room is already selected.
-
-Example:
-
-```json
-{
-  "action": "create_quick_project",
-  "payload": {
-    "title": "Write readiness note",
-    "source": "matrix",
-    "requester": "@admin:matrix.local",
-    "sourceRoomId": "!admin-dm:matrix.local",
-    "assignedTo": "@worker-a:matrix.local",
-    "roomId": "!task-room:matrix.local",
-    "spec": "# Task\n\nWrite one concise readiness note.",
-    "replyRoute": {
-      "channel": "matrix",
-      "targetUser": "@admin:matrix.local",
-      "targetSession": "!admin-dm:matrix.local"
-    }
-  }
-}
-```
-
-This writes:
-
-```text
-shared/projects/{projectId}/meta.json
-shared/projects/{projectId}/plan.md
-shared/tasks/{taskId}/meta.json
-shared/tasks/{taskId}/spec.md
-```
-
-It sets `mode: quick`, `plan_type: dag`, and the single task status to
-`assigned`. It does not send the Matrix or external-channel assignment message;
-send that message only after the tool returns `ok: true`.
-
 ## Plan DAG
 
 Use DAG when the work is finite and dependencies are known enough to plan now.
@@ -314,7 +176,7 @@ Call `plan_dag` with the complete graph you want to keep:
 For `assignedTo`, use the Worker Matrix ID or the stable runtime/member name
 from `TEAMS.md`. Do not invent a Worker name.
 
-`plan_dag` returns `readyNodes`. Delegate only ready nodes.
+`plan_dag` returns `readyNodes` for your review.
 
 ## Ready Nodes
 
@@ -405,10 +267,7 @@ continue, replan, ask the requester, stop successfully, or stop blocked.
 
 ## Resolve Project Context
 
-When a Worker completion or blocker wakes the Leader in a fresh session, do not
-guess the project from the current room. Start with `taskflow check_task` using
-the task ID; its snapshot includes the task's project ID and submitted evidence.
-Use `resolve_project` only if additional project context is actually missing:
+Use `resolve_project` to recover the original Project context from a verified task ID.
 
 ```json
 {
@@ -425,9 +284,10 @@ ready nodes that the Leader needs to resume normal project flow.
 ## Accepting Worker Results
 
 Treat a Worker `SUCCESS` or `SUCCESS_WITH_NOTES` result as only a candidate.
-After `teamharness-task-delegation` checks the task and returns `effective:
-true`, copy its current `task.submission_id` and decide whether to accept the
-result.
+Only review existing manual Project submissions here. Verify the evidence
+and current `task.submission_id` from `resolve_project`. If no identity is
+available or the plan used automatic dispatch, preserve the record and
+report the blocker. For managed Task submissions, use the common Task tool.
 
 You may make this decision only when the runtime configuration identifies you
 as the trusted Leader. Never rely on a payload `role` to override a Worker
@@ -442,7 +302,7 @@ To accept a result, call `accept_task_result`:
   "payload": {
     "projectId": "demo-project-001",
     "taskId": "demo-project-001-01",
-    "submissionId": "<current task.submission_id from check_task>",
+    "submissionId": "<current task.submission_id from resolve_project>",
     "accepted": true,
     "resultStatus": "SUCCESS",
     "summary": "Completed the assigned work."
@@ -455,22 +315,7 @@ project plus `readyNodes`/`readyLoopNodes`. Keep intermediate results in the
 Task room; they do not trigger a Manager report. Reuse this returned snapshot
 instead of reloading project files or querying readiness again.
 
-For a normal task that already has a `submission_id`, you must pass that exact
-value as `submissionId` to both acceptance and cancellation. Retry only with the
-same `submissionId` and `accepted` decision; a missing or stale identity, or a
-different terminal decision, is a conflict. The only acceptance exception is
-the documented standalone migration of a persisted legacy submission with no
-identity. Native CoPaw decisions do not perform that migration; first complete
-the evidence-based Worker retry adoption, then use its generated identity.
-
-To cancel a task, include a reason and, whenever the task has a submission
-identity, keep the same `submissionId` fence. In the
-CoPaw runtime call `projectflow` with `action: "cancel_task"`; with the
-runtime-neutral standalone MCP call `taskflow` with `action: "cancel_task"`.
-Both routes are trusted-Leader-only and resolve the existing continuation as
-`cancelled` without rotating its `delivery_id`. The standalone MCP retains its
-documented compatibility for cancelling legacy TaskMeta that has no identity;
-do not invent or supply an unknown identity for that path.
+Retry only with the same `submissionId` and `accepted` decision. A stale identity or a different decision is a conflict.
 
 Accepting a completed result does not publish the project artifact by default.
 Write or update `shared/projects/{project-id}/result.md` as the Leader when a
@@ -480,8 +325,7 @@ with `artifact publish_file` and set `parentEventId` to the report message id.
 Use `publishArtifacts: true` only when you intentionally want an immediate
 project artifact before the requester report.
 
-Delegate downstream nodes from the acceptance response. When all required
-work is accepted, write the final project summary and call `complete_project`.
+When all required work has been accepted, call `complete_project`.
 For Matrix routes the tool commits state, publishes the full report and sends
 a structured final event. Check `requesterNotification.sent`: when true,
 report delivery is already recorded; do not resend or clear the marker again.
@@ -622,7 +466,7 @@ After the requester report is sent, clear the pending flag:
 
 ## Post-Action Notification
 
-State-mutating `projectflow` and `taskflow` operations return a
+State-mutating `projectflow` operations return a
 `notificationNeeded` field when they succeed. This field is a hint — the tool
 does not send any message automatically. You must act on it as Leader.
 
@@ -707,12 +551,11 @@ intentionally want an immediate project artifact before the requester report
 ```
 
 `pause_project` / `resume_project` / `complete_project` change project status
-only; they do not cancel in-flight tasks or delete task state. If a task must
-be cancelled, use `taskflow cancel_task` (Leader only) with a reason.
+only. They do not cancel in-flight tasks or delete task state.
 
 ## Current Boundary
 
-TeamHarness v0.1 supports project creation, quick single-task project creation,
+TeamHarness supports explicit project creation,
 project context resolution, DAG planning, DAG ready-node resolution, Loop
 planning, Loop ready-node resolution, Loop iteration recording, explicit result
 acceptance, requester report clearing, `pause_project`, `resume_project`, and

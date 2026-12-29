@@ -81,7 +81,7 @@ or decision record.
 
 ## Result Decisions
 
-A Worker completion is not automatic project progress. After `check_task`, decide
+A Worker completion is not automatic project progress. After reviewing the verified submission, decide
 whether to:
 
 - accept the result and mark the project node `completed`
@@ -101,7 +101,7 @@ Human decisions in place. Confirm the updated plan before normal closure.
 
 Do not:
 
-- manually delegate tasks that the system already dispatched, or delegate existing Project nodes that were not returned by ready-node resolution
+- send manual assignments for managed Tasks
 - ask Workers to edit project-level state
 - accept a task just because it says `SUCCESS`
 - hide task assignment in a DM when the Team Room is the shared coordination room

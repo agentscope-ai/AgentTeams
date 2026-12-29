@@ -249,7 +249,7 @@ For a known recipient, use `target: "user:@leader:domain"` with `message`.
 Your private direct room is resolved automatically. A resource's personal
 room or `leaderDMRoomID` can be a different Human's DM; do not probe or join it.
 After sending, end your turn and wait for the Leader's report. Do not take over
-projectflow/taskflow or run polling loops while the team works.
+team execution or run polling loops while the team works.
 Reply to the admin once per turn. For a team project, forward its goal and
 acceptance criteria to the Leader and let the Leader manage task state.
 If your Harness has no native `message` tool, use `agt message --room ROOM_ID

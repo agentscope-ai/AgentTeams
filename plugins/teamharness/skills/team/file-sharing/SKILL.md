@@ -16,8 +16,7 @@ that the requested shared file was delivered. Do not create a Task for this.
 For verified `task/v1` assignments, use the prepared Task `submit` tool; its
 receipt handles publication and handoff without a second filesync cycle.
 
-Project files belong under `shared/projects/{project-id}/`. Task specs,
-deliverables, and results belong under `shared/tasks/{task-id}/`.
+Project files belong under `shared/projects/{project-id}/`. Use the prepared output directory for Task files.
 
 Do not expose object storage internals in human-facing messages. Use TeamHarness
 filesync tools for explicit shared file operations.
@@ -38,10 +37,7 @@ shared workspace or platform object-storage view. Do not tell the requester to
 open a chat file card unless the file was actually published to a Matrix room.
 
 For managed Tasks, submit output-relative files with `task submit`.
-Only for legacy assignments, write files under `shared/tasks/{task-id}/` and
-list them in `taskflow submit_task` `deliverables`. Worker task deliverables
-must not include `shared/projects/...` paths. For important project reports,
-the Leader writes `shared/projects/{project-id}/result.md` from accepted
+For important project reports, as Leader write `shared/projects/{project-id}/result.md` from accepted
 project state before publishing it.
 
 Use `artifact publish_file` when an explicit extra workspace file must become a
@@ -65,14 +61,9 @@ Use these paths in task specs and team messages:
 shared/projects/{project-id}/meta.json
 shared/projects/{project-id}/plan.md
 shared/projects/{project-id}/result.md
-shared/tasks/{task-id}/meta.json
-shared/tasks/{task-id}/spec.md
-shared/tasks/{task-id}/workspace/
-shared/tasks/{task-id}/result.md
 ```
 
-The Leader owns project files and task specs. Workers own task workspaces,
-task deliverables, and task results.
+Use your prepared Task inputs read-only. Do not edit task state directly.
 
 ## Filesync
 

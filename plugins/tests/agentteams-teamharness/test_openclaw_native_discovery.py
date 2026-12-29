@@ -47,8 +47,7 @@ EXPECTED_SKILL_NAMES = sorted(
         "project-management",
         "roomflow",
         "team-coordination",
-        "task-delegation",
-        "task-execution",
+        "task-management",
     )] + ["find-skills", "mcporter"]
 )
 OPENCLAW_BIN = os.environ.get("OPENCLAW_BIN") or shutil.which("openclaw")

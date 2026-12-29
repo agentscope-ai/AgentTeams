@@ -97,10 +97,11 @@ func TestCreateTaskRoomInferenceFillsProject(t *testing.T) {
 	}
 }
 
-// TestCreateTaskRoomUnboundRequiresStandalone pins the mandatory-project
-// rule: an origin room without a project binding no longer silently creates
-// a project-less task; the caller must opt into standalone.
-func TestCreateTaskRoomUnboundRequiresStandalone(t *testing.T) {
+// TestCreateTaskRoomUnboundStaysProjectLess pins A1: an origin room without
+// a project binding creates a project-less task (scope from claims); the
+// project is an optional index, never a requirement, and no standalone
+// project is materialised on the default path.
+func TestCreateTaskRoomUnboundStaysProjectLess(t *testing.T) {
 	resDB, resMock, err := sqlmock.New()
 	if err != nil {
 		t.Fatal(err)
@@ -120,6 +121,10 @@ func TestCreateTaskRoomUnboundRequiresStandalone(t *testing.T) {
 	resMock.ExpectQuery(regexp.QuoteMeta(roomBindingQuery)).
 		WithArgs("!room-b:matrix-local").
 		WillReturnError(sql.ErrNoRows)
+	workMock.ExpectBegin()
+	workMock.ExpectExec(regexp.QuoteMeta("INSERT INTO tasks")).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	createTaskTail(t, workMock)
 
 	req := httptest.NewRequest(http.MethodPost, "/internal/v1/tasks", strings.NewReader(
 		"{\"id\":\"task-b\",\"title\":\"t-b\",\"room_id\":\"!room-b:matrix-local\"}"))
@@ -128,8 +133,18 @@ func TestCreateTaskRoomUnboundRequiresStandalone(t *testing.T) {
 	req.Header.Set("X-Atf-Actor", "svc-x")
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("code = %d, want 400 (body %s)", w.Code, w.Body.String())
+	if w.Code != http.StatusCreated {
+		t.Fatalf("code = %d, want 201 (body %s)", w.Code, w.Body.String())
+	}
+	var view map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if view["project_uid"] != "" && view["project_uid"] != nil {
+		t.Fatalf("project_uid = %v, want empty (project-less)", view["project_uid"])
+	}
+	if view["scope_type"] != "principal" || view["scope_id"] != "svc-x" {
+		t.Fatalf("scope = (%v,%v), want (principal,svc-x)", view["scope_type"], view["scope_id"])
 	}
 	if err := resMock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("res pool unmet expectations: %v", err)
@@ -195,9 +210,10 @@ func TestCreateTaskExplicitProjectWinsOverRoom(t *testing.T) {
 	}
 }
 
-// TestCreateTaskNoRoomRequiresProject pins the same mandatory-project rule
-// for a create with no origin room at all: no DB write happens.
-func TestCreateTaskNoRoomRequiresProject(t *testing.T) {
+// TestCreateTaskNoRoomProjectLess pins A1 for a create with no origin room
+// and no project: a team caller creates a team-scoped project-less task
+// without standalone=true and without materialising a project.
+func TestCreateTaskNoRoomProjectLess(t *testing.T) {
 	resDB, resMock, err := sqlmock.New()
 	if err != nil {
 		t.Fatal(err)
@@ -214,15 +230,31 @@ func TestCreateTaskNoRoomRequiresProject(t *testing.T) {
 	mux := http.NewServeMux()
 	h.RegisterAt(mux, "/internal/v1")
 
+	workMock.ExpectBegin()
+	workMock.ExpectExec(regexp.QuoteMeta("INSERT INTO tasks")).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	createTaskTail(t, workMock)
+
 	req := httptest.NewRequest(http.MethodPost, "/internal/v1/tasks", strings.NewReader(
 		"{\"id\":\"task-d\",\"title\":\"t-d\"}"))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Atf-Actor-Type", "system")
-	req.Header.Set("X-Atf-Actor", "svc-x")
+	req.Header.Set("X-Atf-Actor-Type", "leader")
+	req.Header.Set("X-Atf-Actor", "l1")
+	req.Header.Set("X-Atf-Team", "team-1")
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("code = %d, want 400 (body %s)", w.Code, w.Body.String())
+	if w.Code != http.StatusCreated {
+		t.Fatalf("code = %d, want 201 (body %s)", w.Code, w.Body.String())
+	}
+	var view map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if view["project_uid"] != "" && view["project_uid"] != nil {
+		t.Fatalf("project_uid = %v, want empty (project-less)", view["project_uid"])
+	}
+	if view["scope_type"] != "team" || view["scope_id"] != "team-1" || view["team_id"] != "team-1" {
+		t.Fatalf("scope/team = (%v,%v,%v), want (team,team-1,team-1)", view["scope_type"], view["scope_id"], view["team_id"])
 	}
 	if err := resMock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("res pool must see NO query without a room: %v", err)

@@ -477,8 +477,9 @@ func (b *r1TaskStateBackend) CreateTaskMeta(ctx context.Context, key string, dat
 	if v, ok := doc["project_id"].(string); ok && v != "" {
 		req["project_uid"] = v
 	}
-	// Explicit standalone is the only way a project-less task is accepted by
-	// the service now; preserve the protocol flag on the typed create request.
+	// The project is optional (A1): a project-less create is accepted by
+	// the service without any flag; preserve an explicit standalone flag
+	// when the protocol document carries one (legacy materialisation path).
 	if v, ok := doc["standalone"].(bool); ok && v {
 		req["standalone"] = true
 	}

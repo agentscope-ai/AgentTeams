@@ -87,6 +87,7 @@ func (h *monitoringHandler) readWorkerPod(ctx context.Context, worker *v1beta1.W
 		row.Reason = "Worker Pod not found"
 		return
 	}
+	row.podUID = string(pod.UID)
 	row.Availability = "available"
 	m := &backend.ContainerMetrics{State: "unknown"}
 	row.Metrics = m

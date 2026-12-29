@@ -822,6 +822,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		HandoffMatrix:         a.provisioner.HandoffMatrix(),
 		Client:                a.mgr.GetClient(),
 		APIReader:             a.mgr.GetAPIReader(),
+		PodLogClient:          a.k8sClient,
 		Backend:               a.registry,
 		Gateway:               a.gateway,
 		OSS:                   a.oss,

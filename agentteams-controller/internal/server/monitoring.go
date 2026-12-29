@@ -42,6 +42,7 @@ type monitoringTarget struct {
 	Reason           string                    `json:"reason,omitempty"`
 	Metrics          *backend.ContainerMetrics `json:"metrics"`
 	container        string
+	podUID           string
 }
 
 func newMonitoringHandler(deps ServerDeps) *monitoringHandler {
@@ -95,7 +96,7 @@ func (h *monitoringHandler) selectTargets(ctx context.Context, worker string) ([
 	for i := range rows {
 		if h.reader == nil {
 			rows[i].Availability = "unsupported"
-			rows[i].Reason = "Container metrics and logs require an embedded Docker data source"
+			rows[i].Reason = "Container inventory metrics require an embedded Docker data source"
 		}
 	}
 	return rows, nil
@@ -231,7 +232,12 @@ func (h *monitoringHandler) logs(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	rows, err := h.targets(ctx)
+	kubeWorker := h.deps.KubeMode == "incluster" && h.deps.PodLogClient != nil && r.PathValue("kind") == "worker"
+	var selector string
+	if kubeWorker {
+		selector = r.PathValue("name")
+	}
+	rows, err := h.selectTargets(ctx, selector)
 	if err != nil {
 		httputil.WriteError(w, 502, "Unable to list monitoring resources")
 		return
@@ -244,7 +250,12 @@ func (h *monitoringHandler) logs(w http.ResponseWriter, r *http.Request) {
 			httputil.WriteError(w, 501, row.Reason)
 			return
 		}
-		result, err := h.reader.ReadContainerLogs(ctx, row.container, tail, since)
+		var result *backend.ContainerLogs
+		if kubeWorker {
+			result, err = h.workerLogs(ctx, row, tail, since)
+		} else {
+			result, err = h.reader.ReadContainerLogs(ctx, row.container, tail, since)
+		}
 		if errors.Is(err, backend.ErrNotFound) {
 			httputil.WriteError(w, 404, "Container does not exist")
 			return

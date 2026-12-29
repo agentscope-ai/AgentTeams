@@ -137,6 +137,9 @@ class StagePacketTest(unittest.TestCase):
             sender = "@receiver:test" if kind in {"project_ready", "main_task_ready"} else "@leader:test"
             control["channel_meta"]["sender_id"] = sender
             packet = self.receive("", "Please verify and continue", {"org.agentteams.coordination": control}, sender=sender)
+            if kind == "project_ready":
+                self.assertIsNone(packet)
+                continue
             self.assertIsNotNone(packet)
             self.assertEqual(packet["meta"]["teamharness_coordination_session"], session)
             self.assertEqual(packet["content_parts"][0].text, control["input"][0]["content"][0]["text"])
@@ -202,6 +205,9 @@ class StagePacketTest(unittest.TestCase):
             })
             attachment = {**packet, "meta": {**packet["meta"], "event_id": "$file", "teamharness_workflow": {}}}
             attachment["meta"].pop("teamharness_completion_session", None)
+            if kind == "PROJECT_COMPLETED":
+                self.assertNotIn("teamharness_completion_session", packet["meta"])
+                continue
             self.assertNotEqual(channel.get_debounce_key(attachment), channel.get_debounce_key(packet))
             request = channel.build_agent_request_from_native(packet)
             self.assertEqual(request.session_id, channel.get_debounce_key(packet))

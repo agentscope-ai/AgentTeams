@@ -672,7 +672,7 @@ def test_recovered_native_reasoning_is_fenced_before_task_tools(adapter, monkeyp
         assert await plugin._manager_report_context(ctx) is False
         prepare.assert_awaited_once_with(ctx, {
             "kind": "task_assigned", "task_id": "T", "main_task_id": "M",
-            "project_id": "", "delivery_id": "dispatch-1",
+            "delivery_id": "dispatch-1",
         })
         task["execution"]["generation"] = 3
         with pytest.raises(RecoveryConflict):

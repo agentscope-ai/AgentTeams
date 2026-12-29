@@ -53,7 +53,7 @@ fail!("unexpected tools: #{tool_names.inspect}") unless tool_names == expected
 tool_by_name = tools.to_h { |tool| [tool["name"], tool] }
 expected_keywords = {
   "health" => ["MCP server", "not runtime worker health"],
-  "message" => ["cross-room", "cross-channel", "cross-session", "current room/session", "PROJECT_REQUESTED", "self-trigger", "requester/source"],
+  "message" => ["cross-room", "cross-channel", "cross-session", "current room/session", "requester replyRoute"],
   "roomflow" => ["task rooms", "execution-channel", "not requester reply channels"],
   "filesync" => ["shared/", "global-shared", "not periodic workspace sync"],
   "artifact" => ["workspace file", "Matrix room", "image album"],
@@ -75,18 +75,10 @@ end
 
 message_schema = tool_by_name.fetch("message").fetch("inputSchema")
 message_properties = message_schema.fetch("properties")
-fail!("message schema must expose sender for trigger routing") unless message_properties.key?("sender")
-fail!("message schema must expose agentId for same-agent routing") unless message_properties.key?("agentId")
-fail!("message schema must expose top-level type alias") unless message_properties.key?("type")
-sender_schema = JSON.generate(message_properties.fetch("sender"))
-agent_id_schema = JSON.generate(message_properties.fetch("agentId"))
-fail!("message schema sender.agent must require a full Matrix user id") unless sender_schema.include?("Matrix user id") && sender_schema.include?("@leader:matrix.local")
-fail!("message schema agentId must require a full Matrix user id") unless agent_id_schema.include?("Matrix user id") && agent_id_schema.include?("@leader:matrix.local")
-fail!("message schema must reject role/workspace trigger identities") unless sender_schema.include?("role name") && sender_schema.include?("default") && agent_id_schema.include?("role names") && agent_id_schema.include?("default")
+fail!("message schema must accept message bodies") unless message_properties.key?("message")
 target_schema = JSON.generate(message_properties.fetch("target"))
 fail!("message schema target must use Matrix room string payloads") unless target_schema.include?("room:!room:domain") && target_schema.include?("string")
-fail!("message schema message must support typed trigger payloads") unless JSON.generate(message_properties.fetch("message")).include?("PROJECT_REQUESTED")
-fail!("message schema must document PROJECT_REQUESTED") unless JSON.generate(message_schema).include?("PROJECT_REQUESTED")
+fail!("retired project trigger must not be advertised") if JSON.generate(message_schema).include?("PROJECT_REQUESTED")
 
 puts JSON.pretty_generate(
   "ok" => true,

@@ -395,6 +395,8 @@ dashboard:
     repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-dashboard
     tag: "" # defaults to <global image tag>-unified
     pullPolicy: IfNotPresent
+  # Bucket-scoped credentials for team files. Never inherit MinIO root keys.
+  storageSecret: ""
   # Supply a Secret with DASHBOARD_SESSION_SECRET for GitOps installations.
   existingSecret: ""
   resources:

@@ -63,6 +63,25 @@ helm template agentteams "${CHART}" "${DASH_ARGS[@]}" > "${upg_render}"
 grep -qF 'agentteams-dashboard:v9.9.9-unified"' "${upg_render}"
 grep -qF 'http://agentteams-dashboard.default.svc.cluster.local:3000' "${upg_render}"
 grep -qF 'DASHBOARD_SESSION_SECRET:' "${upg_render}"
+dashboard_env() {
+    awk '/^---/{show=0} /^# Source: agentteams\/templates\/dashboard\/dashboard.yaml$/{show=1} show' "${upg_render}"
+}
+if dashboard_env | grep -qF AGENTTEAMS_FS_; then exit 1; fi
+for provider in minio s3; do
+    opts=(--set storage.provider="${provider}")
+    if [[ "${provider}" == s3 ]]; then
+        opts+=(--set storage.mode=existing --set storage.s3.existingSecret=controller-s3 --set storage.s3.endpoint=http://rustfs:9000)
+    fi
+    helm template agentteams "${CHART}" "${DASH_ARGS[@]}" "${opts[@]}" --set storage.bucket=files-test --set dashboard.storageSecret=files-user > "${upg_render}"
+    env_block="$(dashboard_env)"
+    grep -A1 'name: AGENTTEAMS_FS_BUCKET' <<< "${env_block}" | grep -q files-test
+    grep -A1 'name: AGENTTEAMS_FS_ENDPOINT' <<< "${env_block}" | grep -Eq 'minio|rustfs'
+    [[ $(grep -c 'name: "files-user"' <<< "${env_block}") == 2 ]]
+    grep -q 'key: AGENTTEAMS_FS_ACCESS_KEY' <<< "${env_block}"
+    grep -q 'key: AGENTTEAMS_FS_SECRET_KEY' <<< "${env_block}"
+    if grep -Eq 'MINIO_ROOT|controller-s3' <<< "${env_block}"; then exit 1; fi
+done
+echo "PASS: Dashboard file storage uses dedicated credentials"
 helm template agentteams "${CHART}" "${DASH_ARGS[@]}" --is-upgrade --set dashboard.existingSecret=my-session > "${upg_render}"
 grep -qF 'name: my-session' "${upg_render}"
 if grep -qF 'DASHBOARD_SESSION_SECRET:' "${upg_render}"; then

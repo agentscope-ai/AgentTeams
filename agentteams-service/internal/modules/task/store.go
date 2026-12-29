@@ -650,6 +650,15 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 				t.ResultStatus, []byte(t.ResultJSON), t.ResultDigest, nullStr(t.SubmittedByType), nullStr(t.SubmittedByID), t.SubmittedAt, id); err != nil {
 				return fmt.Errorf("task: transition %q result fence: %w", id, err)
 			}
+			// Record the task_submitted notification intent in the same
+			// transaction, mirroring the file-backend recordTaskSubmission.
+			// The r1/gateway submit path previously never wrote this intent,
+			// so coordination never dispatched the "submitted, awaiting
+			// review" notice (Y-30). Preserve any existing intents (e.g.
+			// "assigned" from plan dispatch) and only add/refresh submitted.
+			if err := recordSubmittedNotificationIntent(ctx, tx, t, a, o.SubmissionID); err != nil {
+				return fmt.Errorf("task: transition %q notification intent: %w", id, err)
+			}
 		}
 		if action == ActionComplete {
 			// persist the final result the same way submit does.
@@ -998,6 +1007,43 @@ func nullStr(s string) any {
 		return nil
 	}
 	return s
+}
+
+// recordSubmittedNotificationIntent merges a pending task_submitted
+// notification intent into the task's residual metadata_json document.
+// The shape mirrors the controller's taskNotificationIntent wire format
+// (event/actor_role/actor_name/team/status) so the coordination dispatch
+// reads it exactly like the file-backend recordTaskSubmission intent.
+func recordSubmittedNotificationIntent(ctx context.Context, tx *sql.Tx, t *Task, a Actor, submissionID string) error {
+	meta := map[string]any{}
+	if len(t.MetadataJSON) > 0 {
+		if err := json.Unmarshal(t.MetadataJSON, &meta); err != nil {
+			return err
+		}
+	}
+	notices, _ := meta["task_notifications"].(map[string]any)
+	if notices == nil {
+		notices = map[string]any{}
+	}
+	notices["submitted"] = map[string]any{
+		"event": map[string]any{
+			"kind":          "task_submitted",
+			"task_id":       t.ID,
+			"main_task_id":  t.MainTaskID,
+			"submission_id": submissionID,
+		},
+		"actor_role": a.Type,
+		"actor_name": a.ID,
+		"team":       t.TeamID,
+		"status":     "pending",
+	}
+	meta["task_notifications"] = notices
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE tasks SET metadata_json = ? WHERE id = ?", string(raw), t.ID)
+	return err
 }
 
 const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"

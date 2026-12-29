@@ -8,6 +8,15 @@ import (
 	"testing"
 )
 
+func TestTaskPlanLeavesViewsToClient(t *testing.T) {
+	h, store, caller, _ := taskPlanFixture(t)
+	got := callPlan(h, caller, planRequest())
+	saved, err := store.GetObject(context.Background(), "teams/alpha/shared/tasks/main/meta.json")
+	if got.Code != 200 || err != nil || bytes.Contains(saved, []byte(`"workbenches"`)) || bytes.Contains(got.Body.Bytes(), []byte(`"workbenches"`)) {
+		t.Fatal(err, got.Body.String(), string(saved))
+	}
+}
+
 func TestTaskPlanWorkbenchSelection(t *testing.T) {
 	h, store, caller, _ := taskPlanFixture(t)
 	plan := func(labels []string) *httptest.ResponseRecorder {

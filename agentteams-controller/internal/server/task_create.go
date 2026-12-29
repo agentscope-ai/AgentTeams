@@ -18,6 +18,7 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskpresentation"
 )
 
 const repeatedTaskRequestMessage = "A distinct input repeats the original request without amending it. Use its own inputId for independent work; do not pass it as relatedInputIds. No new Task was registered by this call."
@@ -224,12 +225,14 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	if directLeader {
 		nextAction = "Task registered. Planning continues in its Task room; end this intake turn. Do not plan here or send another handoff."
 	}
+	resource := publicTaskResource(id, resolved.StorageTeam, task)
 	httputil.WriteJSON(w, status, struct {
 		SourceEventID string                 `json:"sourceEventId"`
 		Task          taskResource           `json:"task"`
 		Notification  taskNotificationStatus `json:"notification"`
 		NextAction    string                 `json:"nextAction"`
-	}{source, publicTaskResource(id, resolved.StorageTeam, task), notification, nextAction})
+		DisplayText   string                 `json:"displayText,omitempty"`
+	}{source, resource, notification, nextAction, taskpresentation.CreationNotice(resource.ID, resource.Title, resource.RoomID)})
 }
 
 func taskSourceKind(caller *authpkg.CallerIdentity) string {

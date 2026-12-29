@@ -247,6 +247,13 @@ spec:
               value: "true"
             {{- end }}
             {{- end }}
+            {{- with .Values.controller.speechSecret }}
+            - name: AGENTTEAMS_SPEECH_DASHSCOPE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: AGENTTEAMS_SPEECH_DASHSCOPE_API_KEY
+            {{- end }}
             {{- range $k, $v := .Values.controller.env }}
             {{- if $v }}
             - name: {{ $k }}

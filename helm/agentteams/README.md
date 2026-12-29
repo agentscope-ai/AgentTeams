@@ -76,3 +76,20 @@ the installed version. Do not delete and recreate `ai-proxy.internal` to
 change registries. Its configuration contains provider state. Verify that
 the provider list, gateway listeners and a model request still work after
 the change and again after restarting Console.
+
+## Native clients without a web deployment
+
+Upgrade Controller before the native clients. Set `dashboard.enabled=false`
+and leave `unifiedEntry.dashboardURL` empty. Keep the Matrix and Controller
+routes accessible. Clients use the Matrix token for `/api/v1/avatars`,
+`/api/v1/collaboration-files` and `/api/v1/speech`. Team files use Controller
+storage credentials and team permissions. No Dashboard cookie is required.
+
+Paid voice input is off by default. To enable it, set `controller.speechSecret`
+to the name of an existing Secret in this namespace containing the key
+`AGENTTEAMS_SPEECH_DASHSCOPE_API_KEY`. For Docker, inject the same environment
+variable into Controller. Restart Controller after rotating the key.
+The endpoint sends up to 60 seconds of mono PCM audio to DashScope
+(`dashscope.aliyuncs.com`, `qwen3-asr-flash`) only on a transcription request
+from a signed-in administrator or level-2 user. Existing web speech settings
+are separate. Local transcription does not need the key.

@@ -336,6 +336,13 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// non-access callers get 404 (no existence probing) and partial-access
 	// callers get 403 on admin-only operations.
 	hfh := NewHumanFilesHandler(deps.Client, deps.Namespace, deps.OSS, auditClient)
+	teamQuery := func(r *http.Request) string { return r.URL.Query().Get("team") }
+	shared := mw.RequireAuthz(authpkg.ActionGet, "team", teamQuery)(http.HandlerFunc(hfh.sharedFiles))
+	mux.Handle("GET /api/v1/collaboration-files", shared)
+	mux.Handle("POST /api/v1/collaboration-files", shared)
+	speech := mw.Authenticate(newSpeechHandler())
+	mux.Handle("GET /api/v1/speech", speech)
+	mux.Handle("POST /api/v1/speech", speech)
 	mux.Handle("PUT /api/v1/teams/{name}/shared-files/{path...}", mw.RequireAuthz(authpkg.ActionUpdate, "team", nameFn)(http.HandlerFunc(hfh.mutateTeamFile)))
 	mux.Handle("DELETE /api/v1/teams/{name}/shared-files/{path...}", mw.RequireAuthz(authpkg.ActionUpdate, "team", nameFn)(http.HandlerFunc(hfh.mutateTeamFile)))
 	// The files root is its own exact route (registered before the

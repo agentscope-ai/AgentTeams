@@ -17,7 +17,7 @@ func mainTaskAmendmentID(id string, input taskAmendRequest) string {
 
 // amendMainTask adds a correction DAG in the existing task room. Work already
 // accepted remains an input to the correction, and its delivery stays immutable.
-func (h *ProjectHandler) amendMainTask(w http.ResponseWriter, r *http.Request, key, team, id string, input taskAmendRequest, strict conditionalWriter) {
+func (h *TaskHandler) amendMainTask(w http.ResponseWriter, r *http.Request, key, team, id string, input taskAmendRequest, strict conditionalWriter) {
 	if h.coordination == nil {
 		writeError(w, 503, "task plan coordination unavailable")
 		return

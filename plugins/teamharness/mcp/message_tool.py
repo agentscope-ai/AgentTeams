@@ -25,8 +25,6 @@ _filesync = refs.proxy("_filesync")
 _publish_workspace_artifact = refs.proxy("_publish_workspace_artifact")
 
 
-SELF_TRIGGER_MESSAGE_TYPES = {"PROJECT_REQUESTED"}
-TEAMHARNESS_TRIGGER_CONTENT_KEY = "m.teamharness.trigger"
 
 
 @dataclass(frozen=True)
@@ -382,76 +380,6 @@ def _normalize_reply_route(route: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
-def _visible_reply_route_error(message_text: str, reply_route: dict[str, Any]) -> str:
-    channel = _text(reply_route.get("channel")).lower()
-    if channel and channel != "matrix" and channel not in message_text:
-        return "PROJECT_REQUESTED message text must include replyRoute.channel so the task-room Leader can pass it to projectflow"
-    target_user = _text(reply_route.get("targetUser") or reply_route.get("target_user"))
-    if channel and channel != "matrix" and target_user and target_user not in message_text:
-        return "PROJECT_REQUESTED message text must include replyRoute.targetUser so the task-room Leader can pass it to projectflow"
-    target_session = _text(reply_route.get("targetSession") or reply_route.get("target_session"))
-    if target_session and target_session not in message_text:
-        return "PROJECT_REQUESTED message text must include replyRoute.targetSession so the task-room Leader can pass it to projectflow"
-    return ""
-
-
-def _self_trigger_intent(
-    arguments: dict[str, Any],
-    route: dict[str, Any],
-    *,
-    channel: str,
-    target_id: str,
-) -> dict[str, Any] | None:
-    message_type = _message_type(arguments)
-    if message_type not in SELF_TRIGGER_MESSAGE_TYPES:
-        return None
-    source_session = _source_value(arguments, route)
-    if not source_session:
-        return None
-    source_channel = _source_channel(arguments, route, source_session)
-    if not source_channel or channel.strip().lower() != "matrix":
-        return None
-    target_session = f"matrix:{target_id}"
-    canonical_source_session = _canonical_session(source_channel, source_session)
-    if canonical_source_session == target_session:
-        return None
-
-    current_agent = _current_agent(arguments)
-    source_agent = _agent_from(arguments.get("sender")) or _agent_from(arguments.get("source")) or current_agent
-    target_agent = _agent_from(arguments.get("target")) or current_agent
-    if source_agent != target_agent:
-        return None
-    if not _is_matrix_user_id(source_agent):
-        return {
-            "status": "invalid",
-            "kind": "self_cross_session",
-            "type": message_type,
-            "error": "PROJECT_REQUESTED sender.agent and agentId must be the current runtime Matrix user id, not a role or workspace name",
-        }
-    reply_route = _normalize_reply_route(route)
-    if not reply_route:
-        return {
-            "status": "invalid",
-            "kind": "self_cross_session",
-            "type": message_type,
-            "error": "PROJECT_REQUESTED requires structured replyRoute with channel and targetSession",
-        }
-
-    return {
-        "status": "requested",
-        "kind": "self_cross_session",
-        "type": message_type,
-        "agentId": target_agent,
-        "sourceChannel": source_channel,
-        "targetChannel": "matrix",
-        "sourceSession": canonical_source_session,
-        "targetSession": target_session,
-        "sourceRoomId": source_session.strip(),
-        "targetRoomId": target_id,
-        "replyRoute": reply_route,
-    }
-
-
 def _matches_report_workspace(team: str | None, shared_prefix: str) -> bool:
     expected = f"teams/{team}/shared" if team else "shared"
     return _with_storage_root(shared_prefix) == _with_storage_root(expected)
@@ -483,6 +411,8 @@ def _report_directory(arguments: dict[str, Any], room: str, shared_prefix: str) 
 def message(arguments: dict[str, Any], deps: MessageToolDeps, *,
             room_reply: tuple[str, str] | None = None) -> dict[str, Any]:
     action = arguments.get("action") or "send"
+    if _message_type(arguments) == "PROJECT_REQUESTED":
+        return {"ok": False, "error": "forbidden_action"}
     route = deps.reply_route(arguments)
     channel = str(arguments.get("channel") or route.get("channel") or "matrix")
     if action != "send":
@@ -526,8 +456,6 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps, *,
             return {"ok": bool(delivery.get("sent")), "tool": "message", "transport": "agent-api",
                     "delivery": delivery, "messageId": delivery.get("eventId"), "error": delivery.get("error")}
     if target_kind == "user":
-        if _message_type(arguments) in SELF_TRIGGER_MESSAGE_TYPES:
-            return {"ok": False, "tool": "message", "error": "PROJECT_REQUESTED requires an explicit room target"}
         if arguments.get("dryRun"):
             return {"ok": True, "tool": "message", "dryRun": True, "targetKind": "user", "target": target_id}
         try:
@@ -549,13 +477,12 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps, *,
     # text under shared/reports/ (written only when the message is
     # actually sent, so a dryRun already shows the exact pointer).
     # Mentions were computed above on the full text, so the @target
-    # survives the truncation via m.mentions. Self-trigger types
-    # (PROJECT_REQUESTED) keep their exact body contract.
+    # survives the truncation via m.mentions.
     send_text = message_text
     report_path: Path | None = None
     attach_report = False
     report_directory = "shared/reports"
-    if _message_type(arguments) not in SELF_TRIGGER_MESSAGE_TYPES:
+    if message_text:
         lines = message_text.splitlines()
         if len(lines) > 5:
             workspace_dir = _optional_workspace_dir(arguments)
@@ -602,13 +529,11 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps, *,
             return {"ok": False, "tool": "message", "error": "No accepted Leader input with that event ID in the target room"}
         room_reply = (target_id, source_event)
     if (room_reply and not direct_handoff and target_id == room_reply[0]
-            and mentions and _message_type(arguments) not in SELF_TRIGGER_MESSAGE_TYPES):
+            and mentions):
         content["m.relates_to"] = {"m.in_reply_to": {"event_id": room_reply[1]}}
         content["com.agentteams.leader_delegation"] = True
     api_coordination = bool(os.getenv("TEAMHARNESS_COORDINATION_URL", "").strip()) and not standalone_worker
     if api_coordination:
-        if _message_type(arguments) in SELF_TRIGGER_MESSAGE_TYPES:
-            return {"ok": False, "error": "API coordination does not dispatch through Matrix; use the common task tool to create or plan work"}
         content["org.agentteams.progress_only"] = True
     coordinator_route = arguments.get("coordinatorReplyRoute")
     if manager_handoff:
@@ -625,41 +550,6 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps, *,
         if isinstance(coordinator_route, dict) and coordinator_route.get("target_session"):
             full_text = "CoordinatorReplyRoute: " + json.dumps(coordinator_route, ensure_ascii=False) + "\n" + full_text
         content["org.agentteams.report"] = {"text": full_text}
-    trigger = _self_trigger_intent(arguments, route, channel=channel, target_id=target_id)
-    if _message_type(arguments) in SELF_TRIGGER_MESSAGE_TYPES and trigger is None:
-        return {
-            "ok": False,
-            "tool": "message",
-            "action": "send",
-            "channel": "matrix",
-            "target": f"room:{target_id}",
-            "error": "PROJECT_REQUESTED must be sent as a same-agent Matrix self-trigger with sender.session, target room, matching sender.agent/agentId, and structured replyRoute",
-        }
-    if trigger is not None and trigger.get("status") == "invalid":
-        return {
-            "ok": False,
-            "tool": "message",
-            "action": "send",
-            "channel": "matrix",
-            "target": f"room:{target_id}",
-            "trigger": trigger,
-            "error": str(trigger.get("error") or "invalid PROJECT_REQUESTED trigger"),
-        }
-    if trigger is not None:
-        visible_route_error = _visible_reply_route_error(message_text, _dict(trigger.get("replyRoute")))
-        if visible_route_error:
-            return {
-                "ok": False,
-                "tool": "message",
-                "action": "send",
-                "channel": "matrix",
-                "target": f"room:{target_id}",
-                "trigger": trigger,
-                "error": visible_route_error,
-            }
-    if trigger is not None:
-        content = dict(content)
-        content[TEAMHARNESS_TRIGGER_CONTENT_KEY] = dict(trigger)
     base: dict[str, Any] = {
         "ok": True,
         "tool": "message",
@@ -672,8 +562,6 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps, *,
     }
     if api_coordination:
         base["projectionOnly"] = True
-    if trigger is not None:
-        base["trigger"] = trigger
     if report_path is not None:
         base["fullReportPath"] = str(report_path.relative_to(workspace_dir).as_posix())
         base["reportDelivery"] = {"status": "planned", "readerPath": "room_attachment" if attach_report else read_path}
@@ -733,12 +621,6 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps, *,
         return {"ok": False, "tool": "message", "error": f"Matrix API error: HTTP {exc.code}: {body}"}
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         return {"ok": False, "tool": "message", "error": f"Matrix API error: {exc}"}
-    if trigger is not None:
-        trigger["status"] = "sent"
-        trigger["targetCurrentEvent"] = base.get("messageId")
-        base["delivery"] = {"sent": "matrix_self_trigger"}
-        base["context"] = {"via": "matrix_current_event"}
-        return base
     account_id = str(arguments.get("agentId") or arguments.get("agent_id") or arguments.get("accountId") or arguments.get("account_id") or "default").strip() or "default"
     try:
         base["sessionRecorded"] = deps.record_matrix_outbound_to_session(

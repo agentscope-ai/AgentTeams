@@ -12,13 +12,13 @@ import (
 
 func TestTaskPageScopesAndOffsets(t *testing.T) {
 	rows := []teamTask{
-		{projectTaskMeta: projectTaskMeta{TaskID: "a"}, MainTaskID: "a", RoomID: "room:!a"},
-		{projectTaskMeta: projectTaskMeta{TaskID: "step"}, MainTaskID: "a"},
-		{projectTaskMeta: projectTaskMeta{TaskID: "b"}, MainTaskID: "b"},
-		{projectTaskMeta: projectTaskMeta{TaskID: "c"}, MainTaskID: "c", Deleted: true},
-		{projectTaskMeta: projectTaskMeta{TaskID: "removed-child"}, MainTaskID: "c"},
-		{projectTaskMeta: projectTaskMeta{TaskID: "d"}, MainTaskID: "d"},
-		{projectTaskMeta: projectTaskMeta{TaskID: "gone"}, RoomID: "!gone"},
+		{taskIndexNode: taskIndexNode{TaskID: "a"}, MainTaskID: "a", RoomID: "room:!a"},
+		{taskIndexNode: taskIndexNode{TaskID: "step"}, MainTaskID: "a"},
+		{taskIndexNode: taskIndexNode{TaskID: "b"}, MainTaskID: "b"},
+		{taskIndexNode: taskIndexNode{TaskID: "c"}, MainTaskID: "c", Deleted: true},
+		{taskIndexNode: taskIndexNode{TaskID: "removed-child"}, MainTaskID: "c"},
+		{taskIndexNode: taskIndexNode{TaskID: "d"}, MainTaskID: "d"},
+		{taskIndexNode: taskIndexNode{TaskID: "gone"}, RoomID: "!gone"},
 	}
 	states := map[string]roomLifecycle{"!a": {archived: true}, "!gone": {deleted: true}}
 	for _, tc := range []struct {
@@ -35,7 +35,7 @@ func TestTaskPageScopesAndOffsets(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		result := p.page(rows, states, 0)
+		result := p.page(rows, states)
 		got := result["tasks"].([]teamTask)
 		if result["total"] != tc.total || result["next_from"] != tc.next || result["has_more"] != (tc.next != nil) || len(got) != tc.count || len(got) > 0 && got[0].TaskID != tc.first || tc.first == "a" && !got[1].Archived {
 			t.Errorf("%s: %+v", tc.query, result)

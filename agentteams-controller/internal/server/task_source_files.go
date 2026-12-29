@@ -35,7 +35,7 @@ func sourceFilesPrefix(id, digest string) string {
 
 // Stage before registration. Concurrent requests with different selections
 // cannot add files to the winning handoff, even after a partial upload.
-func (h *ProjectHandler) prepareSourceFiles(ctx context.Context, kind, actor, id string, files []taskSourceFile) (string, int) {
+func (h *TaskHandler) prepareSourceFiles(ctx context.Context, kind, actor, id string, files []taskSourceFile) (string, int) {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	policy, err := filePolicy()
@@ -71,7 +71,7 @@ func (h *ProjectHandler) prepareSourceFiles(ctx context.Context, kind, actor, id
 	return digest, 0
 }
 
-func (h *ProjectHandler) storeSourceFile(ctx context.Context, key string, response *http.Response, limit int64) int {
+func (h *TaskHandler) storeSourceFile(ctx context.Context, key string, response *http.Response, limit int64) int {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		return http.StatusServiceUnavailable

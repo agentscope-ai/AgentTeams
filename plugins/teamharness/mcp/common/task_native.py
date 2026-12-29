@@ -175,7 +175,7 @@ def _resume_leader_decision(context, arguments, call):
                 prepared = {"review": [identity, task.get("submissionId")]}
             else:
                 prepared = task_context.prepare("task_submitted", {
-                    "task_id": identity, "main_task_id": task["mainTaskId"], "project_id": task.get("projectId"),
+                    "task_id": identity, "main_task_id": task["mainTaskId"],
                     "submission_id": arguments.get("submissionId"),
                 }, result)
     except ValueError as error:
@@ -258,7 +258,7 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
             # rather than waiting until a later submit to discover its paths.
             prepared = task_context.prepare_event({
                 "kind": "task_assigned", "task_id": binding["executionTaskId"],
-                "main_task_id": binding["taskId"], "project_id": execution.get("projectId"),
+                "main_task_id": binding["taskId"],
                 "delivery_id": execution.get("assignmentId"),
             }, call)
             if prepared.get("ok") is False:
@@ -350,7 +350,6 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
         prepared = task_context.prepare_event({
             "kind": "task_assigned", "task_id": identity,
             "main_task_id": snapshot.get("mainTaskId", ""),
-            "project_id": snapshot.get("projectId", ""),
             "delivery_id": snapshot.get("assignmentId"),
         }, call)
         if prepared.get("ok") is False:

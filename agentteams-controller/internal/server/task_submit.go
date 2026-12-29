@@ -39,7 +39,7 @@ type taskSubmission struct {
 
 // SubmitTask commits a candidate and its notification intent atomically.
 // Ordinary managed executions hand off directly; exceptions still reach the Leader.
-func (h *ProjectHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !isSafeTaskID(id) {
 		writeError(w, 400, "invalid task id")
@@ -119,8 +119,8 @@ func (h *ProjectHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 		if !h.taskExecutionAdmission(w, r, key, task) {
 			return
 		}
-		if coordinationString(task, "main_task_id") == "" && coordinationString(task, "project_id") == "" {
-			writeError(w, 409, "submission requires a registered parent task or project")
+		if coordinationString(task, "main_task_id") == "" {
+			writeError(w, 409, "submission requires a registered main task")
 			return
 		}
 		if _, _, err := h.taskBeginInputs(r, key, task, nil); err != nil {
@@ -214,7 +214,7 @@ func (h *ProjectHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 	writeError(w, 409, "task changed during submission; retry unchanged submission")
 }
 
-func (h *ProjectHandler) writeTaskSubmission(w http.ResponseWriter, r *http.Request, key, id, team string, task map[string]any) {
+func (h *TaskHandler) writeTaskSubmission(w http.ResponseWriter, r *http.Request, key, id, team string, task map[string]any) {
 	if taskHandoffOf(task) != nil {
 		h.writeTaskHandoff(w, r, key, id, team, task)
 		return
@@ -280,7 +280,7 @@ func recordTaskSubmission(task map[string]any, team, id string, execution taskEx
 	}
 	task["submitted_at"] = time.Now().UTC().Format(time.RFC3339Nano)
 
-	event := coordinationEvent{Kind: "task_submitted", TaskID: id, MainTaskID: coordinationString(task, "main_task_id"), ProjectID: coordinationString(task, "project_id"), SubmissionID: submissionID}
+	event := coordinationEvent{Kind: "task_submitted", TaskID: id, MainTaskID: coordinationString(task, "main_task_id"), SubmissionID: submissionID}
 	task["task_notifications"] = map[string]taskNotificationIntent{"submitted": {Event: event, ActorRole: caller.Role, ActorName: caller.Username, Team: caller.Team, Status: "pending"}}
 	appendTaskOperationHistory(task, "in_progress", "submitted", "submit_task", authzActor(caller))
 	return submission, nil

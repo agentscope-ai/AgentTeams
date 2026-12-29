@@ -141,7 +141,7 @@ func (h *CoordinationHandler) resolveAssistant(ctx context.Context, e coordinati
 	e.Protocol, e.Actor, e.ActorName, e.ActorRole = "assistant/v1", e.Recipient, route.name, caller.Role
 	e.RecipientName, e.RecipientKind, e.RoomID, e.Team = route.name, route.kind, route.room, team
 	e.ID = assistantHash(route.prefix + "\x00" + route.owner + "\x00" + e.OriginEventID)
-	e.ProjectID, e.MainTaskID, e.TaskID, e.SubmissionID = "", "", "", ""
+	e.MainTaskID, e.TaskID, e.SubmissionID = "", "", ""
 	e.Tasks, e.Artifacts, e.RequesterRoute = nil, nil, nil
 	e.SourceRoute = map[string]any{"team": team}
 	scope := ""

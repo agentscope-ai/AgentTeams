@@ -87,7 +87,7 @@ func ensureReviewRequest(task map[string]any) (map[string]any, error) {
 // Review intervention never changes a candidate or decides its business review.
 // The task CAS rotates the notification identity, leaving exhausted deliveries
 // intact. Retried requests cannot enqueue a second wake for the same round.
-func (h *ProjectHandler) ReviewIntervention(mode string) http.HandlerFunc {
+func (h *TaskHandler) ReviewIntervention(mode string) http.HandlerFunc {
 	human := mode == "approve" || mode == "review-decision"
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller := authpkg.CallerFromContext(r.Context())
@@ -251,7 +251,7 @@ func (h *ProjectHandler) ReviewIntervention(mode string) http.HandlerFunc {
 	}
 }
 
-func (h *ProjectHandler) writeReviewIntervention(w http.ResponseWriter, r *http.Request, key string) {
+func (h *TaskHandler) writeReviewIntervention(w http.ResponseWriter, r *http.Request, key string) {
 	notice := h.flushTaskNotification(r.Context(), key, "submitted")
 	httputil.WriteJSON(w, http.StatusAccepted, map[string]any{"notification": notice, "status": "submitted"})
 }

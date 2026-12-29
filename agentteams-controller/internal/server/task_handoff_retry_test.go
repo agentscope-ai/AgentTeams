@@ -40,7 +40,7 @@ func TestFailedHandoffCanRetryOnlyTheSameUnplannedTask(t *testing.T) {
 			if tc.op != nil {
 				run.Checkpoint = &taskCheckpoint{Operation: tc.op}
 			}
-			putProject(store, "agents/lead-runtime/runtime/matrix/events/"+service.WorkerMatrixEventKey(d.Event.RoomID, d.MatrixEventID)+".json",
+			putTaskRecord(store, "agents/lead-runtime/runtime/matrix/events/"+service.WorkerMatrixEventKey(d.Event.RoomID, d.MatrixEventID)+".json",
 				map[string]any{"schema_version": 1, "kind": "WorkerMatrixEvent", "member_prefix": "agents/lead-runtime",
 					"room_id": d.Event.RoomID, "event_id": d.MatrixEventID, "execution": run})
 			metaKey := "teams/alpha/shared/tasks/main/meta.json"
@@ -57,7 +57,7 @@ func TestFailedHandoffCanRetryOnlyTheSameUnplannedTask(t *testing.T) {
 					t.Fatal(err)
 				}
 				task["task_plan"] = map[string]any{"id": "plan"}
-				putProject(store, metaKey, task)
+				putTaskRecord(store, metaKey, task)
 			}
 			h.advance(t.Context(), &d, func() error { return nil })
 			if d.Status != tc.want || d.HandoffRetryable != tc.retry {
@@ -68,7 +68,7 @@ func TestFailedHandoffCanRetryOnlyTheSameUnplannedTask(t *testing.T) {
 			if err := store.PutObject(t.Context(), key, data); err != nil {
 				t.Fatal(err)
 			}
-			project := NewProjectHandler(h.deps.Client, h.deps.Namespace, store)
+			project := NewTaskHandler(h.deps.Client, h.deps.Namespace, store)
 			project.coordination = h
 			call := func(nativeID string, role string) *httptest.ResponseRecorder {
 				r := httptest.NewRequest(http.MethodPost, "/retry-handoff?team=alpha", strings.NewReader(`{"nativeId":"`+nativeID+`"}`))

@@ -17,7 +17,7 @@ import (
 
 // RetryTaskExecution retires one running assignment. Only the owning Leader
 // can append recovery instructions. Dependencies, assignee and approvals stay fixed.
-func (h *ProjectHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Request) {
 	caller := authpkg.CallerFromContext(r.Context())
 	if caller == nil || (caller.Role != authpkg.RoleAdmin && caller.Role != authpkg.RoleHuman && caller.Role != authpkg.RoleTeamLeader) {
 		writeError(w, 403, "administrator, team admin or leader required")

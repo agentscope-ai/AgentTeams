@@ -10,7 +10,7 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 )
 
-func callMainAmend(h *ProjectHandler, caller *authpkg.CallerIdentity, input taskAmendRequest) *httptest.ResponseRecorder {
+func callMainAmend(h *TaskHandler, caller *authpkg.CallerIdentity, input taskAmendRequest) *httptest.ResponseRecorder {
 	body, _ := json.Marshal(input)
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/main/amend", strings.NewReader(string(body)))
 	r.SetPathValue("id", "main")

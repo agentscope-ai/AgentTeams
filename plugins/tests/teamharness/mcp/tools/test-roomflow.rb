@@ -265,7 +265,7 @@ Dir.mktmpdir("teamharness-roomflow-") do |dir|
     project_created_posts = len([post for post in captured["posts"] if post["path"] == "/_matrix/client/v3/createRoom"])
     external_created = payload({
         "action": "create_task_room",
-        "projectId": "demo-project-005",
+        "taskId": "demo-project-005",
         "name": "Task: external source room",
         "source": "dingtalk",
         "sourceRoomId": "ding-room-001",
@@ -276,8 +276,8 @@ Dir.mktmpdir("teamharness-roomflow-") do |dir|
     })
     if not external_created.get("ok") or external_created.get("roomId") != "!created:example.test":
         raise AssertionError(f"external create failed: {external_created!r}")
-    if external_created.get("projectRoomKey") != "project:demo-project-005":
-        raise AssertionError(f"project room key mismatch: {external_created!r}")
+    if external_created.get("taskRoomKey") != "task:demo-project-005":
+        raise AssertionError(f"task room key mismatch: {external_created!r}")
     if "roomBindingScope" in external_created:
         raise AssertionError(f"deprecated roomBindingScope leaked into project-scoped roomflow result: {external_created!r}")
     if external_created.get("sourceRoomId") != "ding-room-001" or external_created.get("sender") != "sender_default_001":
@@ -287,7 +287,7 @@ Dir.mktmpdir("teamharness-roomflow-") do |dir|
         raise AssertionError(f"external project create count mismatch: {captured!r}")
     external_reused = payload({
         "action": "create_task_room",
-        "projectId": "demo-project-005",
+        "taskId": "demo-project-005",
         "name": "Task: same project external source room again",
         "source": "dingtalk",
         "sourceRoomId": "ding-room-001",
@@ -305,7 +305,7 @@ Dir.mktmpdir("teamharness-roomflow-") do |dir|
         raise AssertionError(f"room.meta should be refreshed when reusing a room: {captured!r}")
     external_same_sender_new_project = payload({
         "action": "create_task_room",
-        "projectId": "demo-project-006",
+        "taskId": "demo-project-006",
         "name": "Task: same source sender different project",
         "source": "dingtalk",
         "sourceRoomId": "ding-room-001",

@@ -52,7 +52,7 @@ func TestLeaderBlockerReview(t *testing.T) {
 	}
 }
 
-func checkBlocker(t *testing.T, h *ProjectHandler, id string) {
+func checkBlocker(t *testing.T, h *TaskHandler, id string) {
 	child := retryRecord(t, h, id)
 	notice := coordinationMap(coordinationMap(child, "task_notifications"), "submitted")
 	if child["result_status"] != "BLOCKED" || child["status"] != "submitted" || notice["recipient"] != "lead-cr" || child["task_revision"] != nil {

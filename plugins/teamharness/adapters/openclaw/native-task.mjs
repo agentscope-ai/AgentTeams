@@ -112,7 +112,7 @@ export function registerNativeTask(api, native = {}) {
     if (!frame) return;
     if (frame.unresolvedEffects) return { block: true, blockReason: "Native tool outcome requires verification before continuing" };
     const short = event.toolName.split("__").at(-1);
-    if (["projectflow", "filesync"].includes(short)) {
+    if (["filesync"].includes(short)) {
       return { block: true, blockReason: "Use the common task tool for this Task turn." };
     }
     if (frame.finishedFact) {

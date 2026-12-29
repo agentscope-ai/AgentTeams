@@ -180,14 +180,13 @@ def _verify_accountable_in_room(room_id: str, accountable: list[str]) -> dict[st
 
 def _create_task_room(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     try:
-        raw_project_id = payload.get("projectId") or payload.get("project_id") or payload.get("taskId")
-        project_id = _safe_id(raw_project_id, "projectId")
+        raw_task_id = payload.get("taskId")
+        task_id = _safe_id(raw_task_id, "taskId")
     except ValueError as exc:
         return {"ok": False, "tool": "roomflow", "action": "create_task_room", "error": str(exc)}
-    task_id = project_id
-    name = _task_room_name(project_id)
+    name = _task_room_name(task_id)
     if not name:
-        return {"ok": False, "tool": "roomflow", "action": "create_task_room", "error": "projectId is required"}
+        return {"ok": False, "tool": "roomflow", "action": "create_task_room", "error": "taskId is required"}
     source = str(payload.get("source") or "").strip()
     topic = str(payload.get("topic") or "").strip()
     if not topic:
@@ -220,7 +219,7 @@ def _create_task_room(arguments: dict[str, Any], payload: dict[str, Any]) -> dic
     }
     if power_users:
         body["power_level_content_override"] = {"users": power_users}
-    binding = _roomflow_project_room_binding(arguments, payload, project_id)
+    binding = _roomflow_task_room_binding(arguments, payload, task_id)
     if binding.get("error"):
         return {"ok": False, "tool": "roomflow", "action": "create_task_room", "error": binding["error"]}
     room_meta = _roomflow_room_meta()
@@ -229,7 +228,6 @@ def _create_task_room(arguments: dict[str, Any], payload: dict[str, Any]) -> dic
         "ok": True,
         "tool": "roomflow",
         "action": "create_task_room",
-        "projectId": project_id,
         "taskId": task_id,
         "name": name,
         "source": source,
@@ -237,8 +235,8 @@ def _create_task_room(arguments: dict[str, Any], payload: dict[str, Any]) -> dic
         "invite": invite,
         "content": body,
     }
-    if binding.get("projectRoomKey"):
-        base["projectRoomKey"] = binding["projectRoomKey"]
+    if binding.get("taskRoomKey"):
+        base["taskRoomKey"] = binding["taskRoomKey"]
     if binding.get("sourceRoomId"):
         base["sourceRoomId"] = binding["sourceRoomId"]
     if binding.get("sender"):
@@ -305,7 +303,7 @@ def _create_task_room(arguments: dict[str, Any], payload: dict[str, Any]) -> dic
     # TH-10: the room binding is written before the accountable check,
     # so a failed check is retryable through the reuse path instead of
     # creating a second room.
-    _write_roomflow_project_room_binding(binding, room_id, base)
+    _write_roomflow_task_room_binding(binding, room_id, base)
     try:
         base["accountable"] = _verify_accountable_in_room(room_id, accountable)
         base["membership"] = _auto_join_task_humans(room_id, str(room_meta.get("teamName") or ""))
@@ -317,23 +315,23 @@ def _create_task_room(arguments: dict[str, Any], payload: dict[str, Any]) -> dic
     return base
 
 
-def _roomflow_project_room_binding(arguments: dict[str, Any], payload: dict[str, Any], project_id: str) -> dict[str, Any]:
+def _roomflow_task_room_binding(arguments: dict[str, Any], payload: dict[str, Any], task_id: str) -> dict[str, Any]:
     source, source_room_id = _external_source_room_ref(payload)
     sender = _external_sender_ref(payload)
-    project_room_key = f"project:{project_id}"
+    task_room_key = f"task:{task_id}"
     binding: dict[str, Any] = {
-        "projectId": project_id,
+        "taskId": task_id,
         "source": source,
         "sourceRoomId": source_room_id,
-        "projectRoomKey": project_room_key,
+        "taskRoomKey": task_room_key,
     }
     if sender:
         binding["sender"] = sender
     workspace_dir = _optional_workspace_dir(arguments)
     if not workspace_dir:
         return binding
-    digest = hashlib.sha256(project_room_key.encode("utf-8")).hexdigest()[:16]
-    path = workspace_dir / "shared" / "roomflow" / "project-rooms" / f"{project_id}-{digest}.json"
+    digest = hashlib.sha256(task_room_key.encode("utf-8")).hexdigest()[:16]
+    path = workspace_dir / "shared" / "roomflow" / "task-rooms" / f"{task_id}-{digest}.json"
     record = _read_json(path)
     binding["path"] = path
     binding["record"] = record
@@ -379,17 +377,17 @@ def _bound_room_id(binding: dict[str, Any]) -> str:
     return str(record.get("roomId") or record.get("room_id") or "").strip()
 
 
-def _write_roomflow_project_room_binding(binding: dict[str, Any], room_id: str, base: dict[str, Any]) -> None:
+def _write_roomflow_task_room_binding(binding: dict[str, Any], room_id: str, base: dict[str, Any]) -> None:
     path = binding.get("path")
     if not isinstance(path, Path):
         return
     record = dict(binding.get("record") if isinstance(binding.get("record"), dict) else {})
     record.update(
         {
-            "projectId": binding.get("projectId"),
+            "taskId": binding.get("taskId"),
             "source": binding.get("source"),
             "sourceRoomId": binding.get("sourceRoomId"),
-            "projectRoomKey": binding.get("projectRoomKey"),
+            "taskRoomKey": binding.get("taskRoomKey"),
             "roomId": room_id,
             "target": f"room:{room_id}",
             "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

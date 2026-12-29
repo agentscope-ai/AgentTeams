@@ -12,12 +12,12 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 )
 
-func taskSubmitFixture(t *testing.T) (*ProjectHandler, *ossfake.Memory, *authpkg.CallerIdentity, string) {
+func taskSubmitFixture(t *testing.T) (*TaskHandler, *ossfake.Memory, *authpkg.CallerIdentity, string) {
 	t.Helper()
 	coordination, store := coordinationFixture(t)
 	putTask(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "room_id": "!task:test", "tasks": []map[string]any{{"task_id": "t1", "assigned_to": "worker-cr", "status": "in_progress"}}})
 	putTask(store, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{"task_id": "t1", "task_kind": "execution", "main_task_id": "main", "project_id": "", "status": "in_progress", "assigned_to": "worker-cr", "notifyTxn": "assign-1", "spec": "Create a report.", "execution": map[string]any{"generation": 1, "instance_id": "instance-1", "process_id": "process-1", "state": "active"}})
-	h := NewProjectHandler(coordination.deps.Client, "default", store)
+	h := NewTaskHandler(coordination.deps.Client, "default", store)
 	h.coordination = coordination
 	h.recovery = NewTaskRecoveryHandler(h, ServerDeps{})
 	h.recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {

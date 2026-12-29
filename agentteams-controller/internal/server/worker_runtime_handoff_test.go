@@ -27,7 +27,7 @@ func TestRuntimeHandoffPreflightPersistsActualStartAndSurvivesControllerRestart(
 	store := ossfake.NewMemory()
 	worker := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "member-cr", Namespace: "test-ns"}, Spec: v1beta1.WorkerSpec{WorkerName: "stable-name", Runtime: "qwenpaw"}}
 	wakes := 0
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(worker).
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithObjects(worker).
 		WithInterceptorFuncs(interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 			if obj.GetAnnotations()[service.WorkerRuntimeHandoffAnnotation] == "request:first" {
 				op, _, err := (service.WorkerRuntimeStore{Storage: store}).Load(ctx, "stable-name")
@@ -235,7 +235,7 @@ func TestRuntimeHandoffAcceptsUnavailableWorker(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			storage := ossfake.NewMemory()
 			worker := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "alice", Namespace: "test-ns"}, Spec: v1beta1.WorkerSpec{Runtime: "codex", State: &tc.desired}}
-			k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(worker).Build()
+			k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithObjects(worker).Build()
 			b := &operatorHandoffBackend{MockWorkerBackend: mocks.NewMockWorkerBackend()}
 			label, expected := "", "*"
 			if tc.failedHandoff {
@@ -320,7 +320,7 @@ func TestRuntimeHandoffKeepsTaskOperationVerificationDuringStop(t *testing.T) {
 	ctx := t.Context()
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, taskMeta(map[string]any{"assigned_to": "alpha-dev", "status": "in_progress"}))
-	project := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	project := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	h := NewTaskRecoveryHandler(project, ServerDeps{Namespace: "test-ns"})
 	start := service.WorkerStart{InstanceID: "docker/one", ProcessID: "proc-one", Runtime: "hermes"}
 	h.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
@@ -388,7 +388,7 @@ func (b *operatorHandoffBackend) RemoveStoppedRuntime(context.Context, string, s
 func TestAccountHandoffPreservesTargetPreferences(t *testing.T) {
 	store := ossfake.NewMemory()
 	worker := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "member", Namespace: "test-ns"}, Spec: v1beta1.WorkerSpec{WorkerName: "member", Runtime: "hermes", Model: "old"}}
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(worker).Build()
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithObjects(worker).Build()
 	b := &operatorHandoffBackend{MockWorkerBackend: mocks.NewMockWorkerBackend()}
 	b.StatusFn = func(context.Context, string) (*backend.WorkerResult, error) {
 		return &backend.WorkerResult{Status: backend.StatusRunning, Runtime: "hermes", InstanceID: "current"}, nil
@@ -434,7 +434,7 @@ func TestAccountHandoffPreservesTargetPreferences(t *testing.T) {
 func TestSubscriptionHandoffRequiresGatewayDefaultBeforeStop(t *testing.T) {
 	store := ossfake.NewMemory()
 	worker := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "member", Namespace: "test-ns"}, Spec: v1beta1.WorkerSpec{WorkerName: "member", Runtime: "qoder-subscription"}}
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(worker).Build()
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithObjects(worker).Build()
 	b := &operatorHandoffBackend{MockWorkerBackend: mocks.NewMockWorkerBackend()}
 	b.StatusFn = func(context.Context, string) (*backend.WorkerResult, error) {
 		return &backend.WorkerResult{Status: backend.StatusRunning, Runtime: "qoder-subscription", InstanceID: "current"}, nil

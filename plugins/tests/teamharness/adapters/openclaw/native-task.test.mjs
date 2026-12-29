@@ -129,8 +129,8 @@ test("binds private shell temporary storage through the native env hook without 
 test("blocks deprecated Task tools only in a bound Task turn and clears its own hook state", () => {
   const plugin = install(() => assert.fail("unexpected Task call"));
   plugin.factory({ sessionId: "fixture", toolBindings: { agentteamsTask: { context: {} } } });
-  assert(plugin.hooks.get("before_tool_call")({ toolName: "mcp__teamharness__projectflow" }, { sessionId: "fixture" }).block);
+  assert(plugin.hooks.get("before_tool_call")({ toolName: "mcp__teamharness__filesync" }, { sessionId: "fixture" }).block);
   assert.equal(plugin.hooks.get("before_tool_call")({ toolName: "read" }, { sessionId: "fixture" }), undefined);
   plugin.hooks.get("agent_end")({}, { sessionId: "fixture" });
-  assert.equal(plugin.hooks.get("before_tool_call")({ toolName: "mcp__teamharness__projectflow" }, { sessionId: "fixture" }), undefined);
+  assert.equal(plugin.hooks.get("before_tool_call")({ toolName: "mcp__teamharness__filesync" }, { sessionId: "fixture" }), undefined);
 });

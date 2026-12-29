@@ -88,7 +88,7 @@ if sys.argv[1:2] == ['build'] or sys.argv[1:3] == ['buildx', 'build']:
     assert (leader / 'AGENTS.md').read_bytes() == (public / 'prompts/agent/leader.md').read_bytes()
     for group, names in {
         'team': ['communication', 'file-sharing', 'roomflow', 'team-coordination',
-                 'project-management', 'task-management', 'organization'],
+                 'task-management', 'organization'],
         'agent': ['task-diagnosis', 'mcporter', 'find-skills'],
     }.items():
         for name in names:

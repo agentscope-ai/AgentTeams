@@ -51,9 +51,6 @@ skills:
     - id: team-coordination
       path: skills/team/team-coordination
       roles: [leader]
-    - id: project-management
-      path: skills/team/project-management
-      roles: [leader]
     - id: task-management
       path: skills/team/task-management
       roles: [leader, worker, manager, remote-member]
@@ -70,7 +67,6 @@ mcp:
         - roomflow
         - filesync
         - artifact
-        - projectflow
         - task
 adapters: []
 package:

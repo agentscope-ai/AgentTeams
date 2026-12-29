@@ -86,10 +86,10 @@ func TestTaskNotificationStateReflectsOutboxOutcome(t *testing.T) {
 func TestMatrixHandoffRetryKeepsIntentDeliverable(t *testing.T) {
 	h, store, d := pendingHandoff(t)
 	d.NativeID, d.MatrixEventID, d.Status = "", "", "queued"
-	p := &ProjectHandler{coordination: h, oss: store}
+	p := &TaskHandler{coordination: h, oss: store}
 	h.taskNotifications = p
 	const key = "teams/alpha/shared/tasks/main/meta.json"
-	putProject(store, key, map[string]any{
+	putTaskRecord(store, key, map[string]any{
 		"task_id": "main", "task_kind": "main", "status": "planned",
 		"task_notifications": map[string]any{"handoff": map[string]any{"status": "queued", "event_id": d.Event.ID}},
 	})

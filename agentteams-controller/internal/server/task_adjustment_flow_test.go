@@ -9,7 +9,7 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 )
 
-func adjustStep(h *ProjectHandler, leader *authpkg.CallerIdentity, id string, input taskAmendRequest) *httptest.ResponseRecorder {
+func adjustStep(h *TaskHandler, leader *authpkg.CallerIdentity, id string, input taskAmendRequest) *httptest.ResponseRecorder {
 	b, _ := json.Marshal(input)
 	r := httptest.NewRequest("POST", "/amend?team=alpha", strings.NewReader(string(b)))
 	r.SetPathValue("id", id)

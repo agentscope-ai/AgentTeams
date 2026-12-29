@@ -18,7 +18,7 @@ type recoveryVersionOverride struct {
 func TestRecoveryConcurrentScans(t *testing.T) {
 	ctx := context.Background()
 	store := ossfake.NewMemory()
-	h := newProjectTestHandler(t, store)
+	h := newTaskTestHandler(t, store)
 	if err := store.PutObject(ctx, "shared/tasks/example/meta.json", []byte(`{"task_notifications":{}}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestRecoveryRemainsEffectiveAtCacheCapacity(t *testing.T) {
 	ctx := context.Background()
 	store := ossfake.NewMemory()
 	counted := &getCountingOSS{Memory: store}
-	h := newProjectTestHandler(t, store)
+	h := newTaskTestHandler(t, store)
 	h.oss = counted
 	for i := 0; i < 4097; i++ {
 		key := fmt.Sprintf("shared/tasks/%04d/meta.json", i)
@@ -65,7 +65,7 @@ func TestRecoverySkipsOnlyUnchangedSettledTasks(t *testing.T) {
 	ctx := context.Background()
 	store := ossfake.NewMemory()
 	counted := &getCountingOSS{Memory: store}
-	h := newProjectTestHandler(t, store)
+	h := newTaskTestHandler(t, store)
 	h.oss = counted
 	key := "shared/tasks/example/meta.json"
 	if err := store.PutObject(ctx, key, []byte(`{"task_id":"example","status":"completed","task_notifications":{}}`)); err != nil {
@@ -79,7 +79,7 @@ func TestRecoverySkipsOnlyUnchangedSettledTasks(t *testing.T) {
 	if got := counted.gets.Swap(0); got != 0 {
 		t.Fatalf("unchanged settled task required %d reads, want 0", got)
 	}
-	restarted := newProjectTestHandler(t, store)
+	restarted := newTaskTestHandler(t, store)
 	restarted.oss = counted
 	restarted.recoverTaskNotifications(ctx)
 	if got := counted.gets.Swap(0); got != 1 {
@@ -102,7 +102,7 @@ func TestRecoveryReadsWhenListingVersionIsUnverifiable(t *testing.T) {
 			ctx := context.Background()
 			store := ossfake.NewMemory()
 			counted := &getCountingOSS{Memory: store}
-			h := newProjectTestHandler(t, store)
+			h := newTaskTestHandler(t, store)
 			h.oss = &recoveryVersionOverride{getCountingOSS: counted, etag: etag}
 			if err := store.PutObject(ctx, "shared/tasks/example/meta.json", []byte(`{"task_notifications":{}}`)); err != nil {
 				t.Fatal(err)
@@ -121,7 +121,7 @@ func TestRecoverySkipsMissingNotificationsButRechecksMalformedValues(t *testing.
 	ctx := t.Context()
 	store := ossfake.NewMemory()
 	counted := &getCountingOSS{Memory: store}
-	h := newProjectTestHandler(t, store)
+	h := newTaskTestHandler(t, store)
 	h.oss = counted
 	for i := 0; i < 256; i++ {
 		key := fmt.Sprintf("shared/tasks/%04d/meta.json", i)
@@ -146,7 +146,7 @@ func TestRecoveryReusesCapacityAfterDeletion(t *testing.T) {
 	ctx := t.Context()
 	store := ossfake.NewMemory()
 	counted := &getCountingOSS{Memory: store}
-	h := newProjectTestHandler(t, store)
+	h := newTaskTestHandler(t, store)
 	h.oss = counted
 	key := func(i int) string { return fmt.Sprintf("shared/tasks/%04d/meta.json", i) }
 	put := func(i int, body string) {
@@ -215,7 +215,7 @@ func TestRecoveryKeepsCacheAcrossInterruptedScans(t *testing.T) {
 			ctx := t.Context()
 			store := ossfake.NewMemory()
 			counted := &getCountingOSS{Memory: store}
-			h := newProjectTestHandler(t, store)
+			h := newTaskTestHandler(t, store)
 			h.oss = counted
 			for i := 0; i < 201; i++ {
 				if err := store.PutObject(ctx, fmt.Sprintf("shared/tasks/%03d/meta.json", i), []byte(`{}`)); err != nil {

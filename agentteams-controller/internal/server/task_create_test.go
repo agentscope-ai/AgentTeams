@@ -17,9 +17,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func taskCreateFixture(t *testing.T) (*ProjectHandler, *ossfake.Memory) {
+func taskCreateFixture(t *testing.T) (*TaskHandler, *ossfake.Memory) {
 	t.Helper()
 	coordination, store := coordinationFixture(t)
+	// This fixture creates its own main task. Keep the unrelated execution record.
+	if err := store.DeleteObject(t.Context(), "teams/alpha/shared/tasks/p1/meta.json"); err != nil {
+		t.Fatal(err)
+	}
 	var team v1beta1.Team
 	if err := coordination.deps.Client.Get(t.Context(), client.ObjectKey{Namespace: "default", Name: "alpha"}, &team); err != nil {
 		t.Fatal(err)
@@ -36,7 +40,7 @@ func taskCreateFixture(t *testing.T) (*ProjectHandler, *ossfake.Memory) {
 	if err := coordination.deps.Client.Update(t.Context(), &leader); err != nil {
 		t.Fatal(err)
 	}
-	h := NewProjectHandler(coordination.deps.Client, "default", store)
+	h := NewTaskHandler(coordination.deps.Client, "default", store)
 	h.coordination = coordination
 	taskCreateSourceServer(t, h, func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"event_id": r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:], "room_id": "!source:test", "sender": "@human:test", "type": "m.room.message", "content": map[string]any{"msgtype": "m.text", "body": "Original acceptance criteria"}})
@@ -44,7 +48,7 @@ func taskCreateFixture(t *testing.T) (*ProjectHandler, *ossfake.Memory) {
 	return h, store
 }
 
-func callTaskCreate(h *ProjectHandler, caller *authpkg.CallerIdentity, source, body string) *httptest.ResponseRecorder {
+func callTaskCreate(h *TaskHandler, caller *authpkg.CallerIdentity, source, body string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", strings.NewReader(body))
 	r.Header.Set("X-AgentTeams-Origin-Event-ID", source)
 	r.Header.Set("X-AgentTeams-Requester-User-ID", "@human:test")
@@ -54,7 +58,7 @@ func callTaskCreate(h *ProjectHandler, caller *authpkg.CallerIdentity, source, b
 	return w
 }
 
-func taskCreateSourceServer(t *testing.T, h *ProjectHandler, handler http.HandlerFunc) {
+func taskCreateSourceServer(t *testing.T, h *TaskHandler, handler http.HandlerFunc) {
 	t.Helper()
 	last := "$source"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

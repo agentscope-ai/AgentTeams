@@ -35,7 +35,7 @@ type taskResumeContext struct {
 }
 
 // An owner may prepare or submit a report without settling a native tool effect.
-func (h *ProjectHandler) ownedTaskExecution(w http.ResponseWriter, r *http.Request, task map[string]json.RawMessage, reporting bool) (taskExecution, bool) {
+func (h *TaskHandler) ownedTaskExecution(w http.ResponseWriter, r *http.Request, task map[string]json.RawMessage, reporting bool) (taskExecution, bool) {
 	caller := authpkg.CallerFromContext(r.Context())
 	var execution taskExecution
 	if !recoveryCaller(caller) || h.recovery == nil || !h.recovery.owns(r.Context(), caller, task) {
@@ -64,7 +64,7 @@ func (h *ProjectHandler) ownedTaskExecution(w http.ResponseWriter, r *http.Reque
 
 // Give the submitter only the work this delivery could unlock. This snapshot
 // is writing guidance, never a routing or authorization decision.
-func nextTaskTitles(nodes []projectTaskMeta, current string) []string {
+func nextTaskTitles(nodes []taskIndexNode, current string) []string {
 	ready := map[string]bool{current: true}
 	for _, node := range nodes {
 		if node.Status == "completed" {
@@ -84,8 +84,8 @@ func nextTaskTitles(nodes []projectTaskMeta, current string) []string {
 }
 
 // taskBeginInputs reads accepted prerequisites and the exact rejected revision
-// base from this main task. It never searches other teams or infers a Project.
-func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[string]any, spec *string) ([]taskInputContext, []string, error) {
+// base from this main task. It never searches other teams.
+func (h *TaskHandler) taskBeginInputs(r *http.Request, key string, task map[string]any, spec *string) ([]taskInputContext, []string, error) {
 	inputs := []taskInputContext{}
 	mainID := coordinationString(task, "main_task_id")
 	if mainID == "" {
@@ -101,7 +101,7 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 		ID       string                      `json:"task_id"`
 		Kind     string                      `json:"task_kind"`
 		Status   string                      `json:"status"`
-		Tasks    []projectTaskMeta           `json:"tasks"`
+		Tasks    []taskIndexNode              `json:"tasks"`
 		RoomID   string                      `json:"room_id"`
 		Attempts map[string]taskBeginAttempt `json:"task_attempts"`
 		Origin   struct {
@@ -117,7 +117,7 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 	if main.ID != mainID || main.Kind != "main" || (main.Status != "assigned" && main.Status != "in_progress") {
 		return nil, nil, errors.New("main task is not active")
 	}
-	var node *projectTaskMeta
+	var node *taskIndexNode
 	for i := range main.Tasks {
 		if main.Tasks[i].TaskID == coordinationString(task, "task_id") {
 			node = &main.Tasks[i]
@@ -166,7 +166,7 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 		if err != nil || json.Unmarshal(body, &upstream) != nil || json.Unmarshal(body, &raw) != nil {
 			return nil, nil, fmt.Errorf("prerequisite %s unavailable", dependency)
 		}
-		if coordinationString(upstream, "task_id") != dependency || coordinationString(upstream, "main_task_id") != mainID || coordinationString(upstream, "project_id") != coordinationString(task, "project_id") || coordinationString(upstream, "status") != "completed" {
+		if coordinationString(upstream, "task_id") != dependency || coordinationString(upstream, "main_task_id") != mainID || coordinationString(upstream, "status") != "completed" {
 			return nil, nil, fmt.Errorf("prerequisite %s is not accepted", dependency)
 		}
 		if index >= len(node.DependsOn) && (submission == "" || upstream["submission_id"] != submission || !taskResultCompleted(upstream)) {
@@ -185,7 +185,7 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 		}
 		body, err := h.oss.GetObject(r.Context(), path.Join(path.Dir(path.Dir(key)), previous, "meta.json"))
 		var base map[string]any
-		if err != nil || json.Unmarshal(body, &base) != nil || coordinationString(base, "task_id") != previous || coordinationString(base, "task_kind") != "execution" || coordinationString(base, "main_task_id") != mainID || coordinationString(base, "project_id") != coordinationString(task, "project_id") || coordinationString(base, "status") != attempt.Status {
+		if err != nil || json.Unmarshal(body, &base) != nil || coordinationString(base, "task_id") != previous || coordinationString(base, "task_kind") != "execution" || coordinationString(base, "main_task_id") != mainID || coordinationString(base, "status") != attempt.Status {
 			return nil, nil, errors.New("rejected revision base unavailable in this task scope")
 		}
 		// Structural amendments retire unfinished assignments without a submission.
@@ -234,7 +234,7 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 
 // BeginTask acknowledges a registered execution and returns its complete public
 // context. Native execution claiming remains owned by the existing recovery API.
-func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !isSafeTaskID(id) {
 		writeError(w, 400, "invalid task id")
@@ -346,7 +346,7 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 // New submissions freeze output identities. Catalog heads also include published
 // intermediates and may reference a different version, so never use them as the
 // accepted dependency snapshot. Legacy tasks retain their declared-output view.
-func (h *ProjectHandler) acceptedTaskFileResources(r *http.Request, key, id string, raw map[string]json.RawMessage, selected ...string) ([]taskFileResource, error) {
+func (h *TaskHandler) acceptedTaskFileResources(r *http.Request, key, id string, raw map[string]json.RawMessage, selected ...string) ([]taskFileResource, error) {
 	if len(raw["task_submission"]) == 0 {
 		return h.taskFileResources(r.Context(), key, id, raw)
 	}
@@ -404,8 +404,8 @@ func appendTaskOperationHistory(task map[string]any, from, to, action, actor str
 	task["history_seq"], task["history"] = seq, history
 }
 
-// taskExecutionAdmission shares decision and Project gates across public execution actions.
-func (h *ProjectHandler) taskExecutionAdmission(w http.ResponseWriter, r *http.Request, key string, task map[string]any) bool {
+// taskExecutionAdmission shares decision gates across public execution actions.
+func (h *TaskHandler) taskExecutionAdmission(w http.ResponseWriter, r *http.Request, key string, task map[string]any) bool {
 	if status, message := h.taskExecutionAdmissionFailure(r.Context(), key, task); status != 0 {
 		writeError(w, status, message)
 		return false
@@ -413,30 +413,16 @@ func (h *ProjectHandler) taskExecutionAdmission(w http.ResponseWriter, r *http.R
 	return true
 }
 
-func (h *ProjectHandler) taskExecutionAdmissionFailure(ctx context.Context, key string, task map[string]any) (int, string) {
+func (h *TaskHandler) taskExecutionAdmissionFailure(ctx context.Context, key string, task map[string]any) (int, string) {
 	if persistPaused(task) {
 		return 409, "main task paused at monitoring limit"
 	}
 	return h.taskResultAdmissionFailure(ctx, key, task)
 }
 
-func (h *ProjectHandler) taskResultAdmissionFailure(ctx context.Context, key string, task map[string]any) (int, string) {
+func (h *TaskHandler) taskResultAdmissionFailure(ctx context.Context, key string, task map[string]any) (int, string) {
 	if decision := coordinationString(task, "decision_status"); decision != "" && decision != "open" {
 		return 409, "task requires a decision before execution"
-	}
-	if projectID := coordinationString(task, "project_id"); projectID != "" {
-		if !isSafeTaskID(projectID) {
-			return 409, "invalid project membership"
-		}
-		projectKey := path.Join(path.Dir(path.Dir(path.Dir(key))), "projects", projectID, "meta.json")
-		body, err := h.oss.GetObject(ctx, projectKey)
-		var project map[string]any
-		if err != nil || json.Unmarshal(body, &project) != nil {
-			return 503, "project membership unavailable"
-		}
-		if coordinationString(project, "project_id") != projectID || coordinationString(project, "status") != "active" {
-			return 409, "project membership is not active"
-		}
 	}
 
 	return 0, ""
@@ -444,7 +430,7 @@ func (h *ProjectHandler) taskResultAdmissionFailure(ctx context.Context, key str
 
 // A structural amendment has no rejected candidate. Bind each child to the
 // archived decision and the same node identity used to build the replacement DAG.
-func matchesAmendedAssignment(base, task map[string]any, room string, node projectTaskMeta, attempt taskBeginAttempt) bool {
+func matchesAmendedAssignment(base, task map[string]any, room string, node taskIndexNode, attempt taskBeginAttempt) bool {
 	if room == "" || base["room_id"] != room || task["room_id"] != room ||
 		coordinationString(task, "team_id") == "" || base["team_id"] != task["team_id"] ||
 		attempt.Status != "revision" || base["task_review"] != nil || base["task_submission"] != nil ||

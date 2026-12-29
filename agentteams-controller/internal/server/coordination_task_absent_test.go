@@ -15,7 +15,7 @@ import (
 func taskAbsentDelivery() coordinationDelivery {
 	return coordinationDelivery{
 		Event: coordinationEvent{
-			Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1",
+			MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1",
 			ActorName: "lead-cr", ActorRole: authpkg.RoleTeamLeader, Team: "alpha",
 		},
 		Transport: "matrix", Status: "queued",

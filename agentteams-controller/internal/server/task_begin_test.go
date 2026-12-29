@@ -24,7 +24,7 @@ func TestTaskBeginAcknowledgesOnceAndReturnsAuthoritativeSpec(t *testing.T) {
 	if err := store.PutObject(t.Context(), "teams/alpha-team/shared/tasks/t1/spec.md", []byte("Produce the exact requested report.\n")); err != nil {
 		t.Fatal(err)
 	}
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	h.recovery = NewTaskRecoveryHandler(h, ServerDeps{})
 	h.recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
 		return "instance-1", "qwenpaw", nil
@@ -76,7 +76,7 @@ func TestTaskBeginRejectsCoordinatingMainAndMissingSpec(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := ossfake.NewMemory()
 			putTask(store, taskMetaKey, taskMeta(map[string]any{"status": "assigned", "project_id": "", "task_kind": tc.kind, "assigned_to": "dev", "execution": map[string]any{"generation": 1, "instance_id": "instance-1", "process_id": "process-1", "state": "active"}}))
-			h := newProjectTestHandler(t, store, team("alpha-team"))
+			h := newTaskTestHandler(t, store, team("alpha-team"))
 			h.recovery = NewTaskRecoveryHandler(h, ServerDeps{})
 			h.recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
 				return "instance-1", "qwenpaw", nil
@@ -118,7 +118,7 @@ func TestTaskBeginRequiresAcceptedInputsAndActiveMain(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			h := newProjectTestHandler(t, store, team("alpha-team"))
+			h := newTaskTestHandler(t, store, team("alpha-team"))
 			h.recovery = NewTaskRecoveryHandler(h, ServerDeps{})
 			h.recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
 				return "instance-1", "qwenpaw", nil
@@ -147,18 +147,17 @@ func TestTaskBeginRequiresAcceptedInputsAndActiveMain(t *testing.T) {
 	}
 }
 
-func TestTaskBeginHonorsDecisionAndProjectPause(t *testing.T) {
+func TestTaskBeginHonorsDecision(t *testing.T) {
 	for _, tc := range []struct{ name, decision, project string }{
 		{"frozen task", "frozen", ""},
-		{"paused project", "open", "p1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := ossfake.NewMemory()
 			putTask(store, taskMetaKey, taskMeta(map[string]any{"status": "assigned", "project_id": tc.project, "decision_status": tc.decision, "task_kind": "execution", "assigned_to": "dev", "spec": "Do the assigned work.", "execution": map[string]any{"generation": 1, "instance_id": "instance-1", "process_id": "process-1", "state": "active"}}))
 			if tc.project != "" {
-				putProject(store, "teams/alpha-team/shared/projects/p1/meta.json", map[string]any{"project_id": "p1", "status": "paused"})
+				putTaskRecord(store, "teams/alpha-team/shared/projects/p1/meta.json", map[string]any{"project_id": "p1", "status": "paused"})
 			}
-			h := newProjectTestHandler(t, store, team("alpha-team"))
+			h := newTaskTestHandler(t, store, team("alpha-team"))
 			h.recovery = NewTaskRecoveryHandler(h, ServerDeps{})
 			h.recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
 				return "instance-1", "qwenpaw", nil
@@ -179,7 +178,7 @@ func TestTaskBeginInputsBindExactSubmittedOutputsNotCatalogHeads(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		t.Run(fmt.Sprint("missing=", missing), func(t *testing.T) {
 			store := ossfake.NewMemory()
-			h := newProjectTestHandler(t, store, team("alpha-team"))
+			h := newTaskTestHandler(t, store, team("alpha-team"))
 			root := "teams/alpha-team/shared/tasks/"
 			putTask(store, root+"main/meta.json", map[string]any{"task_id": "main", "task_kind": "main", "status": "in_progress", "tasks": []map[string]any{{"task_id": "t1", "assigned_to": "dev", "depends_on": []string{"upstream"}}, {"task_id": "upstream", "status": "completed"}}})
 			files := map[string]publishedTaskFile{}
@@ -216,7 +215,7 @@ func TestTaskBeginInputsBindExactSubmittedOutputsNotCatalogHeads(t *testing.T) {
 
 func TestTaskBeginReturnsPublicRecoveryCheckpoint(t *testing.T) {
 	store := ossfake.NewMemory()
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	execution := taskExecution{Generation: 2, InstanceID: "instance-1", ProcessID: "process-1", State: "active", Checkpoint: &taskCheckpoint{Version: 3, CompletedSteps: []string{"parsed input"}, RemainingSteps: []string{"write report"}, Operation: &taskOperation{ID: "op1", State: "verified", Evidence: "private/backend/blob"}, Artifacts: []taskArtifact{{Key: "private/backend/blob", SHA256: "private-hash"}}, ReplyTxn: "private-transaction", ReplyAttempt: &matrixReplyAttempt{User: "private-user", Device: "private-device"}}}
 	putTask(store, taskMetaKey, taskMeta(map[string]any{"status": "in_progress", "assigned_to": "dev", "task_kind": "execution", "project_id": "", "spec": "Continue assigned work", "execution": execution}))
 	h.recovery = NewTaskRecoveryHandler(h, ServerDeps{})
@@ -252,10 +251,10 @@ func TestTaskBeginReturnsPublicRecoveryCheckpoint(t *testing.T) {
 }
 
 func TestTaskBeginPreparesExactRejectedRevisionBase(t *testing.T) {
-	for _, invalid := range []string{"", "blocked-base", "foreign-main", "foreign-project", "accepted", "wrong-submission", "wrong-review", "missing-attempt", "wrong-node", "missing-correction"} {
+	for _, invalid := range []string{"", "blocked-base", "foreign-main", "accepted", "wrong-submission", "wrong-review", "missing-attempt", "wrong-node", "missing-correction"} {
 		t.Run(invalid, func(t *testing.T) {
 			store := ossfake.NewMemory()
-			h := newProjectTestHandler(t, store, team("alpha-team"))
+			h := newTaskTestHandler(t, store, team("alpha-team"))
 			root := "teams/alpha-team/shared/tasks/"
 			data := []byte("rejected implementation that must be corrected")
 			digest := sha256.Sum256(data)
@@ -278,8 +277,6 @@ func TestTaskBeginPreparesExactRejectedRevisionBase(t *testing.T) {
 				review.ReplacementSpec = ""
 			case "foreign-main":
 				old["main_task_id"] = "other"
-			case "foreign-project":
-				old["project_id"] = "other"
 			case "accepted":
 				review.Accepted = true
 			case "wrong-submission":

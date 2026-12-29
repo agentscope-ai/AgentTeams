@@ -13,7 +13,7 @@ import (
 )
 
 func traceListCmd(use, positional string) *cobra.Command {
-	var agent, worker, team, session, task, project, room, runtimeName, since, until, output string
+	var agent, worker, team, session, task, room, runtimeName, since, until, output string
 	var limit, page int
 	cmd := &cobra.Command{Use: use, Short: "List authorized execution traces", Args: cobra.NoArgs}
 	if positional != "" {
@@ -53,7 +53,7 @@ func traceListCmd(use, positional string) *cobra.Command {
 			return fmt.Errorf("--since must precede --until")
 		}
 		q := url.Values{"limit": {fmt.Sprint(limit)}, "page": {fmt.Sprint(page)}}
-		for k, v := range map[string]string{"worker": worker, "team": team, "session": session, "task": task, "project": project, "room": room, "runtime": runtimeName} {
+		for k, v := range map[string]string{"worker": worker, "team": team, "session": session, "task": task, "room": room, "runtime": runtimeName} {
 			if v != "" {
 				q.Set(k, v)
 			}
@@ -102,7 +102,6 @@ func traceListCmd(use, positional string) *cobra.Command {
 	f.StringVar(&team, "team", "", "Filter by team")
 	f.StringVar(&session, "session", "", "Filter by session; no default time cutoff")
 	f.StringVar(&task, "task", "", "Filter by task ID")
-	f.StringVar(&project, "project", "", "Filter by project ID")
 	f.StringVar(&room, "room", "", "Filter by Matrix room ID")
 	f.StringVar(&runtimeName, "runtime", "", "Filter by runtime")
 	f.StringVar(&since, "since", "", "Start time (inclusive): RFC3339 with timezone or positive duration, e.g. 1h")

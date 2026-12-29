@@ -56,7 +56,7 @@ func TestPutTaskMeta_WorkerPreservesReorderedReview(t *testing.T) {
 	if err := store.PutObject(context.Background(), taskMetaKey, []byte(base)); err != nil {
 		t.Fatal(err)
 	}
-	h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	h := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
 	for _, tc := range []struct {
 		verdict string
@@ -94,7 +94,7 @@ func taskMetaBody(meta map[string]any) string {
 	return string(raw)
 }
 
-func putTaskMetaRequest(t *testing.T, h *ProjectHandler, taskID, ifMatch, body string, caller *authpkg.CallerIdentity) *httptest.ResponseRecorder {
+func putTaskMetaRequest(t *testing.T, h *TaskHandler, taskID, ifMatch, body string, caller *authpkg.CallerIdentity) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/tasks/"+taskID+"/meta", strings.NewReader(body))
 	req.SetPathValue("id", taskID)
@@ -109,7 +109,7 @@ func putTaskMetaRequest(t *testing.T, h *ProjectHandler, taskID, ifMatch, body s
 
 // putTaskMetaCreateRequest is the create-if-absent variant (If-None-Match: *);
 // team optionally adds the ?team= qualifier.
-func putTaskMetaCreateRequest(t *testing.T, h *ProjectHandler, taskID, team, body string, caller *authpkg.CallerIdentity) *httptest.ResponseRecorder {
+func putTaskMetaCreateRequest(t *testing.T, h *TaskHandler, taskID, team, body string, caller *authpkg.CallerIdentity) *httptest.ResponseRecorder {
 	t.Helper()
 	path := "/api/v1/tasks/" + taskID + "/meta"
 	if team != "" {
@@ -127,7 +127,7 @@ func putTaskMetaCreateRequest(t *testing.T, h *ProjectHandler, taskID, team, bod
 func TestPutTaskMeta_RequiresIfMatch(t *testing.T) {
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, taskMeta(nil))
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 
 	rec := putTaskMetaRequest(t, h, "t1", "", taskMetaBody(taskMeta(nil)), nil)
 
@@ -138,7 +138,7 @@ func TestPutTaskMeta_RequiresIfMatch(t *testing.T) {
 
 func TestPutTaskMeta_UnknownTask404(t *testing.T) {
 	store := ossfake.NewMemory()
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 
 	rec := putTaskMetaRequest(t, h, "missing", "etag", taskMetaBody(taskMeta(nil)), nil)
 
@@ -151,7 +151,7 @@ func TestPutTaskMeta_AmbiguousAcrossTeams(t *testing.T) {
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, taskMeta(nil))
 	putTask(store, "teams/beta-team/shared/tasks/t1/meta.json", taskMeta(nil))
-	h := newProjectTestHandler(t, store, team("alpha-team"), team("beta-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"), team("beta-team"))
 
 	rec := putTaskMetaRequest(t, h, "t1", "etag", taskMetaBody(taskMeta(nil)), nil)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "ambiguous_task") {
@@ -182,7 +182,7 @@ func TestPutTaskMeta_AmbiguousAcrossTeams(t *testing.T) {
 func TestPutTaskMeta_WorkerTeamScope(t *testing.T) {
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, taskMeta(nil))
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	read, err := store.StatMeta(context.Background(), taskMetaKey)
 	if err != nil {
 		t.Fatal(err)
@@ -204,7 +204,7 @@ func TestPutTaskMeta_WorkerTeamScope(t *testing.T) {
 func TestPutTaskMeta_StaleETagIsAConflict(t *testing.T) {
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, taskMeta(nil))
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	stale, err := store.StatMeta(context.Background(), taskMetaKey)
 	if err != nil {
 		t.Fatal(err)
@@ -229,7 +229,7 @@ func TestPutTaskMeta_RejectsNonCanonicalStatus(t *testing.T) {
 	for _, status := range []string{" cancelled ", "CANCELLED", "in progress", ""} {
 		store := ossfake.NewMemory()
 		putTask(store, taskMetaKey, taskMeta(map[string]any{"status": "cancelled"}))
-		h := newProjectTestHandler(t, store, team("alpha-team"))
+		h := newTaskTestHandler(t, store, team("alpha-team"))
 		read, err := store.StatMeta(context.Background(), taskMetaKey)
 		if err != nil {
 			t.Fatal(err)
@@ -256,7 +256,7 @@ func TestPutTaskMeta_CancelledTaskIsTerminal(t *testing.T) {
 	})
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, cancelled)
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	read, err := store.StatMeta(context.Background(), taskMetaKey)
 	if err != nil {
 		t.Fatal(err)
@@ -318,7 +318,7 @@ func TestPutTaskMeta_CancelledTaskIsTerminal(t *testing.T) {
 func TestPutTaskMeta_OmittingStatusIsRejected(t *testing.T) {
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, taskMeta(nil))
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	read, err := store.StatMeta(context.Background(), taskMetaKey)
 	if err != nil {
 		t.Fatal(err)
@@ -336,7 +336,7 @@ func TestPutTaskMeta_HTTPChainRegistersRouteAndWorkerWrites(t *testing.T) {
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, taskMeta(nil))
 	k8s := fake.NewClientBuilder().
-		WithScheme(newProjectTestScheme(t)).
+		WithScheme(newTaskTestScheme(t)).
 		WithRuntimeObjects(team("alpha-team")).
 		Build()
 	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
@@ -515,7 +515,7 @@ func TestPutTaskMeta_WorkerCannotForgeApprovalResolution(t *testing.T) {
 
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, base)
-	h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	h := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	original, err := store.GetObject(context.Background(), taskMetaKey)
 	if err != nil {
 		t.Fatal(err)
@@ -571,7 +571,7 @@ func TestPutTaskMeta_WorkerApprovalRecordAddRules(t *testing.T) {
 
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, base)
-	h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	h := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
 
 	rec := putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(addClosed), worker)
@@ -598,7 +598,7 @@ func TestPutTaskMeta_WorkerCannotDeleteAttentionRecord(t *testing.T) {
 
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, base)
-	h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	h := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
 
 	rec := putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(deleted), worker)
@@ -634,7 +634,7 @@ func TestPutTaskMeta_WorkerDecisionClassAndReview(t *testing.T) {
 
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, base)
-	h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	h := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
 
 	for _, tc := range []struct {
@@ -667,7 +667,7 @@ func TestPutTaskMeta_WorkerDecisionStatus(t *testing.T) {
 	toOpen["decision_status"] = "open"
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, frozen)
-	h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	h := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	rec := putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(toOpen), worker)
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "worker may not change the W2 decision fields") {
 		t.Fatalf("frozen -> open as worker -> %d %s, want 403", rec.Code, rec.Body.String())
@@ -682,7 +682,7 @@ func TestPutTaskMeta_WorkerDecisionStatus(t *testing.T) {
 	toFrozen["decision_status"] = "frozen"
 	store = ossfake.NewMemory()
 	putTask(store, taskMetaKey, open)
-	h = newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	h = newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	rec = putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(toFrozen), worker)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("open -> frozen as worker -> %d %s, want 200", rec.Code, rec.Body.String())
@@ -702,7 +702,7 @@ func TestPutTaskMeta_WorkerStatusTransition(t *testing.T) {
 	completed["status"] = "completed"
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, submitted)
-	h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	h := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	rec := putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(completed), worker)
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "worker may not complete or reopen a task") {
 		t.Fatalf("submitted -> completed as worker -> %d %s, want 403", rec.Code, rec.Body.String())
@@ -717,7 +717,7 @@ func TestPutTaskMeta_WorkerStatusTransition(t *testing.T) {
 	submittedBody["status"] = "submitted"
 	store = ossfake.NewMemory()
 	putTask(store, taskMetaKey, inProgress)
-	h = newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	h = newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	rec = putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(submittedBody), worker)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("in_progress -> submitted as worker -> %d %s, want 200", rec.Code, rec.Body.String())
@@ -746,7 +746,7 @@ func TestPutTaskMeta_LeaderPreparesReassignmentBeforeExecution(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := ossfake.NewMemory()
-			h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+			h := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 			before := taskMeta(map[string]any{"status": "assigned", "assigned_to": "@alpha-dev:example.test", "notifyTxn": "old-notify", "eventId": "$old"})
 			after := taskMeta(map[string]any{"status": "prepared", "assigned_to": "@alpha-qa:example.test", "notifyTxn": "next-notify"})
 			if tc.change != nil {
@@ -790,7 +790,7 @@ func TestPutTaskMeta_WorkerDecisionHistory(t *testing.T) {
 
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, base)
-	h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	h := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 
 	rec := putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(rewritten), worker)
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "worker may not rewrite decision_status_history") {
@@ -814,11 +814,11 @@ func TestPutTaskMeta_HumanApprovalSelfControl(t *testing.T) {
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, base)
 	k8s := fake.NewClientBuilder().
-		WithScheme(newProjectTestScheme(t)).
+		WithScheme(newTaskTestScheme(t)).
 		WithRuntimeObjects(teamWithRoster("alpha-team"), humanCR("luo", "@luo:example.test")).
 		Build()
 	var ossStore oss.StorageClient = &mcLikeOSS{Memory: store}
-	h := NewProjectHandler(k8s, "default", ossStore)
+	h := NewTaskHandler(k8s, "default", ossStore)
 
 	luo := &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "luo", Teams: []string{"alpha-team"}}
 	rec := putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(body), luo)
@@ -846,7 +846,7 @@ func TestPutTaskMeta_LeaderApprovalRoster(t *testing.T) {
 	bodyA := closedApprovalBody(t, base, "human:zhang", "im_reply")
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, base)
-	h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	h := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	rec := putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(bodyA), leader)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("leader close naming a roster human -> %d %s, want 200", rec.Code, rec.Body.String())
@@ -886,7 +886,7 @@ func TestPutTaskMeta_UnfreezeRequiresNewApproval(t *testing.T) {
 
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, base)
-	h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	h := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 
 	rec := putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(noClose), leader)
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "unfreezing a frozen task requires a newly resolved approval record") {
@@ -918,7 +918,7 @@ func TestPutTaskMeta_StandaloneApprovalClose(t *testing.T) {
 
 	store := ossfake.NewMemory()
 	putTask(store, standaloneTaskMetaKey, base)
-	h := newProjectTestHandler(t, store) // no Team CRs: the task is standalone
+	h := newTaskTestHandler(t, store) // no Team CRs: the task is standalone
 	leader := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "alpha-lead", Team: "alpha-team"}
 	manager := &authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "manager"}
 
@@ -1074,7 +1074,7 @@ func TestPutTaskMeta_DuplicateIdentityInBody(t *testing.T) {
 	} {
 		store := ossfake.NewMemory()
 		putTask(store, taskMetaKey, base)
-		h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+		h := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 		rec := putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(tc.body), tc.caller)
 		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "duplicate identity") {
 			t.Fatalf("%s -> %d %s, want 403 naming the duplicate identity", tc.name, rec.Code, rec.Body.String())
@@ -1105,7 +1105,7 @@ func TestPutTaskMeta_DuplicateIdentityInStored(t *testing.T) {
 
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, stored)
-	h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	h := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
 
 	rec := putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(stored), worker)
@@ -1120,7 +1120,7 @@ func TestPutTaskMeta_WorkerWriteBackKeepsAttention(t *testing.T) {
 	base := approvalTaskMeta()
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, base)
-	h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	h := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
 
 	rec := putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(base), worker)
@@ -1272,7 +1272,7 @@ func TestPutTaskMeta_WorkerDecisionClassBothSpellings(t *testing.T) {
 	} {
 		store := ossfake.NewMemory()
 		putTask(store, taskMetaKey, tc.base)
-		h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+		h := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 		original, err := store.GetObject(context.Background(), taskMetaKey)
 		if err != nil {
 			t.Fatal(err)
@@ -1351,7 +1351,7 @@ func TestPutTaskMeta_LeaderDecisionClassAliasVocabulary(t *testing.T) {
 	} {
 		store := ossfake.NewMemory()
 		putTask(store, taskMetaKey, taskMeta(nil))
-		h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+		h := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 		original, err := store.GetObject(context.Background(), taskMetaKey)
 		if err != nil {
 			t.Fatal(err)
@@ -1390,7 +1390,7 @@ func TestPutTaskMeta_LeaderDecisionClassAliasVocabulary(t *testing.T) {
 // re-reads and converges on the now-versioned record), never as a clobber.
 func TestPutTaskMetaCreateIfAbsent_SucceedsWhenAbsent(t *testing.T) {
 	store := ossfake.NewMemory()
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 
 	rec := putTaskMetaCreateRequest(t, h, "t1", "alpha-team", taskMetaBody(taskMeta(nil)), nil)
 
@@ -1429,7 +1429,7 @@ func TestPutTaskMetaCreateIfAbsent_ConflictsWhenPresent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 
 	rec := putTaskMetaCreateRequest(t, h, "t1", "alpha-team", taskMetaBody(taskMeta(map[string]any{"progress": "mine"})), nil)
 
@@ -1459,7 +1459,7 @@ func TestPutTaskMetaCreateIfAbsent_RequiresCanonicalStatus(t *testing.T) {
 	}
 	for _, body := range bodies {
 		store := ossfake.NewMemory()
-		h := newProjectTestHandler(t, store, team("alpha-team"))
+		h := newTaskTestHandler(t, store, team("alpha-team"))
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/tasks/t1/meta?team=alpha-team", strings.NewReader(body))
 		req.SetPathValue("id", "t1")
 		req.Header.Set("If-None-Match", "*")
@@ -1476,7 +1476,7 @@ func TestPutTaskMetaCreateIfAbsent_RequiresCanonicalStatus(t *testing.T) {
 
 func TestPutTaskMetaCreateIfAbsent_RejectsBothHeaders(t *testing.T) {
 	store := ossfake.NewMemory()
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/tasks/t1/meta?team=alpha-team", strings.NewReader(taskMetaBody(taskMeta(nil))))
 	req.SetPathValue("id", "t1")
 	req.Header.Set("If-Match", "etag-1")
@@ -1493,7 +1493,7 @@ func TestPutTaskMetaCreateIfAbsent_RejectsBothHeaders(t *testing.T) {
 
 func TestPutTaskMetaCreateIfAbsent_RejectsNonStarETag(t *testing.T) {
 	store := ossfake.NewMemory()
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/tasks/t1/meta?team=alpha-team", strings.NewReader(taskMetaBody(taskMeta(nil))))
 	req.SetPathValue("id", "t1")
 	req.Header.Set("If-None-Match", "etag-1")
@@ -1509,7 +1509,7 @@ func TestPutTaskMetaCreateIfAbsent_RejectsNonStarETag(t *testing.T) {
 
 func TestPutTaskMetaCreateIfAbsent_UnknownTeamIs404(t *testing.T) {
 	store := ossfake.NewMemory()
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 
 	rec := putTaskMetaCreateRequest(t, h, "t1", "ghost-team", taskMetaBody(taskMeta(nil)), nil)
 
@@ -1523,7 +1523,7 @@ func TestPutTaskMetaCreateIfAbsent_WorkerTeamScope(t *testing.T) {
 	beta := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "beta-dev", Team: "beta-team"}
 
 	store := ossfake.NewMemory()
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	rec := putTaskMetaCreateRequest(t, h, "t1", "alpha-team", taskMetaBody(taskMeta(nil)), alpha)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("own-team create -> %d, want 200; body=%s", rec.Code, rec.Body.String())
@@ -1533,7 +1533,7 @@ func TestPutTaskMetaCreateIfAbsent_WorkerTeamScope(t *testing.T) {
 	}
 
 	store = ossfake.NewMemory()
-	h = newProjectTestHandler(t, store, team("alpha-team"))
+	h = newTaskTestHandler(t, store, team("alpha-team"))
 	rec = putTaskMetaCreateRequest(t, h, "t1", "alpha-team", taskMetaBody(taskMeta(nil)), beta)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("cross-team create -> %d, want 403; body=%s", rec.Code, rec.Body.String())
@@ -1546,7 +1546,7 @@ func TestPutTaskMetaCreateIfAbsent_WorkerTeamScope(t *testing.T) {
 	// which is not the worker's own team — refused, same rule as the update
 	// path's worker boundary.
 	store = ossfake.NewMemory()
-	h = newProjectTestHandler(t, store, team("alpha-team"))
+	h = newTaskTestHandler(t, store, team("alpha-team"))
 	rec = putTaskMetaCreateRequest(t, h, "t1", "", taskMetaBody(taskMeta(nil)), alpha)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("unqualified create -> %d, want 403; body=%s", rec.Code, rec.Body.String())

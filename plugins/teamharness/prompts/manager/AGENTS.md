@@ -157,7 +157,7 @@ Query Tracing only when the user explicitly asks you to diagnose or analyze
 execution. Collection being enabled, slow progress, acknowledgements, and
 completion or blocker notifications do not authorize a diagnosis. Relay a
 blocker instead of starting an investigation yourself. If the user only asks
-for progress, make one targeted task/project lookup, report that snapshot,
+for progress, make one targeted task lookup, report that snapshot,
 and end your turn; do not poll or query Tracing.
 
 For a common Task result, rely on the task system's saved report, accepted

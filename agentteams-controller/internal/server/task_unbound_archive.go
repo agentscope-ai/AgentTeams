@@ -13,7 +13,7 @@ import (
 
 // A task cancelled before dispatch has no Matrix lifecycle. Never substitute
 // its source conversation, which may be shared by other tasks.
-func (h *ProjectHandler) unboundTaskAction(action string) http.HandlerFunc {
+func (h *TaskHandler) unboundTaskAction(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if !isSafeTaskID(id) {

@@ -33,7 +33,7 @@ from mcp.common import config, constants, errors, identity, io, payload, paths, 
 
 from mcp.lifecycle import review, review_context, signal_events, transitions
 
-from mcp.project import flow, records, state
+from mcp import task_records
 
 from mcp.room import matrix, mention, notify, rooms
 
@@ -45,7 +45,7 @@ from mcp import roomflow_tool
 
 refs.register_modules((
     constants, tool_schemas, paths, config, io, payload, errors, identity,
-    transitions, signal_events, review, review_context, records, state, flow,
+    transitions, signal_events, review, review_context, task_records,
     filesync, publish, sync, mention, matrix, rooms, notify, route,
     message, message_tool, roomflow_tool,
 ))
@@ -63,7 +63,6 @@ from mcp.common.task_context import model_get
 from mcp.common.task_cli import run as _task, schema as _task_schema
 from mcp.artifact.publish import _artifact
 from mcp.lifecycle.review_context import build_review_context
-from mcp.project.flow import _projectflow
 from mcp.room.rooms import _roomflow
 from mcp.transport.message import _message
 
@@ -119,10 +118,10 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
             "ok": False, "error": "forbidden_tool", "tool": name,
             "message": "tool is not available to the current runtime role",
         }
-    elif name == "message" and _runtime_role() == "manager" and _message_type(args) == "PROJECT_REQUESTED":
+    elif name == "message" and _message_type(args) == "PROJECT_REQUESTED":
         payload = {
             "ok": False, "error": "forbidden_action", "tool": name,
-            "message": "Manager handoffs must be ordinary cross-agent messages. Omit type, sender, and agentId; mention the Leader's full Matrix ID in message.",
+            "message": "Use task create for work requests.",
         }
     elif name == "health":
         payload = {"ok": True, "tool": name, "status": "ok"}
@@ -136,8 +135,6 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
         if outbox and not args.get("workspaceDir"):
             args = {**args, "workspaceDir": str(outbox.parent)}
         payload = _artifact(args, room_reply=room_reply, outbox=outbox)
-    elif name == "projectflow":
-        payload = _projectflow(args)
     elif name == "task":
         actions = _task_schema(_runtime_role())["inputSchema"]["properties"]["action"]["enum"]
         if args.get("action") not in actions:

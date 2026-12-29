@@ -120,7 +120,7 @@ func TestSubmittedHandoffFlowsToDependenciesAndLeader(t *testing.T) {
 }
 
 func TestHandoffOnlyNamesNextWork(t *testing.T) {
-	nodes := []projectTaskMeta{
+	nodes := []taskIndexNode{
 		{TaskID: "a", Title: "立论", Status: "completed"},
 		{TaskID: "b", Title: "反驳", Status: "in_progress"},
 		{TaskID: "c", Title: "结辩", Status: "planned", DependsOn: []string{"a", "b"}},

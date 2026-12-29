@@ -35,7 +35,7 @@ func persistRunnable(task map[string]any) bool {
 
 // Recovery rebuilds this hint set from OSS. Always re-read the actual record
 // before returning a watch, including after cancellation or reassignment.
-func (h *ProjectHandler) ActivePersist(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) ActivePersist(w http.ResponseWriter, r *http.Request) {
 	caller := authpkg.CallerFromContext(r.Context())
 	if caller == nil || caller.Role != authpkg.RoleTeamLeader || caller.Team == "" || h.coordination == nil || (caller.ServiceAccountNamespace != "" && caller.ServiceAccountNamespace != h.namespace) {
 		writeError(w, 403, "registered Team Leader required")
@@ -93,7 +93,7 @@ func (h *ProjectHandler) ActivePersist(w http.ResponseWriter, r *http.Request) {
 // A normal review wake already owns the first look. Only defer while
 // there is a recent ready notice or all actionable steps await a human.
 // A missing card, failed result or parallel running step needs the Leader.
-func (h *ProjectHandler) deferPersistWake(ctx context.Context, key string, task map[string]any, now time.Time) bool {
+func (h *TaskHandler) deferPersistWake(ctx context.Context, key string, task map[string]any, now time.Time) bool {
 	if coordinationReady(task) {
 		ready := coordinationMap(coordinationMap(task, "task_notifications"), "ready")
 		at, err := time.Parse(time.RFC3339Nano, coordinationString(ready, "ready_at"))
@@ -146,7 +146,7 @@ type persistInput struct {
 	Previous    string         `json:"previous"`
 }
 
-func (h *ProjectHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var in persistInput
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))

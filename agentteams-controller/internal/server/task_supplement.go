@@ -69,13 +69,13 @@ func saveTaskSupplement(ctx context.Context, store oss.StorageClient, worker, te
 }
 
 type taskBeginAttempt struct {
-	projectTaskMeta
+	taskIndexNode
 	SubmissionID string `json:"submission_id"`
 	ReviewID     string `json:"review_id"`
 }
 
 // Only follow a contiguous run of the same step and assignee in this plan.
-func revisionSupplements(ctx context.Context, store oss.StorageClient, worker, team, room string, node projectTaskMeta, attempts map[string]taskBeginAttempt) (string, error) {
+func revisionSupplements(ctx context.Context, store oss.StorageClient, worker, team, room string, node taskIndexNode, attempts map[string]taskBeginAttempt) (string, error) {
 	// A resumed execution keeps its task ID and has no revision link.
 	chain := []string{node.TaskID}
 	for node.StepID != "" && node.AssignedTo != "" {
@@ -91,7 +91,7 @@ func revisionSupplements(ctx context.Context, store oss.StorageClient, worker, t
 			return "", service.ErrWorkerStateInvalid
 		}
 		chain = append(chain, previous)
-		node = old.projectTaskMeta
+		node = old.taskIndexNode
 	}
 	var lines []string
 	for i := len(chain) - 1; i >= 0; i-- {

@@ -48,7 +48,7 @@ func mainInputPrefix(body []byte, team, id string) string {
 
 const mainInputRef = "main-input-"
 
-func (h *ProjectHandler) mainInputFiles(ctx context.Context, prefix string) ([]taskFileResource, error) {
+func (h *TaskHandler) mainInputFiles(ctx context.Context, prefix string) ([]taskFileResource, error) {
 	objects, next, err := h.oss.ListObjectsRecursive(ctx, prefix, "", 65)
 	if err != nil || next != "" || len(objects) > 64 {
 		return nil, errors.New("cannot enumerate main task attachments")

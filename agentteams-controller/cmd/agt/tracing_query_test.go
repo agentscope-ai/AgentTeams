@@ -69,12 +69,12 @@ func TestGeneralTracingQueriesUseCallerAndDimensions(t *testing.T) {
 		root := newRootCommand("agt")
 		var output bytes.Buffer
 		root.SetOut(&output)
-		root.SetArgs(append(args, "--team", "alpha", "--session", "session", "--task", "task", "--project", "project", "--since", "2026-11-11T08:00:00+08:00", "--until", "2026-11-11T10:00:00+08:00", "--limit", "10"))
+		root.SetArgs(append(args, "--team", "alpha", "--session", "session", "--task", "task", "--since", "2026-11-11T08:00:00+08:00", "--until", "2026-11-11T10:00:00+08:00", "--limit", "10"))
 		if err := root.Execute(); err != nil {
 			t.Fatal(err)
 		}
 		q := got.URL.Query()
-		if got.Header.Get("Authorization") != "Bearer caller-token" || got.URL.Path != "/api/v1/traces" || q.Get("worker") != "worker" || q.Get("team") != "alpha" || q.Get("session") != "session" || q.Get("task") != "task" || q.Get("project") != "project" || q.Get("limit") != "10" || q.Get("since") != "2026-11-11T00:00:00Z" {
+		if got.Header.Get("Authorization") != "Bearer caller-token" || got.URL.Path != "/api/v1/traces" || q.Get("worker") != "worker" || q.Get("team") != "alpha" || q.Get("session") != "session" || q.Get("task") != "task" || q.Get("limit") != "10" || q.Get("since") != "2026-11-11T00:00:00Z" {
 			t.Fatalf("wrong request: %v", got)
 		}
 		if !bytes.Contains(output.Bytes(), []byte("worker")) || !bytes.Contains(output.Bytes(), []byte("12")) {

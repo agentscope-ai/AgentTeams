@@ -84,7 +84,7 @@ func TestExecutionGuardAcrossHarnesses(t *testing.T) {
 	}
 }
 
-func verifyContinuation(t *testing.T, h *ProjectHandler, id string) string {
+func verifyContinuation(t *testing.T, h *TaskHandler, id string) string {
 	t.Helper()
 	leader := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}
 	submission := coordinationString(retryRecord(t, h, id), "submission_id")
@@ -129,7 +129,7 @@ func TestGuardAllowsChangedMethodAndSuccessfulPolls(t *testing.T) {
 func TestMatrixStopsRepeatedPendingToolWithoutClearingTask(t *testing.T) {
 	f := newMatrixExecutionFixture(t, nil)
 	f.team = "alpha-team"
-	f.h.recovery.project = newProjectTestHandler(t, f.storage, teamWithRoster(f.team))
+	f.h.recovery.tasks = newTaskTestHandler(t, f.storage, teamWithRoster(f.team))
 	root := "teams/alpha-team/shared/tasks/"
 	putTask(f.storage, root+"main/meta.json", taskMeta(map[string]any{"task_id": "main", "task_kind": "main", "room_id": "!room:test"}))
 	op := &taskOperation{ID: "tools:1", State: "started", Evidence: `[{"id":"call","name":"write","arguments_sha256":"input"}]`}

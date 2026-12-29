@@ -1,4 +1,4 @@
-# workspace/project/task path computation (W1-a2: real module)
+# workspace/task path computation (W1-a2: real module)
 from __future__ import annotations
 
 import os
@@ -81,16 +81,8 @@ def _optional_workspace_dir(arguments: dict[str, Any]) -> Path | None:
     return Path(value).expanduser() if value else None
 
 
-def _project_dir(arguments: dict[str, Any], project_id: str) -> Path:
-    return _workspace_dir(arguments) / "shared" / "projects" / project_id
-
-
 def _task_dir(arguments: dict[str, Any], task_id: str) -> Path:
     return _workspace_dir(arguments) / "shared" / "tasks" / task_id
-
-
-def _project_state_path(arguments: dict[str, Any], project_id: str) -> Path:
-    return _project_dir(arguments, project_id) / "meta.json"
 
 
 def _task_state_path(arguments: dict[str, Any], task_id: str) -> Path:

@@ -74,7 +74,7 @@ func (f *fakeExecBackend) written(path string) (string, bool) {
 
 func newTestCodingCliHandler(t *testing.T, kubeMode string, exec codingCliExecer, store *ossfake.Memory, objs ...runtime.Object) *CodingCliHandler {
 	t.Helper()
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(objs...).Build()
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithRuntimeObjects(objs...).Build()
 	h := NewCodingCliHandler(k8s, "default", kubeMode, nil, nil)
 	if store != nil {
 		h.audit = audit.NewClient(store)

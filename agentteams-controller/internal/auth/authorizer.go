@@ -46,7 +46,7 @@ const (
 // AuthzRequest describes the resource being accessed.
 type AuthzRequest struct {
 	Action       Action
-	ResourceKind string // "worker" | "team" | "human" | "manager" | "gateway" | "status" | "credentials" | "project" | "project-meta"
+	ResourceKind string // "worker" | "team" | "human" | "manager" | "gateway" | "status" | "credentials" | "task" | "task-meta"
 	ResourceName string // target resource name (empty for list operations)
 	ResourceTeam string // target resource's team (resolved by handler/middleware)
 }
@@ -89,45 +89,21 @@ func (a *Authorizer) Authorize(caller *CallerIdentity, req AuthzRequest) error {
 // authorizeHuman is the permission matrix for L2 humans (Human CR
 // permissionLevel=2, authenticated by Matrix token). Humans view the teams
 // and workers in their accessibleTeams scope; they must NOT manage workers or
-// refresh credentials. Since W-PR-2 they may update (pause/resume/replan/
-// lifecycle) projects within their accessibleTeams scope, enforced
-// code-level by requireSameTeam — a cross-team write is denied even if the
-// model ignores any prompt-level guidance. The handler filters list results
-// by caller.Teams (accessibleTeams).
+// refresh credentials. Task handlers enforce per-team access to stored records.
 func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) error {
 	switch req.ResourceKind {
 	case "status":
 		return nil // read-only cluster info
 
-	case "project":
-		switch req.Action {
-		case ActionList, ActionGet:
-			return nil // handler filters by accessibleTeams
-		case ActionCreate:
-			// W-PR-2: L2 humans may create projects within their accessible
-			// teams. The handler resolves the requested team_id and calls
-			// checkProjectAccess (the middleware cannot resolve project ->
-			// team, so requireSameTeam short-circuits on an empty
-			// ResourceTeam; the handler-side check is the real boundary).
-			return a.requireSameTeam(caller, req)
-		case ActionUpdate:
-			// W-PR-2: L2 humans may write (pause/resume/replan/lifecycle)
-			// projects within their accessibleTeams scope. requireSameTeam
-			// rejects cross-team writes at the code level (the model cannot
-			// bypass it), matching the upstream MCP code-level role checks.
-			return a.requireSameTeam(caller, req)
-		default:
-			return deny(caller, req)
-		}
+	case "task":
+		if req.Action == ActionList {
+			return nil
+		} // Handler filters the accessible storage prefixes.
+		return deny(caller, req)
 
-	case "project-meta", "task-meta":
-		// Conditional commit endpoints (#1402 project, #1471 task): same
-		// criteria as the "project" Update — L2 humans commit meta only
-		// within their accessibleTeams scope. The middleware cannot resolve
-		// project/task -> team (empty ResourceTeam short-circuits
-		// requireSameTeam); the handler is the real team boundary.
+	case "task-meta":
 		if req.Action == ActionGet {
-			return nil // record handlers filter scoped reads, as for project Get
+			return nil // record handlers filter scoped reads, by team
 		}
 		if req.Action == ActionUpdate {
 			return a.requireSameTeam(caller, req)
@@ -160,7 +136,7 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 		// resolve worker -> team, so requireSameTeam short-circuits on an
 		// empty ResourceTeam; the UpdateWorker handler enforces the real
 		// boundary (team scope + field whitelist), matching the W-PR-2
-		// project-write pattern.
+		// task-write pattern.
 		if req.Action == ActionUpdate {
 			return a.requireSameTeam(caller, req)
 		}
@@ -297,26 +273,13 @@ func (a *Authorizer) authorizeTeamLeader(caller *CallerIdentity, req AuthzReques
 		}
 		return deny(caller, req)
 
-	case "project":
-		// Projects live under teams/{team}/shared/projects/ (team-scoped) or the
-		// global shared/projects/ prefix. Team leaders may list projects, read
-		// workflow detail, and (W-PR-2) create/pause/resume/replan projects for
-		// their own team only.
-		switch req.Action {
-		case ActionList:
-			return nil // handler filters by team prefix
-		case ActionGet, ActionUpdate, ActionCreate:
-			return a.requireSameTeam(caller, req)
-		default:
-			return deny(caller, req)
-		}
+	case "task":
+		if req.Action == ActionList {
+			return nil
+		} // Handler filters the accessible storage prefixes.
+		return deny(caller, req)
 
-	case "project-meta", "task-meta":
-		// Conditional commit endpoints (#1402 project, #1471 task): same
-		// criteria as the "project" Update — own team only. The middleware
-		// cannot resolve project/task -> team (empty ResourceTeam
-		// short-circuits requireSameTeam); the handler enforces team
-		// equality after resolving the record.
+	case "task-meta":
 		if req.Action == ActionGet || req.Action == ActionUpdate {
 			return a.requireSameTeam(caller, req)
 		}
@@ -390,19 +353,8 @@ func (a *Authorizer) authorizeWorker(caller *CallerIdentity, req AuthzRequest) e
 		}
 		return deny(caller, req)
 
-	case "project-meta", "task-meta":
-		// The two record writes opened to workers (#1402 project meta,
-		// #1471 task meta): committing through the controller's strict
-		// conditional endpoints (PUT /api/v1/projects/{id}/meta,
-		// PUT /api/v1/tasks/{id}/meta). requireSameTeam rejects team-less
-		// workers here; team EQUALITY is enforced in the handler — the
-		// middleware cannot resolve record -> team, so ResourceTeam is empty
-		// and the check would otherwise short-circuit.
+	case "task-meta":
 		//
-		// INVARIANT: "project"/"task" must never gain a case in this switch —
-		// that would open pause/resume/replan/complete/cancel (registered as
-		// ActionUpdate + "project" / "task") to every worker. Pinned by
-		// TestAuthorizer_ProjectMetaCommit.
 		if req.Action == ActionUpdate || req.Action == ActionGet {
 			return a.requireSameTeam(caller, req)
 		}

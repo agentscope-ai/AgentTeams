@@ -1,4 +1,19 @@
-# Project / Workflow Inspection API
+# Task inspection and legacy workflow reference
+
+Use Task for main tasks and execution steps and Persist for continuing work. The Project API and ProjectFlow tool have been removed. Existing project records remain in storage without automatic conversion to tasks.
+
+~~~http
+GET /api/v1/tasks
+GET /api/v1/tasks/{id}
+GET /api/v1/tasks/{id}/files
+GET /api/v1/tasks/{id}/traces
+~~~
+
+> The reference below includes historical interfaces. Project routes, project commands and workflow examples apply only to older versions.
+
+---
+
+## Project / Workflow Inspection API
 
 > Added by the project workflow inspection PR (agentteams/AgentTeams#1169).
 

@@ -116,7 +116,7 @@ func newMemberExec() *memberExecBackend {
 
 func newTestMemberConfigHandler(t *testing.T, kubeMode string, exec openclaw.ExecBackend, store *ossfake.Memory, objs ...runtime.Object) *MemberConfigHandler {
 	t.Helper()
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(objs...).Build()
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithRuntimeObjects(objs...).Build()
 	reg := runtimeconfig.NewRegistry()
 	reg.Register(openclaw.New())
 	reg.Register(hermes.New())

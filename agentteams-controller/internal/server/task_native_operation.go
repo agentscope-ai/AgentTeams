@@ -59,7 +59,7 @@ func canonicalNativeLedgerKey(actor []string) string {
 	return "control/task-native/" + canonicalNativeHash(actor) + ".json"
 }
 
-func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Request, input canonicalNativeRequest) (string, canonicalNativeOperation, bool) {
+func (h *TaskHandler) nativeOperationScope(w http.ResponseWriter, r *http.Request, input canonicalNativeRequest) (string, canonicalNativeOperation, bool) {
 	caller := authpkg.CallerFromContext(r.Context())
 	scope := canonicalNativeOperation{Action: coordinationString(input.Arguments, "action"), SubmissionID: coordinationString(input.Arguments, "submissionId")}
 	if caller == nil || (caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleWorker) || (caller.ServiceAccountNamespace != "" && caller.ServiceAccountNamespace != h.namespace) {
@@ -337,7 +337,7 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 	return canonicalNativeLedgerKey(actor), scope, true
 }
 
-func (h *ProjectHandler) nativeOperationAuthority(r *http.Request, operation canonicalNativeOperation) (map[string]any, error) {
+func (h *TaskHandler) nativeOperationAuthority(r *http.Request, operation canonicalNativeOperation) (map[string]any, error) {
 	if operation.TaskKey == "" {
 		return map[string]any{"task": nil}, nil
 	}
@@ -387,7 +387,7 @@ func (h *ProjectHandler) nativeOperationAuthority(r *http.Request, operation can
 	return authority, nil
 }
 
-func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Request) {
 	var input canonicalNativeRequest
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
 	decoder.DisallowUnknownFields()
@@ -757,7 +757,7 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 // A successful input refresh is explicit no-effect authority, not a CLI error.
 // Reuse the same Matrix frontier reader as CreateTask and verify the returned
 // prefix; a concurrently newer message need not invalidate the earlier receipt.
-func (h *ProjectHandler) nativeInputRefreshReceipt(w http.ResponseWriter, r *http.Request, saved canonicalNativeOperation, input canonicalNativeRequest, sourceActor string) bool {
+func (h *TaskHandler) nativeInputRefreshReceipt(w http.ResponseWriter, r *http.Request, saved canonicalNativeOperation, input canonicalNativeRequest, sourceActor string) bool {
 	if saved.Action != "create" || input.Result["ok"] != true || input.Result["noTaskRegistered"] != true || coordinationString(input.Result, "sourceEventId") != saved.SourceEventID {
 		writeError(w, 409, "verified input refresh control result required")
 		return false

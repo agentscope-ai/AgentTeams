@@ -106,11 +106,11 @@ func (h *WorkerMatrixHandler) sessionView(w http.ResponseWriter, r *http.Request
 			writeError(w, 400, "task id and explicit team required")
 			return nil, false
 		}
-		if !recoveryCaller(caller) || h.recovery.project == nil {
+		if !recoveryCaller(caller) || h.recovery.tasks == nil {
 			writeError(w, 403, "team Worker identity required")
 			return nil, false
 		}
-		key, team, ok := h.recovery.project.resolveTaskMetaCommitKey(w, r, id)
+		key, team, ok := h.recovery.tasks.resolveTaskMetaCommitKey(w, r, id)
 		if !ok {
 			return nil, false
 		}

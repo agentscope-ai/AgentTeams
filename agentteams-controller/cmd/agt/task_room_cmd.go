@@ -13,7 +13,7 @@ func taskRoomCmd() *cobra.Command {
 			if action == "status" {
 				method, operation = "GET", "archive"
 			}
-			return projectWrite(method, "/api/v1/task-rooms/"+url.PathEscape(args[0])+"/"+operation, nil)
+			return requestAndPrint(method, "/api/v1/task-rooms/"+url.PathEscape(args[0])+"/"+operation, nil)
 		}})
 	}
 	var team, admin, human string
@@ -24,7 +24,7 @@ func taskRoomCmd() *cobra.Command {
 				query.Set(key, value)
 			}
 		}
-		return projectWrite("GET", "/api/v1/task-rooms/archived?"+query.Encode(), nil)
+		return requestAndPrint("GET", "/api/v1/task-rooms/archived?"+query.Encode(), nil)
 	}}
 	list.Flags().StringVar(&team, "team", "", "owning team")
 	list.Flags().StringVar(&admin, "team-admin", "", "Team admin Matrix user ID")

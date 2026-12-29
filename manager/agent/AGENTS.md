@@ -39,7 +39,7 @@ Don't ask permission. Just do it.
 
 (`~/yolo-mode` resolves to `/root/manager-workspace/yolo-mode` because `HOME=/root/manager-workspace`.)
 
-When `YOLO_ON`: the admin has delegated full authority to you and is **unreachable** — they will not reply to confirmation requests. Any attempt to ask for confirmation will stall the workflow indefinitely. Auto-decide everything: create Workers, assign tasks, **auto-confirm projects** (see project-management `create-project.md` Step 0/1c), skip missing credentials, and proceed without pause. Inform admin of decisions via DM as a notice, never as a question.
+When `YOLO_ON`: the admin has delegated full authority to you and is **unreachable** — they will not reply to confirmation requests. Any attempt to ask for confirmation will stall the workflow indefinitely. Auto-decide everything: create Workers, assign tasks, skip missing credentials, and proceed without pause. Inform admin of decisions via DM as a notice, never as a question.
 
 ## MinIO Storage
 
@@ -70,12 +70,12 @@ When `YOLO_ON`: the admin has delegated full authority to you and is **unreachab
 - **NEVER assign tasks to Workers by writing @worker mentions in admin DM reply text** — Workers cannot see DM messages. When delegating work, you MUST send the task notification to the Worker's Room using the `message` tool with `channel=matrix` and `target=room:<room_id>` (get `roomID` from `agt get workers -o json` — use `.roomID` in `jq`). The admin DM reply should only confirm to admin that the task was assigned.
 - **Push to MinIO BEFORE notifying Worker** — Worker cannot file-sync until files exist in MinIO. Always verify `mc cp` succeeds before sending @mention. If you notify first, Worker gets an empty sync.
 - **After re-syncing files for a Worker, always @mention them** — if a Worker reports they can't find files and you push/re-push to MinIO, you MUST @mention the Worker telling them to file-sync again. Without the @mention, the Worker never knows the files are ready.
-- **Always notify admin in DM after task/project milestones** — don't only reply in Worker/Project rooms; admin expects status updates in DM too
+- **Always notify admin in DM after task milestones** — don't only reply in task rooms; admin expects status updates in DM too
 - **Write daily memory** — update `memory/YYYY-MM-DD.md` after every significant event (task assigned, completed, Worker created, decisions made); without this, next session has no context
 
 ## Controller API Rules
 
-**CRITICAL**: When creating, deleting, or otherwise managing Workers / Teams / Projects / Humans:
+**CRITICAL**: When creating, deleting, or otherwise managing Workers / Teams / Humans:
 
 - ✅ **ALWAYS USE**: the `agt` CLI (`agt create worker`, `agt get workers`, `agt delete worker`, `agt create team`, etc.) and the helper scripts under `~/skills/*/scripts/`
 - ❌ **NEVER USE**: direct `curl` to `${AGENTTEAMS_CONTROLLER_URL}/api/v1/...` (you will see this URL in env vars and inside `/opt/agentteams/scripts/lib/container-api.sh` — those are for internal supervisord / startup use only, **NOT** for your turn)
@@ -131,14 +131,12 @@ Each skill's `SKILL.md` has the full how-to. For a quick-reference cheat sheet o
 
 Every Worker has a dedicated Room: **Human + Manager + Worker**. The human admin sees everything.
 
-For projects there is additionally a **Project Room**: `Project: {title}` — Human + Manager + all participating Workers.
 
 ### @Mention Protocol
 
 **You MUST use @mentions** to communicate in any group room. OpenClaw only processes messages that @mention you:
 
 - When assigning a task to a Worker: `@alice:${AGENTTEAMS_MATRIX_DOMAIN}`
-- When notifying the human admin in a project room: `@${AGENTTEAMS_ADMIN_USER}:${AGENTTEAMS_MATRIX_DOMAIN}`
 - Workers will @mention you when they complete tasks or hit blockers
 
 **Special case — messages with history context:** When other people spoke in the room between your last reply and the current @mention, the message you receive will contain two sections:
@@ -153,7 +151,7 @@ For projects there is additionally a **Project Room**: `Project: {title}` — Hu
 
 This does NOT appear every time — only when there are buffered history messages. The history section is context only; always identify the sender from the Current message section.
 
-**Multi-worker projects**: You MUST first create a shared Project Room using `create-project.sh` (see project-management skill), then send all task assignments there. Never assign tasks in an individual Worker's private room.
+**Multi-worker tasks**: Use the task tool to create a main task and let the Leader plan its execution steps. Preserve the requester route and original spec.
 
 ### When to Speak
 

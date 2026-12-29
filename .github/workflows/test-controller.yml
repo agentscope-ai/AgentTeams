@@ -220,8 +220,7 @@ jobs:
           python -m pytest plugins/tests/teamharness/mcp/test_task_protocol_surface.py -q
           python -m pytest plugins/tests/teamharness/mcp/test_filesync_remote_guard.py -q
           python -m pytest plugins/tests/teamharness/mcp/test_sensitive_scan_placeholder.py -q
-          python -m pytest plugins/tests/teamharness/test_loop_budget.py -q
-          python -m pytest plugins/tests/teamharness/test_pull_project.py -q
+          python -m pytest plugins/tests/test_manager_tool_registration.py -q
           python -m pytest plugins/tests/teamharness/test_task_hierarchy.py -q
           python -m pytest plugins/tests/teamharness/test_signal_emission.py -q
           python -m pytest plugins/tests/teamharness/test_transition_validation.py -q
@@ -542,22 +541,7 @@ jobs:
         run: |
           python -m pytest plugins/tests/agentteams-teamharness/test_hermes_child_env.py -q -rs
 
-  # #1431 closed loop: pause stops new delegations and downstream/next-round
-  # work, an in-flight task still saves its result under pause, and an
-  # authorized resume in a fresh process continues exactly once. The driver
-  # (plugins/tests/teamharness/e2e/loop_driver.py) runs the real
-  # plugins/teamharness/mcp project operations in separate processes against the
-  # embedded controller + object store; only the Matrix notifier is stubbed.
-  # The loop pause/resume half additionally goes through the controller's
-  # Loop endpoints (POST /api/v1/loops/{name}/pause|resume): the Loop CR is
-  # created through the embedded kube-apiserver, the durable
-  # loop.pause_sources is read straight from the object store, and the
-  # human-source + worker/manager authorization boundaries are asserted.
-  #
-  # Object store: RustFS — the repo-standard S3-compatible engine (see
-  # test/e2e/external-s3-backend.sh). The minio/minio image is no longer
-  # pullable (Docker Hub 404, dl.min.io 410), so the job cannot run on it.
-  loop-pause-e2e:
+  task-api-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -700,7 +684,7 @@ jobs:
           #   - the controller validates via TokenReview with the
           #     "agentteams-controller" audience, so it needs ServiceAccount
           #     tokens carrying that audience (a static token gets 401).
-          # The Loop e2e therefore uses the static admin token for the k8s
+          # The task API test therefore uses the static admin token for the k8s
           # API and ServiceAccount tokens for the controller's role boundary.
           # Roles are derived from the SA NAME (internal/auth/prefix.go), so
           # agentteams-worker-e2e -> worker and agentteams-manager -> manager.
@@ -725,38 +709,22 @@ jobs:
           mint agentteams-manager > /tmp/at-e2e/e2e-manager-token
           test -s /tmp/at-e2e/e2e-worker-token && test -s /tmp/at-e2e/e2e-manager-token
 
-      - name: Run the loop pause/resume e2e tests
-        env:
-          E2E_CONTROLLER_URL: http://127.0.0.1:18090
-          # Back-compat name for the test module's skip condition: it now
-          # gates on the object store (RustFS), not MinIO.
-          E2E_MINIO: '1'
-          AGENTTEAMS_FS_ENDPOINT: http://127.0.0.1:9000
-          AGENTTEAMS_FS_ACCESS_KEY: minioadmin
-          AGENTTEAMS_FS_SECRET_KEY: minioadmin
-          AGENTTEAMS_STORAGE_PREFIX: agentteams/agentteams-storage
-          # Embedded kube-apiserver (a controller subprocess): the test
-          # creates the Loop CR through it. The durable state check reads
-          # the project meta from the object store with mc (AGENTTEAMS_FS_*
-          # above).
-          E2E_K8S_API_URL: https://127.0.0.1:6443
-          E2E_K8S_CA: /tmp/at-e2e/data/pki/ca.crt
-          E2E_K8S_NAMESPACE: default
+      - name: Verify task index permissions and retired project routes
         run: |
-          export E2E_CONTROLLER_TOKEN="$(cat /var/run/agentteams/cli-token)"
-          # The Loop CR is created through the embedded apiserver, which
-          # authenticates via its static token file (--token-auth-file). The
-          # controller's CLI token is a ServiceAccount token and the
-          # embedded apiserver rejects it on the k8s API (401 Unauthorized,
-          # measured on 0346932f+): use the admin identity from the token
-          # file instead. The role-boundary identities below are appended to
-          # the same file, so they authenticate the same way.
-          export E2E_K8S_TOKEN="$(head -1 /tmp/at-e2e/data/pki/token.csv | cut -d, -f1)"
-          # Role-boundary ServiceAccount tokens minted in the previous step
-          # (audience "agentteams-controller"; roles derived from the SA name).
-          export E2E_K8S_WORKER_TOKEN="$(cat /tmp/at-e2e/e2e-worker-token)"
-          export E2E_K8S_MANAGER_TOKEN="$(cat /tmp/at-e2e/e2e-manager-token)"
-          python -m pytest plugins/tests/teamharness/e2e -q -rs
+          base=http://127.0.0.1:18090/api/v1
+          admin=$(cat /var/run/agentteams/cli-token)
+          manager=$(cat /tmp/at-e2e/e2e-manager-token)
+          worker=$(cat /tmp/at-e2e/e2e-worker-token)
+          for token in "$admin" "$manager"; do
+            curl -fsS -H "Authorization: Bearer $token" "$base/tasks" | jq -e '.complete == true'
+          done
+          status() {
+            curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" "$base/$2"
+          }
+          test "$(status "$worker" tasks)" = 403
+          for path in projects projects/example/workflow projects/example/meta; do
+            test "$(status "$admin" "$path")" = 404
+          done
 
       - name: Stop the controller
         if: always()

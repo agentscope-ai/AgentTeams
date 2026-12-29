@@ -46,7 +46,7 @@ func persistUsage(rows []map[string]any) (int64, bool) {
 	return total, true
 }
 
-func (h *ProjectHandler) checkPersistBudget(ctx context.Context, caller *authpkg.CallerIdentity, task, watch map[string]any) {
+func (h *TaskHandler) checkPersistBudget(ctx context.Context, caller *authpkg.CallerIdentity, task, watch map[string]any) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	watch["state"] = "usage_unavailable"

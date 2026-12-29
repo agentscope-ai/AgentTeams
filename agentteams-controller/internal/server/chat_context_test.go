@@ -29,7 +29,7 @@ func TestChatContext(t *testing.T) {
 	alice.Spec.WorkerName = "alice-runtime"
 	manager := &v1.Manager{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"}, Status: v1.ManagerStatus{MatrixUserID: "@manager:test"}}
 	qwen := &v1.Manager{ObjectMeta: metav1.ObjectMeta{Name: "qwen", Namespace: "default"}, Spec: v1.ManagerSpec{Runtime: "qwenpaw"}, Status: v1.ManagerStatus{MatrixUserID: "@qwen:test"}}
-	c := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(alice, manager, qwen, checkpointTeam("dev", "alice")).Build()
+	c := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithObjects(alice, manager, qwen, checkpointTeam("dev", "alice")).Build()
 	for _, tc := range []struct {
 		name, action, id, member string
 		user                     auth.CallerIdentity
@@ -109,7 +109,7 @@ func TestChatContextSleepingWorker(t *testing.T) {
 	worker := checkpointWorker("alice")
 	worker.Status.MatrixUserID = "@bot:test"
 	worker.Status.Phase = "Sleeping"
-	c := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(worker).Build()
+	c := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithObjects(worker).Build()
 	for _, mode := range []string{"embedded", "incluster"} {
 		t.Run(mode, func(t *testing.T) {
 			h := newChatContextHandler(ServerDeps{Client: c, Namespace: "default", KubeMode: mode, ContainerPrefix: "worker-"})
@@ -151,7 +151,7 @@ func TestChatContextSleepingWorker(t *testing.T) {
 }
 
 func TestChatContextPod(t *testing.T) {
-	scheme := newProjectTestScheme(t)
+	scheme := newTaskTestScheme(t)
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}

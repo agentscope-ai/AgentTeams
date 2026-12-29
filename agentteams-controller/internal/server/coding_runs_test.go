@@ -31,7 +31,7 @@ func newCodingRunsTestHandler(t *testing.T, store *ossfake.Memory, teams ...*v1b
 	for _, tm := range teams {
 		objs = append(objs, tm)
 	}
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(objs...).Build()
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithRuntimeObjects(objs...).Build()
 	return NewCodingRunsHandler(k8s, "default", &mcLikeOSS{Memory: store})
 }
 

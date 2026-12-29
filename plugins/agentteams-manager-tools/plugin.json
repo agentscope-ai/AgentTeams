@@ -3,7 +3,7 @@
   "name": "AgentTeams Manager Tools",
   "version": "0.1.0",
   "type": "tool",
-  "description": "projectflow, message, filesync tools for Manager",
+  "description": "message, filesync tools for Manager",
   "author": "AgentTeams",
   "entry": {
     "backend": "plugin.py"

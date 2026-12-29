@@ -12,7 +12,7 @@ import (
 
 func TestTaskAmendRejectsWorkerAndClosedNode(t *testing.T) {
 	store := ossfake.NewMemory()
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/t1/amend?team=alpha-team", strings.NewReader(`{"spec":"new requirement","note":"user update"}`))
 	r.SetPathValue("id", "t1")
 	w := httptest.NewRecorder()
@@ -24,7 +24,7 @@ func TestTaskAmendRejectsWorkerAndClosedNode(t *testing.T) {
 
 func TestTaskAmendValidatesRequiredChangeNote(t *testing.T) {
 	store := ossfake.NewMemory()
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	for _, body := range []string{`{"spec":"changed"}`, `{"spec":"new","note":"why","status":"completed"}`} {
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/t1/amend?team=alpha-team", strings.NewReader(body))
 		r.SetPathValue("id", "t1")

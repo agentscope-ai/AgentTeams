@@ -1,4 +1,4 @@
-# shared task/project state sync and pull (W1-a2: real module)
+# shared task state sync and pull (W1-a2: real module)
 from __future__ import annotations
 
 import json
@@ -18,38 +18,13 @@ from mcp.common import refs
 from mcp.common.config import _runtime_team_name
 from mcp.common.io import _read_json
 from mcp.common.payload import _first_text
-from mcp.common.paths import _project_dir, _project_state_path, _task_state_path, _task_result_path
+from mcp.common.paths import _task_state_path, _task_result_path
 
 # Call-time lookups (common.refs): monkeypatch-sensitive names resolve
 # against the bound mcp/server.py namespace at call time.
 _filesync = refs.proxy("_filesync")
 _write_json = refs.proxy("_write_json")
-_write_project_plan = refs.proxy("_write_project_plan")
 _write_task = refs.proxy("_write_task")
-
-
-def _project_task_cancelled(project: dict[str, Any], task_id: str) -> bool:
-    loop = project.get("loop") if isinstance(project.get("loop"), dict) else {}
-    for nodes in (project.get("tasks"), loop.get("tasks")):
-        for node in nodes if isinstance(nodes, list) else []:
-            if (
-                isinstance(node, dict)
-                and node.get("task_id") == task_id
-                and node.get("status") == "cancelled"
-            ):
-                return True
-    return False
-
-
-def _reject_project_cancellation(
-    arguments: dict[str, Any], project_id: str, task_id: str, project: dict[str, Any],
-) -> None:
-    _write_json(_project_state_path(arguments, project_id), project)
-    _write_project_plan(_project_dir(arguments, project_id), project)
-    current, _ = _remote_meta_snapshot(arguments, f"shared/tasks/{task_id}/meta.json")
-    if current:
-        _write_json(_task_state_path(arguments, task_id), current)
-    raise ValueError("task result already decided as cancelled")
 
 
 def _sync_task(
@@ -289,22 +264,10 @@ def _push_task_files(
     return bool(_filesync(dir_args).get("ok"))
 
 
-# #1402: the conflict-bearing object is the project meta.json — the object
-# the Controller rewrites under a strict ETag CAS (PutObjectIfMatchStrict,
-# both the LoopHandler pause/resume writes and the conditional commit
-# endpoint PUT /api/v1/projects/{id}/meta).  _sync_project must therefore
-# never commit it through an unguarded push: it snapshots the remote meta,
-# merges the controller-owned pause state, commits the merged meta
-# conditionally against the observed ETag, and verifies the commit with a
-# bounded retry (an exhausted retry is an error, never a silent success —
-# same stance as the Go CAS loop).
-_SYNC_PROJECT_MAX_ATTEMPTS = 3
-_SYNC_PROJECT_RETRY_BACKOFFS = (0.1, 0.25)
-# #1471: the task meta commit has the same 409 semantics as the project
-# commit, so it shares the same bounded retry budget (one set of
-# constants for both conditional-commit flows).
-_SYNC_TASK_MAX_ATTEMPTS = _SYNC_PROJECT_MAX_ATTEMPTS
-_SYNC_TASK_RETRY_BACKOFFS = _SYNC_PROJECT_RETRY_BACKOFFS
+_COMMIT_META_TIMEOUT_SECONDS = 15
+_TASK_CANCELLATION_FIELDS = ("cancel_reason", "cancelled_at", "replacement_task_id")
+_SYNC_TASK_MAX_ATTEMPTS = 3
+_SYNC_TASK_RETRY_BACKOFFS = (0.1, 0.25)
 # Bounded retries for the versioned meta read: a version flip between the
 # bracketing stats discards the body and re-runs the read, but a writer in
 # flight on every attempt must not loop the sync forever.
@@ -314,7 +277,7 @@ _SYNC_META_READ_ATTEMPTS = 3
 def _remote_meta_snapshot(
     arguments: dict[str, Any], meta_path: str
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Read the remote meta object (project or task) without touching
+    """Read the remote meta object (task) without touching
     local state.
 
     Filesync ``cat`` (``mc cat`` through the same alias/env resolution as
@@ -347,162 +310,6 @@ def _remote_meta_snapshot(
     return None, error
 
 
-def _merge_project_pause_state(
-    local_meta: dict[str, Any] | None,
-    snapshot: dict[str, Any] | None,
-    *,
-    authored_status: str | None = None,
-) -> dict[str, Any]:
-    """Merge the controller-owned pause state from a remote snapshot into
-    the local project meta (the local copy stays the write base).
-
-    #1402 rules — the Controller is the single writer of the pause state,
-    so the snapshot is authoritative for it and the local copy only owns
-    the fields the worker writes:
-
-    - project ``status``: controller-owned, and the Controller DOES
-      transition it after creation (``PauseProject`` -> ``paused``,
-      ``ResumeProject`` -> ``active``, both strict CAS). So an ordinary
-      progress write takes the snapshot's value: a cache pulled before a
-      resume must not write ``paused`` back. Two deliberate transitions
-      are still allowed to move it forward, and only forward:
-
-      * ``authored_status="paused"`` (MCP ``pause_project``): escalate to
-        paused — a worker may pause, and a pause is fail-closed;
-      * ``authored_status="completed"`` (MCP ``complete_project``): the
-        terminal transition of the worker's own run.
-
-      A remote ``paused`` always wins, so no client write can release a
-      durable pause (an agent cannot self-resolve; the Controller's
-      ``ResumeProject`` is the release) — that is the pre-existing MCP
-      behaviour and it is kept.
-    - ``loop.pause_sources``: the remote value wins. The local copy never
-      adds or keeps a source, so a cache pulled before an admin resume
-      cannot write the released veto back on the next progress sync. The
-      union this replaces protected nothing: the snapshot and the commit's
-      If-Match come from the same versioned read, and a pause landing after
-      it fails either the CAS (409 -> re-read -> merge) or the verify
-      re-read — the union only resurrected stale local state;
-    - ``loop.paused_by_project``: the remote value wins (an absent remote
-      key drops the stale local copy);
-    - loop keys present remotely but unmodeled locally: carried over
-      (mirror of the Go ``loopMeta.Extra`` round-trip rule);
-    - local-only loop keys (``current_iteration``, the task plan, ...):
-      the local writer keeps them.
-    """
-    merged = dict(local_meta or {})
-    if snapshot is None:
-        return merged
-    # Execution authority is never taken from a cached native session.
-    if "execution" in snapshot:
-        merged["execution"] = copy.deepcopy(snapshot["execution"])
-    else:
-        merged.pop("execution", None)
-    remote_status = str(snapshot.get("status") or "")
-    if remote_status == "paused":
-        # A durable pause is never cleared by a client write (round 10);
-        # only the Controller's ResumeProject releases it.
-        merged["status"] = "paused"
-    elif authored_status == "paused":
-        # Deliberate MCP pause: escalate to paused (fail-closed).
-        merged["status"] = "paused"
-    elif authored_status == "completed":
-        # Deliberate MCP completion: the worker's own terminal transition.
-        merged["status"] = "completed"
-    elif "status" in snapshot:
-        # Ordinary progress write: the snapshot owns the status. A remote
-        # ``active``/``completed`` wins over a stale local ``paused``
-        # (round 14) — the reverse of round 10, which the durable state
-        # already covers above.
-        merged["status"] = snapshot["status"]
-    snapshot_loop = snapshot.get("loop")
-    snapshot_loop = snapshot_loop if isinstance(snapshot_loop, dict) else {}
-    local_loop = merged.get("loop")
-    loop = dict(local_loop) if isinstance(local_loop, dict) else {}
-    for key, value in snapshot_loop.items():
-        if key not in loop:
-            loop[key] = value
-    # Controller-owned keys: the snapshot is authoritative for the exact
-    # lowercase keys; a stale local value is dropped, never unioned.
-    if "pause_sources" in snapshot_loop:
-        raw_sources = snapshot_loop.get("pause_sources")
-        loop["pause_sources"] = sorted(
-            {
-                source
-                for source in (raw_sources if isinstance(raw_sources, list) else [])
-                if isinstance(source, str) and source.strip()
-            }
-        )
-    else:
-        loop.pop("pause_sources", None)
-    if "paused_by_project" in snapshot_loop:
-        loop["paused_by_project"] = snapshot_loop["paused_by_project"]
-    else:
-        loop.pop("paused_by_project", None)
-    if loop:
-        merged["loop"] = loop
-    else:
-        merged.pop("loop", None)
-    return merged
-
-
-def _project_pause_state(meta: dict[str, Any] | None) -> dict[str, Any]:
-    """The pause state a committed project meta must retain.
-
-    Every field unset when the meta carries no pause state, so the verify
-    step is vacuous for a write that authored and observed none.
-    """
-    meta = meta if isinstance(meta, dict) else {}
-    loop = meta.get("loop")
-    if not isinstance(loop, dict):
-        loop = {}
-    sources = loop.get("pause_sources")
-    return {
-        "status_paused": meta.get("status") == "paused",
-        "pause_sources": sorted(
-            {
-                source
-                for source in (sources if isinstance(sources, list) else [])
-                if isinstance(source, str) and source.strip()
-            }
-        )
-        or None,
-        "paused_by_project": loop.get("paused_by_project") is True,
-    }
-
-
-def _pause_state_missing(
-    expected: dict[str, Any],
-    remote_meta: dict[str, Any] | None,
-) -> bool:
-    """True when any pause state expected in the committed meta is absent
-    from the remote copy — or the remote copy could not be read at all
-    (``remote_meta is None``: a verified commit is required, so an
-    unverifiable one counts as missing)."""
-    if remote_meta is None:
-        return True
-    loop = remote_meta.get("loop")
-    if not isinstance(loop, dict):
-        loop = {}
-    if expected["status_paused"] and remote_meta.get("status") != "paused":
-        return True
-    if expected["pause_sources"]:
-        sources = loop.get("pause_sources")
-        remote = {
-            source
-            for source in (sources if isinstance(sources, list) else [])
-            if isinstance(source, str)
-        }
-        if not set(expected["pause_sources"]).issubset(remote):
-            return True
-    if expected["paused_by_project"] and loop.get("paused_by_project") is not True:
-        return True
-    return False
-
-
-_COMMIT_META_TIMEOUT_SECONDS = 15
-
-
 def _controller_base_url() -> str:
     """The controller base URL for the conditional meta commit endpoint
     (AGENTTEAMS_CONTROLLER_URL, trailing slash stripped)."""
@@ -528,7 +335,7 @@ def _controller_bearer_token() -> str:
 def _remote_meta_etag(
     arguments: dict[str, Any], meta_path: str
 ) -> tuple[str | None, str | None]:
-    """The ETag of the remote meta object (project or task; filesync
+    """The ETag of the remote meta object (task; filesync
     ``etag`` = ``mc stat --json``): (etag, None) when present, (None,
     None) when the object does not exist, (None, reason) when the read
     failed. A conditional commit must match the version it read, so every
@@ -552,7 +359,7 @@ def _remote_meta_etag(
 def _remote_meta_consistent_read(
     arguments: dict[str, Any], meta_path: str
 ) -> tuple[dict[str, Any] | None, str | None, str | None]:
-    """One versioned read of the remote meta object (project or task),
+    """One versioned read of the remote meta object (task),
     in the order stat -> cat -> stat: the body is bracketed by two
     version reads that must agree.  Returns (meta, etag, error):
 
@@ -597,116 +404,6 @@ def _remote_meta_consistent_read(
         f"stats on every consistent read attempt ({_SYNC_META_READ_ATTEMPTS}); "
         "the body was discarded rather than committed unbound from its version"
     )
-
-
-def _commit_project_meta(project_id: str, meta: dict[str, Any], etag: str) -> dict[str, Any]:
-    """Commit the merged meta through the controller's conditional
-    endpoint: PUT {AGENTTEAMS_CONTROLLER_URL}/api/v1/projects/{id}/meta
-    with If-Match: <etag> (stdlib urllib only, 15s timeout).
-
-    Returns:
-
-    - {"ok": True, "etag": <new>}  -> 200: the meta landed under the
-      observed ETag and the response carries the new one;
-    - {"ok": False, "conflict"}    -> 409: the meta changed after the
-      read (a pause or another writer landed); re-snapshot, re-merge and
-      retry;
-    - {"ok": False, ...}           -> everything else, fail-closed: 428
-      (If-Match missing/unsatisfied), 503 (the backend cannot perform the
-      strict conditional write), 404/405 (the controller is too old for
-      the endpoint) and network errors. The caller must never degrade to
-      an unconditional push.
-    """
-    base = _controller_base_url()
-    if not base:
-        return {
-            "ok": False,
-            "error": "AGENTTEAMS_CONTROLLER_URL is not set; the conditional project meta commit is unavailable",
-        }
-    url = f"{base}/api/v1/projects/{urllib.parse.quote(project_id, safe='')}/meta"
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(meta, ensure_ascii=False).encode("utf-8"),
-        method="PUT",
-    )
-    request.add_header("Content-Type", "application/json")
-    request.add_header("If-Match", etag)
-    token = _controller_bearer_token()
-    if token:
-        request.add_header("Authorization", f"Bearer {token}")
-    try:
-        with urllib.request.urlopen(request, timeout=_COMMIT_META_TIMEOUT_SECONDS) as response:
-            status = response.status
-            body = response.read()
-    except urllib.error.HTTPError as exc:
-        status = exc.code
-        try:
-            body = exc.read()
-        except OSError:
-            body = b""
-    except OSError as exc:  # URLError/timeout: the controller is unreachable
-        return {
-            "ok": False,
-            "error": f"controller unreachable for the conditional project meta commit (retryable): {exc}",
-        }
-    text = body.decode("utf-8", errors="replace")
-    if status == 200:
-        try:
-            payload = json.loads(text)
-        except ValueError:
-            payload = {}
-        new_etag = payload.get("etag") if isinstance(payload, dict) else None
-        if not new_etag:
-            return {
-                "ok": False,
-                "error": "the controller accepted the conditional meta commit but returned no etag",
-            }
-        return {"ok": True, "etag": str(new_etag)}
-    if status == 409:
-        return {
-            "ok": False,
-            "conflict": True,
-            "error": "the project meta changed after the read (409); re-snapshot and re-commit",
-        }
-    if status in (404, 405):
-        return {
-            "ok": False,
-            "error": (
-                f"the controller answered {status} for PUT /api/v1/projects/<id>/meta; it "
-                "predates the conditional meta commit endpoint — fail closed instead of "
-                "degrading to an unconditional push"
-            ),
-        }
-    if status == 428:
-        return {
-            "ok": False,
-            "error": "the controller rejected the conditional meta commit (428: If-Match missing or unsatisfied)",
-        }
-    if status == 503:
-        return {
-            "ok": False,
-            "error": "the controller backend cannot perform the strict conditional meta write (503)",
-        }
-    return {
-        "ok": False,
-        "error": f"the controller rejected the conditional meta commit ({status}): {text[:300]}",
-    }
-
-
-# --- #1471: the task-level counterpart of the project conditional commit.
-# The conflict-bearing object is the task meta.json — the object the
-# Controller rewrites under a strict ETag CAS (PutObjectIfMatchStrict, both
-# the CancelTask write and the conditional commit endpoint PUT
-# /api/v1/tasks/{id}/meta).  _sync_task must therefore never commit it
-# through an unguarded push: it snapshots the remote meta, merges the
-# controller-owned cancellation, commits the merged meta conditionally
-# against the observed ETag, and verifies the commit with a bounded retry.
-#
-# taskCancellationFields are the fields CancelTask writes in the same
-# read-modify-write batch as status=cancelled. A cancelled task is
-# terminal, so a later commit may keep them but never change or drop them
-# — the same server-owned rule the Go endpoint enforces (403 on a change).
-_TASK_CANCELLATION_FIELDS = ("cancel_reason", "cancelled_at", "replacement_task_id")
 
 
 def _merge_task_cancellation_state(
@@ -959,171 +656,6 @@ def _commit_task_meta(
     }
 
 
-def _sync_project(
-    arguments: dict[str, Any],
-    project_id: str,
-    *,
-    authored_status: str | None = None,
-    accepting_task_id: str | None = None,
-    rebase_acceptance: Callable[[dict[str, Any]], None] | None = None,
-) -> bool:
-    """Push a project's derived files and its meta.json to shared storage,
-    commit-safe against a concurrent Controller pause (#1402).
-
-    Project state is written locally by projectflow, and — unlike tasks,
-    which are pushed via _sync_task — was previously only synced to MinIO at
-    worker startup (mirror_all). Without this push, a Controller-level
-    project API (or dashboard) would read a stale startup snapshot. Mirrors
-    the _sync_task pattern.
-
-    The conflict-bearing object (meta.json) is never written by the
-    unguarded directory mirror and never by an unconditional single-file
-    push; every attempt:
-
-    1. read the remote meta ONCE, versioned (``_remote_meta_consistent_read``:
-       filesync ``etag`` = ``mc stat --json`` -> ``cat`` -> ``etag`` again):
-       the committed body and the commit's version come from the same
-       consistent read — only a body whose surrounding versions match is
-       merged AND committed, with that version as the If-Match value; a
-       version flip between the bracketing stats discards the body and
-       retries the read, bounded to _SYNC_META_READ_ATTEMPTS;
-    2. merge the controller-owned pause state from that snapshot into the
-       local meta and re-write it (``_merge_project_pause_state``): the
-       snapshot is authoritative for ``status`` / ``loop.pause_sources`` /
-       ``loop.paused_by_project`` (a stale local cache never re-adds a
-       released source or a resumed status), except for the two deliberate
-       forward transitions (``authored_status`` = ``paused`` from MCP
-       pause, ``completed`` from MCP complete), while the worker keeps the
-       fields it owns (progress, iteration, task plan) — so every project
-       writer inherits the protection;
-    3. push the project directory EXCLUDING meta.json (derived files only:
-       plan.md, result.md, ...);
-    4. commit the merged meta conditionally against the version the
-       consistent read observed (``_commit_project_meta``: PUT
-       /api/v1/projects/{id}/meta with If-Match): 409 (the meta changed
-       after the read — a pause or another writer) retries the whole
-       versioned read + merge + commit; every other failure (428/503/404/405
-       — the controller is too old or its backend cannot strict-CAS — and
-       network errors) fails closed;
-    5. verify the commit by re-reading the remote meta: if any pause state
-       carried into the merged set is absent — or, when the merged meta
-       carries no pause state at all, if the live ETag is not the one the
-       commit returned (a pause landed between the commit and the re-read)
-       — re-read, re-merge and retry, bounded to
-       _SYNC_PROJECT_MAX_ATTEMPTS with _SYNC_PROJECT_RETRY_BACKOFFS.
-
-    When the consistent read observes no version the two outcomes are kept
-    apart: the remote object ABSENT (no read error) is the normal first
-    push — there is nothing to match against, so the directory push
-    INCLUDING meta.json (no conditional commit, no exclusion) is the
-    commit and its result is returned; a read ERROR (a probe or body read
-    failure, or the version flipping on every bounded read attempt) fails
-    closed — the remote version is unknown, so a push including meta.json
-    could clobber a concurrent pause, and an unbound body is never
-    committed (degrading to an unconditional write, or committing a body
-    unbound from its version, would re-open the exact clobber this exists
-    to close).
-
-    Returns True only when the meta commit is verified (or the project
-    carries no local meta.json, in which case the directory push is the
-    whole commit; or the remote meta is absent, in which case the
-    first-push directory push — including meta.json — is the commit).
-    An exhausted retry or a fail-closed read error returns False — never
-    a silent success.
-    """
-    meta_path = f"shared/projects/{project_id}/meta.json"
-    dir_path = f"shared/projects/{project_id}"
-    state_path = _project_state_path(arguments, project_id)
-    has_local_meta = state_path.is_file()
-
-    def check_acceptance(project: dict[str, Any] | None) -> None:
-        if accepting_task_id and project and _project_task_cancelled(project, accepting_task_id):
-            _reject_project_cancellation(arguments, project_id, accepting_task_id, project)
-
-    for attempt in range(1, _SYNC_PROJECT_MAX_ATTEMPTS + 1):
-        if attempt > 1:
-            time.sleep(_SYNC_PROJECT_RETRY_BACKOFFS[attempt - 2])
-        merged: dict[str, Any] | None = None
-        etag: str | None = None
-        if has_local_meta:
-            # The ONE versioned read for this attempt: the snapshot for the
-            # merge and the If-Match version for the commit come from the
-            # same consistent read, so the committed body can never be
-            # bound to a version it was not read under.
-            snapshot, etag, read_error = _remote_meta_consistent_read(
-                arguments, meta_path
-            )
-            if etag is None:
-                if read_error is not None:
-                    # A probe or the body read failed, or the version
-                    # flipped on every bounded read attempt: the remote
-                    # version is unknown, so a push including meta.json
-                    # could clobber a concurrent pause.  Fail closed — an
-                    # unbound body is never committed.
-                    return False
-                # The remote object is absent (the normal first push):
-                # nothing to match against, so the directory push
-                # INCLUDING meta.json is the commit — no conditional
-                # commit, no exclusion — and its result is the result of
-                # the sync.
-                first_push = dict(arguments)
-                first_push.update({"action": "push", "path": dir_path})
-                return bool(_filesync(first_push).get("ok"))
-            # CancelTask commits the plan first. Check the exact version we
-            # are about to write, including every retry after a conflict.
-            check_acceptance(snapshot)
-            if rebase_acceptance is not None:
-                # Acceptance owns one decision. Keep peer cancellations, audit
-                # records and the rest of the plan from this exact ETag.
-                local = copy.deepcopy(snapshot)
-                rebase_acceptance(local)
-            else:
-                local = _read_json(state_path)
-            merged = _merge_project_pause_state(local, snapshot, authored_status=authored_status)
-            _write_json(state_path, merged)
-            if rebase_acceptance is not None:
-                _write_project_plan(_project_dir(arguments, project_id), merged)
-        dir_args = dict(arguments)
-        dir_args.update({
-            "action": "push",
-            "path": dir_path,
-            "exclude": ["meta.json"],
-        })
-        if not _filesync(dir_args).get("ok"):
-            continue
-        if not has_local_meta:
-            return True
-        commit = _commit_project_meta(project_id, merged, etag)
-        if not commit.get("ok"):
-            if commit.get("conflict"):
-                # The meta changed after the read (a pause or another
-                # writer): re-read (versioned), re-merge and re-commit
-                # below.
-                continue
-            # 428/503/404/405, network, or an unexpected response: fail
-            # closed; never degrade to an unconditional push.
-            return False
-        expected = _project_pause_state(merged)
-        verified, _verify_error = _remote_meta_snapshot(arguments, meta_path)
-        check_acceptance(verified)
-        if _pause_state_missing(expected, verified):
-            continue
-        if not any(expected.values()):
-            # Empty expectation: the re-read must also prove the committed
-            # version is still the live one — a pause can land between the
-            # commit and the re-read, and a bare "nothing expected" would
-            # early-return over it.
-            verified_etag, _verify_etag_error = _remote_meta_etag(arguments, meta_path)
-            if verified_etag != commit.get("etag"):
-                continue
-        return True
-    # The last project conflict has no next rebase to see cancellation.
-    if accepting_task_id:
-        latest, _ = _remote_meta_snapshot(arguments, meta_path)
-        check_acceptance(latest)
-    return False
-
-
 def _pull_task(arguments: dict[str, Any], task_id: str) -> bool:
     existing = _read_json(_task_state_path(arguments, task_id))
     sync_args = dict(arguments)
@@ -1140,7 +672,6 @@ def _pull_task(arguments: dict[str, Any], task_id: str) -> bool:
             for snake, camel in (
                 ("room_id", "roomId"),
                 ("assigned_to", "assignedTo"),
-                ("project_id", "projectId"),
             ):
                 if _first_text(task.get(snake), task.get(camel)):
                     continue
@@ -1220,7 +751,7 @@ def _load_authoritative_task(arguments: dict[str, Any], task_id: str) -> dict[st
     persisted: a review written onto a leader's cached submitted/open
     task clobbered a decision_status=frozen with its approval records
     and decision_status_history (the maintainer's round-9 repro). The
-    guarded Project acceptance and approval entries
+    guarded task acceptance and approval entries
     only ever write a task that already exists in shared storage
     (submitted or in flight), so the pull must succeed: on any failure
     the caller fails closed instead of writing the stale copy back.
@@ -1456,78 +987,3 @@ def _commit_task_guarded(
             )
         return task, result, True
     raise ValueError(f"{action}: {last_conflict}; reload and retry")
-
-
-def _pull_project(arguments: dict[str, Any], project_id: str) -> bool:
-    """Pull a project's meta.json from shared storage (single file) so a
-    Controller-level write (pause / resume / replan) takes effect on the next
-    read.
-
-    Mirrors _pull_task's field-preservation pattern, but for the single
-    authoritative file (shared/projects/{id}/meta.json) instead of a task
-    directory (E3): plan.md/result.md are derived/data files and the
-    Controller only ever writes meta.json. The pull uses a single-file
-    `mc cp` (the normalized path has 4 segments, so _normalize_shared_path
-    treats it as a file, not a directory), which is an order of magnitude
-    cheaper than a directory mirror.
-
-    After the pull, if the authoritative fields (status / tasks / plan_type)
-    differ from the pre-pull local copy, plan.md is re-rendered from the new
-    meta (D2) so the derived plan document stays consistent with the single
-    source of truth. Fields that the remote copy omits (older versions) are
-    back-filled from the local copy to avoid clobbering them.
-
-    Returns True on a successful pull (even when the remote object does not
-    exist — the pull is best-effort); callers ignore the return value and
-    proceed to read local state, which yields "project not found" naturally
-    when the project does not exist.
-    """
-    existing = _read_json(_project_state_path(arguments, project_id))
-    sync_args = dict(arguments)
-    sync_args.update({
-        "action": "pull",
-        "path": f"shared/projects/{project_id}/meta.json",
-    })
-    result = _filesync(sync_args)
-    if not result.get("ok"):
-        return False
-    pulled = _read_json(_project_state_path(arguments, project_id))
-    if not pulled:
-        return False
-
-    changed = any(pulled.get(key) != existing.get(key) for key in ("status", "tasks", "plan_type"))
-    if existing:
-        # Back-fill fields the remote copy omits (older versions). String
-        # fields use _first_text; reply_route is a dict and must be preserved
-        # as-is when the remote omits it.
-        for snake, camel in (
-            ("source_room_id", "sourceRoomId"),
-            ("team_id", "teamId"),
-        ):
-            if _first_text(pulled.get(snake), pulled.get(camel)):
-                continue
-            preserved = _first_text(existing.get(snake), existing.get(camel))
-            if preserved:
-                pulled[snake] = preserved
-        if not pulled.get("reply_route") and existing.get("reply_route"):
-            pulled["reply_route"] = existing["reply_route"]
-        _write_json(_project_state_path(arguments, project_id), pulled)
-    if changed:
-        _write_project_plan(_project_dir(arguments, project_id), pulled)
-    return True
-
-
-# All four are monkeypatch-sensitive (15-name set); no self-calls, so no
-# rebinding to proxies is needed.
-refs.define("_sync_task", _sync_task)
-refs.define("_sync_project", _sync_project)
-refs.define("_pull_task", _pull_task)
-refs.define("_pull_project", _pull_project)
-refs.define("_load_authoritative_task", _load_authoritative_task)
-refs.define("_load_authoritative_task_optional", _load_authoritative_task_optional)
-
-# Rebind to a proxy so a test monkeypatch of server._pull_task is visible
-# inside this module.
-_pull_task = refs.proxy("_pull_task")
-
-

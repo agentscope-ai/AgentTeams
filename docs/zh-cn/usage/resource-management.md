@@ -284,7 +284,7 @@ spec:
 Team Leader 本质上是一个 Worker 容器，但有以下区别：
 
 - 使用 `team-leader-agent` 模板（SOUL.md.tmpl + AGENTS.md + HEARTBEAT.md）
-- 拥有 canonical Team Leader skills：`team-coordination` 负责协作策略，`project-management` 负责 Project 状态和 ready node 解析，`task-management` 负责委派 Worker 任务
+- 使用团队协调技能制定协作策略，使用任务管理技能分派和跟踪任务。
 - 新建 Team Leader workspace 不再安装旧的 `team-project-management`、`team-task-coordination`、`team-task-management` 兼容别名；已经复制过这些别名的旧 workspace 会保留本地文件，直到显式升级或重建
 - 不拥有 `worker-management`、`mcp-server-management` 等 Manager 独占 skill
 - 在 `Team.spec.workerMembers` 中以 `role: "team_leader"` 引用
@@ -807,11 +807,11 @@ POST   /api/v1/managers
 PUT    /api/v1/managers/{name}
 DELETE /api/v1/managers/{name}
 
-GET    /api/v1/projects
-GET    /api/v1/projects/{id}/workflow
+GET    /api/v1/tasks
+GET    /api/v1/tasks/{id}
 ```
 
-项目端点为**只读工作流查询**。`GET /api/v1/projects` 跨团队前缀（`teams/{team}/shared/projects/`）与独立前缀（`shared/projects/`）枚举项目，排序输出并支持可选 `?team=` 过滤；`GET /api/v1/projects/{id}/workflow` 返回对齐 LangGraph 的工作流视图（`nodes` / `edges` / `next` / `interrupts` / `values` / `loop`），数据源自项目 `meta.json`。Admin/Manager 角色可见全部项目；Team Leader 仅可见本团队项目。`agt get projects <id> --mermaid` 将工作流渲染为 Mermaid 流程图。
+请使用任务 ID 查询主任务和执行步骤。跨团队重名时，请传入 team 查询参数。
 
 > **注意：** 常见嵌入式部署中，8090 在 Manager 容器内可用（`localhost:8090`）。Kubernetes（`AGENTTEAMS_KUBE_MODE=incluster`）下可通过 Service 暴露 Controller。
 

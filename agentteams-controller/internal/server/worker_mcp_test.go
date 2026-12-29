@@ -41,7 +41,7 @@ func (u *mcpTestUpstream) server(t *testing.T) *httptest.Server {
 // (mimicking one worker's qwenpaw app).
 func newTestWorkerMCPProxy(t *testing.T, kubeMode string, ts *httptest.Server, objs ...runtime.Object) *workerMCPProxy {
 	t.Helper()
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(objs...).Build()
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithRuntimeObjects(objs...).Build()
 	p := &workerMCPProxy{
 		rh:              NewResourceHandler(k8s, "default", nil, "", nil),
 		kubeMode:        kubeMode,
@@ -105,7 +105,7 @@ func TestWorkerMCP_KubeMode503(t *testing.T) {
 // TestWorkerMCP_EntryPoint: the production wiring — ResourceHandler.WorkerMCP
 // honoring the mode argument with no test-only injection.
 func TestWorkerMCP_EntryPoint(t *testing.T) {
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).
 		WithRuntimeObjects(checkpointTeamWithWorkers("team-a", "daily-carol")...).Build()
 	handler := NewResourceHandler(k8s, "default", nil, "", nil).WorkerMCP("kube", "agentteams-worker-")
 	rec := httptest.NewRecorder()
@@ -166,7 +166,7 @@ func (s *workerMCPStaticAuth) Authenticate(_ context.Context, token string) (*au
 // no/invalid token → 401, and a worker-role token against ANOTHER worker
 // → 403 (worker reads are self-only).
 func TestWorkerMCP_HTTPOAuthChain(t *testing.T) {
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).
 		WithRuntimeObjects(checkpointTeamWithWorkers("team-a", "daily-carol")...).Build()
 	mw := authpkg.NewMiddleware(
 		&workerMCPStaticAuth{token: "worker-token", id: &authpkg.CallerIdentity{

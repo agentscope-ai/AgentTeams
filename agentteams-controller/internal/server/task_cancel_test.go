@@ -13,7 +13,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 )
 
-func callMainCancellation(h *ProjectHandler, caller *authpkg.CallerIdentity, reason string) *httptest.ResponseRecorder {
+func callMainCancellation(h *TaskHandler, caller *authpkg.CallerIdentity, reason string) *httptest.ResponseRecorder {
 	body, _ := json.Marshal(map[string]string{"reason": reason})
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/main/cancel", strings.NewReader(string(body)))
 	r.SetPathValue("id", "main")

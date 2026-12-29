@@ -72,7 +72,7 @@ func NewCodingRunsHandler(c client.Client, namespace string, o oss.StorageClient
 }
 
 // taskLogPrefixes builds the dual-prefix task layout (team + global),
-// mirroring ProjectHandler.teamProjectPrefixes but for coding runs (tasks,
+// mirroring TaskHandler.teamProjectPrefixes but for coding runs (tasks,
 // not projects). Returns (prefixes, crToEffective, error).
 func (h *CodingRunsHandler) taskLogPrefixes(ctx context.Context) ([]string, map[string]string, error) {
 	var teams v1beta1.TeamList

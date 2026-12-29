@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-func callNativeOperation(h *ProjectHandler, caller *authpkg.CallerIdentity, request map[string]any) (*httptest.ResponseRecorder, map[string]any) {
+func callNativeOperation(h *TaskHandler, caller *authpkg.CallerIdentity, request map[string]any) (*httptest.ResponseRecorder, map[string]any) {
 	data, _ := json.Marshal(request)
 	r := httptest.NewRequest("POST", "/api/v1/tasks/native-operations", strings.NewReader(string(data)))
 	w := httptest.NewRecorder()
@@ -338,7 +338,7 @@ func TestNativeBeginReceiptCanBeVerifiedAfterGenerationChange(t *testing.T) {
 	}
 }
 
-func nativeOperationFixture(t *testing.T) (*ProjectHandler, *ossfake.Memory, *authpkg.CallerIdentity) {
+func nativeOperationFixture(t *testing.T) (*TaskHandler, *ossfake.Memory, *authpkg.CallerIdentity) {
 	t.Helper()
 	h, store, caller, _ := taskPlanFixture(t)
 	worker, err := h.coordination.worker(t.Context(), caller.Username)

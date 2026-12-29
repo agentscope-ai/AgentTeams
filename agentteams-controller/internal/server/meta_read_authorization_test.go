@@ -13,10 +13,9 @@ import (
 func TestMetaReadRoutesUseScopedReaderAuthorization(t *testing.T) {
 	store := ossfake.NewMemory()
 	for _, seed := range []struct{ team, project, task string }{{"alpha-team", "pa", "ta"}, {"beta-team", "pb", "tb"}} {
-		putProject(store, metaCommitKey(seed.team, seed.project), map[string]any{"project_id": seed.project, "team_id": seed.team, "status": "active", "plan_type": "dag"})
-		putProject(store, "teams/"+seed.team+"/shared/tasks/"+seed.task+"/meta.json", map[string]any{"task_id": seed.task, "status": "running"})
+		putTaskRecord(store, "teams/"+seed.team+"/shared/tasks/"+seed.task+"/meta.json", map[string]any{"task_id": seed.task, "status": "running"})
 	}
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(team("alpha-team"), team("beta-team")).Build()
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithObjects(team("alpha-team"), team("beta-team")).Build()
 	cases := []struct {
 		name       string
 		caller     *authpkg.CallerIdentity
@@ -38,7 +37,7 @@ func TestMetaReadRoutesUseScopedReaderAuthorization(t *testing.T) {
 			for _, path := range []struct {
 				path string
 				want int
-			}{{"projects/pa/meta", tc.own}, {"projects/pb/meta", tc.cross}, {"tasks/ta/meta", tc.own}, {"tasks/tb/meta", tc.cross}} {
+			}{{"tasks/ta/meta", tc.own}, {"tasks/tb/meta", tc.cross}} {
 				req := httptest.NewRequest(http.MethodGet, "/api/v1/"+path.path, nil)
 				req.Header.Set("Authorization", "Bearer test-identity")
 				rec := httptest.NewRecorder()

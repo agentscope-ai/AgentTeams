@@ -81,7 +81,7 @@ func TestTaskFilePolicyRoundTrip(t *testing.T) {
 	}
 	store := &streamStore{Memory: ossfake.NewMemory()}
 	putTask(store.Memory, taskMetaKey, taskMeta(map[string]any{"assigned_to": "dev", "execution": map[string]any{"generation": 1, "instance_id": "instance-1", "process_id": "process-1", "state": "active"}}))
-	h := newProjectTestHandler(t, store.Memory, team("alpha-team"))
+	h := newTaskTestHandler(t, store.Memory, team("alpha-team"))
 	h.oss = store
 	h.recovery = NewTaskRecoveryHandler(h, ServerDeps{})
 	h.recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {

@@ -23,7 +23,7 @@ if [ "${TEST_WORKER_RUNTIME}" = "copaw" ]; then
     BUILTIN_SKILLS=(communication file-sharing find-skills mcporter organization task-management)
     FILE_SHARING_SKILL="file-sharing"
 elif [ "${TEST_WORKER_RUNTIME}" = "qwenpaw" ]; then
-    BUILTIN_SKILLS=(communication file-sharing team-coordination project-management task-management mcporter)
+    BUILTIN_SKILLS=(communication file-sharing team-coordination task-management mcporter)
     FILE_SHARING_SKILL="file-sharing"
 else
     BUILTIN_SKILLS=(file-sync task-progress mcporter find-skills project-participation)

@@ -38,7 +38,7 @@ func blockerReviewToken(task map[string]any, run taskExecution) string {
 	return canonicalNativeHash([]any{task["task_id"], task["assigned_to"], task["spec"], run})
 }
 
-func (h *ProjectHandler) reportExecutionBlocker(w http.ResponseWriter, r *http.Request, key, team string, body []byte, task map[string]any, run taskExecution, actor, reason string, deniedTool bool) {
+func (h *TaskHandler) reportExecutionBlocker(w http.ResponseWriter, r *http.Request, key, team string, body []byte, task map[string]any, run taskExecution, actor, reason string, deniedTool bool) {
 	ctx := r.Context()
 	id, mainID := path.Base(path.Dir(key)), coordinationString(task, "main_task_id")
 	planID := coordinationString(task, "task_plan_id")

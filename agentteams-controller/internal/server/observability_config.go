@@ -23,7 +23,7 @@ import (
 
 const observabilitySecretName = observability.SecretName
 
-func (h *ProjectHandler) readObservabilityConfig(ctx context.Context) (map[string]any, *corev1.Secret, error) {
+func (h *TaskHandler) readObservabilityConfig(ctx context.Context) (map[string]any, *corev1.Secret, error) {
 	return observability.Read(ctx, h.configReader, h.namespace)
 }
 
@@ -56,7 +56,7 @@ func observabilityAdmin(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func (h *ProjectHandler) GetObservabilityConfig(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) GetObservabilityConfig(w http.ResponseWriter, r *http.Request) {
 	if traceReader(w, r) == nil {
 		return
 	}
@@ -68,7 +68,7 @@ func (h *ProjectHandler) GetObservabilityConfig(w http.ResponseWriter, r *http.R
 	httputil.WriteJSON(w, 200, observabilityView(config))
 }
 
-func (h *ProjectHandler) PutObservabilityConfig(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) PutObservabilityConfig(w http.ResponseWriter, r *http.Request) {
 	if !observabilityAdmin(w, r) {
 		return
 	}
@@ -143,7 +143,7 @@ func collectorHeaders(value string) (http.Header, error) {
 	return headers, nil
 }
 
-func (h *ProjectHandler) TestObservabilityConfig(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) TestObservabilityConfig(w http.ResponseWriter, r *http.Request) {
 	if !observabilityAdmin(w, r) {
 		return
 	}
@@ -229,7 +229,7 @@ func (h *ProjectHandler) TestObservabilityConfig(w http.ResponseWriter, r *http.
 	httputil.WriteJSON(w, 200, map[string]any{"projectId": projectID, "source": "controller", "message": message})
 }
 
-func (h *ProjectHandler) ApplyObservabilityConfig(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) ApplyObservabilityConfig(w http.ResponseWriter, r *http.Request) {
 	if !observabilityAdmin(w, r) {
 		return
 	}
@@ -324,7 +324,7 @@ func validateObservability(config map[string]any) error {
 	return nil
 }
 
-func (h *ProjectHandler) langfuseConfiguration(ctx context.Context) (langfuseQuery, error) {
+func (h *TaskHandler) langfuseConfiguration(ctx context.Context) (langfuseQuery, error) {
 	config, secret, err := h.readObservabilityConfig(ctx)
 	if err != nil {
 		return langfuseQuery{}, fmt.Errorf("cannot read observability configuration")

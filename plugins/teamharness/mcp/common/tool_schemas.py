@@ -23,11 +23,6 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "Send a TeamHarness message only when the output must leave the "
             "current runtime conversation: Matrix cross-room sends, external "
             "cross-channel sends, or requester replyRoute/cross-session reports. "
-            "For same-agent Project Work handoff from any requester/source "
-            "session into a Matrix task room, use the PROJECT_REQUESTED "
-            "self-trigger payload with sender.session and target.session; the "
-            "tool sends a Matrix event with a TeamHarness trigger marker so "
-            "the target task room receives it as the current event. "
             "Do not use this tool for normal replies in the current room/session; "
             "answer directly instead."
         ),
@@ -41,43 +36,13 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "channel": {
                     "type": "string",
-                    "description": "Delivery target channel: matrix for Matrix room sends and PROJECT_REQUESTED task-room triggers, or an external channel such as dingtalk for external sends.",
-                },
-                "sender": {
-                    "type": "object",
-                    "description": (
-                        "Source Matrix account and requester/source session for "
-                        "same-agent self-trigger handoff. For PROJECT_REQUESTED, "
-                        "sender.agent must be the current runtime Matrix user id "
-                        "such as @leader:matrix.local, not a role name like "
-                        "leader or a workspace name like default."
-                    ),
-                    "additionalProperties": True,
-                    "properties": {
-                        "agent": {
-                            "type": "string",
-                            "description": (
-                                "Current runtime Matrix user id for the sender, "
-                                "for example @leader:matrix.local. Must match "
-                                "agentId for PROJECT_REQUESTED self-trigger."
-                            ),
-                        },
-                        "session": {
-                            "type": "object",
-                            "additionalProperties": True,
-                            "properties": {
-                                "channel": {"type": "string"},
-                                "id": {"type": "string"},
-                            },
-                        },
-                    },
+                    "description": "Delivery target channel: matrix for Matrix room sends, or an external channel such as dingtalk for external sends.",
                 },
                 "target": {
                     "type": "string",
                     "description": (
                         "Matrix room or user target for cross-room sends, for example user:@leader:domain or "
-                        "room:!room:domain. For PROJECT_REQUESTED self-trigger, "
-                        "pass the target task room as a room:!room:domain string."
+                        "room:!room:domain."
                     ),
                 },
                 "taskId": {
@@ -88,8 +53,6 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                     "type": "object",
                     "description": (
                         "Structured requester route for cross-session reports. "
-                        "Required for PROJECT_REQUESTED; do not put the route "
-                        "only in message text."
                     ),
                     "additionalProperties": True,
                     "properties": {
@@ -111,44 +74,10 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "agentId": {
                     "type": "string",
                     "description": (
-                        "Current runtime Matrix user id, for example "
-                        "@leader:matrix.local. For PROJECT_REQUESTED, this "
-                        "must match sender.agent; do not pass role names such "
-                        "as leader or workspace names such as default."
+                        "Current runtime Matrix user id."
                     ),
                 },
-                "type": {
-                    "type": "string",
-                    "enum": ["PROJECT_REQUESTED"],
-                    "description": "Top-level message type alias for trigger messages. PROJECT_REQUESTED is the v1 allowlisted self-trigger type.",
-                },
-                "message": {
-                    "oneOf": [
-                        {
-                            "type": "object",
-                            "required": ["type", "text"],
-                            "additionalProperties": True,
-                            "properties": {
-                                "type": {
-                                    "type": "string",
-                                    "enum": ["PROJECT_REQUESTED"],
-                                    "description": "Trigger type. v1 only allows PROJECT_REQUESTED.",
-                                },
-                                "text": {
-                                    "type": "string",
-                                    "description": "Synthetic current-event body to enqueue in the target Matrix task room.",
-                                },
-                            },
-                        },
-                        {"type": "string"},
-                    ],
-                    "description": (
-                        "Message body. For PROJECT_REQUESTED handoff, pass a "
-                        "JSON object with type and text, not a serialized JSON "
-                        "string. Serialized JSON object strings are accepted "
-                        "only for compatibility."
-                    ),
-                },
+                "message": {"oneOf": [{"type": "string"}, {"type": "object"}]},
                 "text": {
                     "type": "string",
                     "description": "Plain message text for ordinary cross-room or external sends. message and body aliases are also accepted.",
@@ -186,7 +115,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     "roomflow": {
         "description": (
             "Manage Matrix task rooms for TeamHarness execution-channel "
-            "isolation: create a dedicated room for a project or quick task, "
+            "isolation: create a dedicated room for a task, "
             "list joined rooms, describe one Matrix room by room name/topic/tags, "
             "or archive a task room. Task rooms are internal Leader/Worker "
             "execution channels, not requester reply channels."
@@ -201,15 +130,11 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "taskId": {
                     "type": "string",
-                    "description": "Safe task id or compatibility project id used when projectId is omitted.",
-                },
-                "projectId": {
-                    "type": "string",
-                    "description": "Safe project id. Project task rooms are named TASK：<projectId> and reused only by this id.",
+                    "description": "Stable task id for task room reuse.",
                 },
                 "name": {
                     "type": "string",
-                    "description": "Human-readable title for create_task_room. When projectId is present, Matrix room name uses TASK：<projectId>.",
+                    "description": "Human-readable title for create_task_room. When taskId is present, Matrix room name uses TASK：<taskId>.",
                 },
                 "source": {
                     "type": "string",
@@ -217,7 +142,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "sourceRoomId": {
                     "type": "string",
-                    "description": "Optional original requester room/conversation id kept as metadata for project/requester routing.",
+                    "description": "Optional original requester room/conversation id kept as metadata for task/requester routing.",
                 },
                 "sender": {
                     "type": "string",
@@ -378,150 +303,6 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "publishId": {
                     "type": "string",
                     "description": "Optional caller-chosen id for this publish. Retries of a failed or lost publish must reuse the same value (or omit it) so the homeserver deduplicates the same room+filename+content; pass a fresh value to deliberately re-notify on unchanged content.",
-                },
-            },
-            "additionalProperties": True,
-        },
-    },
-    "projectflow": {
-        "description": (
-            "Manage explicitly requested Project Work, never ordinary direct replies. "
-            "For ordinary task requests use task create/plan, including multiple workers "
-            "or dependencies. Manage existing projects, including DAG and Loop "
-            "plans, query ready nodes, and record loop iterations. "
-            "Use the common task tool for execution. complete_project persists the "
-            "terminal state locally and syncs it to shared storage before "
-            "the PROJECT_COMPLETED event is emitted; if that sync fails the "
-            "action returns a retryable failure with the event withheld, so "
-            "retry it once storage recovers."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "action": {
-                    "type": "string",
-                    "enum": [
-                        "create_project",
-                        "resolve_project",
-                        "plan_dag",
-                        "plan_loop",
-                        "ready_nodes",
-                        "ready_loop_nodes",
-                        "record_loop_iteration",
-                        "accept_task_result",
-                        "mark_requester_report_sent",
-                        "pause_project",
-                        "resume_project",
-                        "complete_project",
-                        "list_events",
-                    ],
-                    "description": "Project operation to perform.",
-                },
-                "team": {
-                    "type": "string",
-                    "description": "For list_events: team whose S2 event stream to read (default: the current runtime team).",
-                },
-                "since": {
-                    "type": "string",
-                    "description": "For list_events: RFC3339 timestamp; only events with occurred_at >= since.",
-                },
-                "types": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "For list_events: filter by event_type (the closed SIG-* markers).",
-                },
-                "taskId": {
-                    "type": "string",
-                    "description": "For list_events: only events for this task_id.",
-                },
-                "cursor": {
-                    "type": "string",
-                    "description": "For list_events: opaque pagination cursor from a previous next_cursor.",
-                },
-                "limit": {
-                    "type": "integer",
-                    "description": "For list_events: page size (default 50, max 200).",
-                },
-                "recent": {
-                    "type": "boolean",
-                    "description": (
-                        "For list_events: opt into the mtime-sorted "
-                        "recent-window fast path (#1702) — read only the "
-                        "most-recently-written max(20, 4 x limit) live "
-                        "event files and serve pages newest-first; "
-                        "'approximate' is true when the window does not "
-                        "cover every live file (see "
-                        "contracts/signal-mapping.json 'retention')."
-                    ),
-                },
-                "projectId": {
-                    "type": "string",
-                    "description": "Safe project id used under shared/projects/{projectId}.",
-                },
-                "payload": {
-                    "type": "object",
-                    "description": "Project payload; flat arguments are also accepted.",
-                    "additionalProperties": True,
-                },
-                "tasks": {
-                    "type": "array",
-                    "description": "DAG or Loop task nodes. Each node needs taskId (or task_id), not id; use parentTaskId for a subtask's parent, assignedTo for its Worker and dependsOn for execution prerequisites. A coordinating parent is not delegated to a Worker.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "taskId": {"type": "string", "description": "Required safe task identifier (task_id is also accepted)."},
-                            "title": {"type": "string"},
-                            "assignedTo": {"type": "string"},
-                            "dependsOn": {"type": "array", "items": {"type": "string"}},
-                            "parentTaskId": {"type": "string"},
-                        },
-                        "additionalProperties": True,
-                    },
-                },
-                "taskId": {
-                    "type": "string",
-                    "description": "For plan_loop, the task the loop iterates; recorded in the loop dict as task_id and checked against the task meta.",
-                },
-                "loopId": {
-                    "type": "string",
-                    "description": "For plan_loop, the Loop CRD identity recorded as the consistency anchor in the loop dict; the CRD itself is not read by plan_loop. When omitted, the anchor of the existing loop is preserved on re-plans.",
-                },
-                "replyRoute": {
-                    "type": "object",
-                    "description": "Requester route for accepted outcome reports from external or cross-session requests.",
-                    "additionalProperties": True,
-                },
-                "sourceRoomId": {
-                    "type": "string",
-                    "description": "Stable external requester room/conversation id to persist with external project and task state.",
-                },
-                "report": {
-                    "type": "string",
-                    "description": "Verified final user report for complete_project; saved before terminal state and delivery.",
-                },
-                "accepted": {
-                    "type": "boolean",
-                    "description": (
-                        "For accept_task_result, false records revision for a "
-                        "SUCCESS result. REVISION_NEEDED remains revision, while "
-                        "BLOCKED and INTERRUPTED remain blocked."
-                    ),
-                },
-                "submissionId": {
-                    "type": "string",
-                    "description": (
-                        "Current Project candidate identity required by normal "
-                        "accept_task_result requests. Only migration of a "
-                        "persisted legacy submission without an identity may omit it."
-                    ),
-                },
-                "publishArtifacts": {
-                    "type": "boolean",
-                    "description": "For accept_task_result or complete_project, true explicitly publishes project artifacts immediately. Default is false so callers can publish after the requester report message exists.",
-                },
-                "workspaceDir": {
-                    "type": "string",
-                    "description": "Runtime workspace containing shared/projects.",
                 },
             },
             "additionalProperties": True,

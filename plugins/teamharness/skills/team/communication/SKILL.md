@@ -1,15 +1,12 @@
 ---
 name: teamharness-communication
-description: "Use for TeamHarness message delivery details after a flow has decided a message must be sent: current-session reply, NO_REPLY, cross-room/cross-channel message tool payloads, PROJECT_REQUESTED task-room handoff, and requester replyRoute reports. Do not use to choose work mode, create rooms, delegate, check, or accept tasks."
+description: "Use for TeamHarness message delivery details after a flow has decided a message must be sent: current-session reply, NO_REPLY, cross-room/cross-channel message tool payloads, and requester replyRoute reports. Do not use to choose work mode, create rooms, delegate, check, or accept tasks."
 ---
 
 # Communication
 
 This skill expands the TEAMS.md Communication Contract.
 
-It only handles message delivery protocols. It does not choose Direct Reply,
-Task Work, or Project Work. It does not create rooms, delegate tasks, check
-Worker results, or accept project state.
 
 For ordinary direct replies and lightweight one-off answers in the current
 room/session, answer directly. Use the `message` MCP tool only when a message
@@ -28,18 +25,17 @@ Use this protocol after another TeamHarness flow has already decided that a
 message should be sent.
 
 1. If the reply belongs in the current runtime session, answer directly.
-2. If a project requester report is needed, prefer the project's `reply_route`.
+2. If a task requester report is needed, prefer the task's `reply_route`.
 3. Use the Task room for task-visible coordination: task request messages,
    Worker assignments, Worker completion/blocker reports, and downstream
    delegation notices.
 4. If the selected destination is an external channel, another Matrix room, or
    another runtime session, use the `message` MCP tool.
-5. If the destination is missing or ambiguous, do not guess. Restore project or
-   task state first, or ask for the missing routing detail.
+5. If the destination is missing or ambiguous, do not guess. Restore    task state first, or ask for the missing routing detail.
 
 Use the Source channel / requester room for direct replies and requester-facing
 reports only when the current session or recorded `reply_route` points there.
-Use a project `reply_route` for requester-facing reports.
+Use a task `reply_route` for requester-facing reports.
 
 Do not treat a Task room assignment, Worker completion, Worker blocker report,
 or downstream delegation as a requester report unless the recorded requester
@@ -47,7 +43,7 @@ route is exactly that current room.
 
 ## Requester Report Delivery Protocol
 
-Use this protocol only after project state says a requester report is needed,
+Use this protocol only after task state says a requester report is needed,
 for example after final acceptance or a blocker that requires the requester to
 act. Keep ordinary intermediate progress in the Task room; do not wake a
 Manager to supervise each step. When the verified final requester report is
@@ -74,11 +70,11 @@ pointing at the original DM room:
 }
 ```
 
-For Matrix DM-originated projects, `requester=@user` is identity only. It is not
+For Matrix DM-originated tasks, `requester=@user` is identity only. It is not
 enough to deliver a requester report after the Leader wakes up in a Task room.
 Use the persisted Matrix `reply_route` and send to its `target_session`.
 
-For legacy projects without `reply_route`, parse `requester` only when it uses a
+For legacy tasks without `reply_route`, parse `requester` only when it uses a
 known encoding:
 
 | Legacy requester | Delivery |
@@ -90,121 +86,13 @@ Do not guess missing channel, user, room, or session values. If a legacy Matrix
 requester points at the current room/session, answer directly instead of using
 the `message` tool.
 
-After successful delivery, return to `teamharness-project-management` to record
-the report as sent; project-management owns project state such as
-`projectflow mark_requester_report_sent`.
-
 ## Message Tool Protocol
 
 Use the `message` MCP tool only for explicit cross-room, cross-channel, or
 cross-session sends. Do not use it for normal replies in the current
 room/session; answer directly instead.
 
-## Task Room Request Message
-
-Use this shape when a Source channel / requester room has created or reused a
-Matrix task room and must hand manual Project Work to the same Leader in
-that task room.
-
-The message text should be a compact task request, not a Worker assignment and
-not a full project plan. Include enough source context for the task-room Leader
-to create project state and preserve the requester route:
-
-```text
-PROJECT_REQUESTED: <short task or project title>
-
-Requester: <human/source identity>
-Source: <source channel and source session or room>
-ReplyRoute: <recorded requester replyRoute summary>
-TaskRoom: !task-room:matrix.local
-
-Request:
-<1-5 sentence requester ask>
-
-Expected outcome:
-- <deliverable or acceptance point>
-- <report/artifact expectation>
-```
-
-Send it with the `PROJECT_REQUESTED` self-trigger payload below. After the tool
-returns `delivery.sent: "matrix_self_trigger"`, stop in the source session.
-
-### PROJECT_REQUESTED Self Trigger
-
-Use this only for same-agent manual Project Work handoff from any
-requester/source session, such as DingTalk group, Matrix DM, or another Matrix
-room, into a target Matrix task room. The tool sends a Matrix event with a
-TeamHarness trigger marker; the QwenPaw Matrix channel accepts that marked self
-event as the target room's current event.
-
-Set top-level `channel` to `"matrix"` because the trigger target is the Matrix
-task room. Put the original requester/source channel in `sender.session.channel`.
-Set `sender.agent` and `agentId` to the current runtime Matrix user id, for
-example `@prod-observe-oncall-bot:at-cn-rpg4um9o601`. Do not use role names
-such as `leader`, worker names, or workspace names such as `default`.
-Pass the requester route as structured `replyRoute`. Do not write the route only
-inside `message.text`; the tool rejects `PROJECT_REQUESTED` without structured
-`replyRoute` and does not send the Matrix trigger.
-Also include the route values that the task-room Leader must pass to
-`projectflow` in `message.text`. For Matrix routes, include
-`replyRoute.targetSession`. For external routes such as DingTalk or Feishu,
-include `replyRoute.channel`, `replyRoute.targetUser`, and
-`replyRoute.targetSession`.
-
-Pass `message` as a JSON object. Do not serialize it into a JSON string. The
-object form lets the tool attach the TeamHarness trigger marker; a plain Matrix
-send will be ignored by the target room as the Leader's own ordinary message.
-
-```json
-{
-  "action": "send",
-  "channel": "matrix",
-  "sender": {
-    "agent": "@prod-observe-oncall-bot:at-cn-rpg4um9o601",
-    "session": {
-      "channel": "dingtalk",
-      "id": "ding-group-session-001"
-    }
-  },
-  "target": "room:!task-room:matrix.local",
-  "replyRoute": {
-    "channel": "dingtalk",
-    "targetUser": "sender_001",
-    "targetSession": "ding-group-session-001",
-    "mentionSender": true
-  },
-  "message": {
-    "type": "PROJECT_REQUESTED",
-    "text": "PROJECT_REQUESTED: <request summary>\nReplyRoute: dingtalk/sender_001/ding-group-session-001\nTask room: !task-room:matrix.local"
-  },
-  "agentId": "@prod-observe-oncall-bot:at-cn-rpg4um9o601"
-}
-```
-
-Expected result:
-
-```json
-{
-  "delivery": {"sent": "matrix_self_trigger"},
-  "context": {"via": "matrix_current_event"},
-  "trigger": {"status": "sent"}
-}
-```
-
-After this trigger, stop durable project work in the source session. The target
-task-room Leader session should copy the visible PROJECT_REQUESTED `replyRoute`
-into `projectflow create_project` as
-`payload.replyRoute`; `projectflow` then persists it in the existing project
-`meta.json.reply_route`.
-
-## Requester Report Message
-
-Use `teamharness-project-management` to build the requester-facing report
-content from project state. This skill only handles delivery shape and message
-tool payloads.
-
-Deliver the report produced by `teamharness-project-management` with the
-recorded `replyRoute`:
+Use the recorded `replyRoute` to deliver the verified task report.
 
 Requester reports are usually informational. Do not use Matrix mention syntax
 for descriptive owners, executors, reviewers, or participants in the report
@@ -219,7 +107,7 @@ respond or take action.
     "targetUser": "sender_001",
     "targetSession": "aaaaaaaa"
   },
-  "text": "<project-management requester report markdown>"
+  "text": "<verified task report>"
 }
 ```
 
@@ -243,7 +131,7 @@ For cross-session requester reports, pass the recorded `replyRoute`:
     "targetUser": "sender_001",
     "targetSession": "aaaaaaaa"
   },
-  "text": "Project A is ready."
+  "text": "Task A is ready."
 }
 ```
 
@@ -257,7 +145,7 @@ For Matrix DM requester reports, pass the recorded Matrix route:
     "targetUser": "@admin:matrix.local",
     "targetSession": "!admin-dm:matrix.local"
   },
-  "text": "Project A is ready."
+  "text": "Task A is ready."
 }
 ```
 
@@ -277,7 +165,7 @@ requester report as sent after that failure.
     "targetSession": "aaaaaaaa"
   },
   "mentionSender": true,
-  "text": "Project A is ready."
+  "text": "Task A is ready."
 }
 ```
 
@@ -288,24 +176,6 @@ For cross-room Matrix sends, pass a channel target:
   "action": "send",
   "channel": "matrix",
   "target": "room:!source-room:matrix.local",
-  "text": "Project A has moved to the task room. I will report back here when accepted."
+  "text": "Task A has moved to the task room. I will report back here when accepted."
 }
 ```
-
-Do not use this for Worker assignment messages in the current Task room. In the
-Task room, send the `TASK_ASSIGNED` line as a normal current-session reply so
-the runtime emits one formatted Matrix event and the Worker is triggered once.
-
-For external channel sends, pass the channel-specific target fields:
-
-```json
-{
-  "action": "send",
-  "channel": "dingtalk",
-  "targetUser": "sender_001",
-  "targetSession": "aaaaaaaa",
-  "text": "Project A is ready."
-}
-```
-
-Pass a channel target or `replyRoute`, not an object-storage path.

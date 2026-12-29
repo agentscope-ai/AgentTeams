@@ -13,7 +13,7 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 )
 
-func persistCall(t *testing.T, h *ProjectHandler, caller *authpkg.CallerIdentity, in persistInput, status int) map[string]any {
+func persistCall(t *testing.T, h *TaskHandler, caller *authpkg.CallerIdentity, in persistInput, status int) map[string]any {
 	t.Helper()
 	b, _ := json.Marshal(in)
 	r := httptest.NewRequest("POST", "/api/v1/tasks/main/persist?team=alpha", strings.NewReader(string(b)))
@@ -274,7 +274,7 @@ func TestPersistDefersOnlyActiveReviewAndDeliveredApproval(t *testing.T) {
 	now := time.Now().UTC()
 	check := func(want bool) {
 		t.Helper()
-		putProject(store, childKey, child)
+		putTaskRecord(store, childKey, child)
 		if h.deferPersistWake(t.Context(), key, main, now) != want {
 			t.Fatalf("wrong wake disposition: %v %v", main, child)
 		}

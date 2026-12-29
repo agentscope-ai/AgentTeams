@@ -22,7 +22,7 @@ import (
 // server (mimicking one worker's qwenpaw app).
 func newTestWorkspaceFilesHandler(t *testing.T, kubeMode string, ts *httptest.Server, objs ...runtime.Object) *WorkspaceFilesHandler {
 	t.Helper()
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(objs...).Build()
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithRuntimeObjects(objs...).Build()
 	h := NewWorkspaceFilesHandler(k8s, "default", kubeMode, "agentteams-worker-")
 	if ts != nil {
 		h.workerBaseURL = func(string, map[string]string) string { return ts.URL }
@@ -419,7 +419,7 @@ func TestWorkspaceFiles_StandaloneWorkerScopedHidden(t *testing.T) {
 	defer upstream.Close()
 
 	// A Worker CR that no Team references (standalone worker).
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(checkpointWorker("standalone-worker")).Build()
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithRuntimeObjects(checkpointWorker("standalone-worker")).Build()
 	h := NewWorkspaceFilesHandler(k8s, "default", "embedded", "agentteams-worker-")
 	h.workerBaseURL = func(string, map[string]string) string { return upstream.URL }
 
@@ -570,7 +570,7 @@ func (c *captureWorkspaceFilesRoundTripper) RoundTrip(req *http.Request) (*http.
 func TestWorkspaceFiles_EffectivePrefixAndPortReachUpstream(t *testing.T) {
 	objs := kbWorkerFixture("market-team", "market-writer")
 	objs[1].(*v1beta1.Worker).Spec.Env = map[string]string{"AGENTTEAMS_CONSOLE_PORT": "9090"}
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(objs...).Build()
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithRuntimeObjects(objs...).Build()
 
 	h := NewWorkspaceFilesHandler(k8s, "default", "embedded", "acme-worker-")
 	rt := &captureWorkspaceFilesRoundTripper{}
@@ -1032,7 +1032,7 @@ func TestWorkspaceFilesDownload_SensitivePathRejected(t *testing.T) {
 // requests below go through the actual NewHTTPServer(...).Mux registration,
 // with no SetPathValue shims.
 func TestWorkspaceFilesWrite_RouteAcceptsAuthorizedWrite(t *testing.T) {
-	scheme := newProjectTestScheme(t)
+	scheme := newTaskTestScheme(t)
 	k8s := fake.NewClientBuilder().WithScheme(scheme).
 		WithRuntimeObjects(kbWorkerFixture("market-team", "market-writer")...).Build()
 	enricher := authpkg.NewCREnricher(k8s, "default")

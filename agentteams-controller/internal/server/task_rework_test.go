@@ -10,7 +10,7 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 )
 
-func callTaskRework(h *ProjectHandler, caller *authpkg.CallerIdentity, id, submission string) *httptest.ResponseRecorder {
+func callTaskRework(h *TaskHandler, caller *authpkg.CallerIdentity, id, submission string) *httptest.ResponseRecorder {
 	body, _ := json.Marshal(map[string]string{"submissionId": submission, "note": "QA found an upstream defect", "spec": "Keep the interface and correct rounding"})
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+id+"/rework", strings.NewReader(string(body)))
 	r.SetPathValue("id", id)

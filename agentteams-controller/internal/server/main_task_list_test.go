@@ -9,12 +9,12 @@ import (
 	"testing"
 )
 
-func TestMainTaskIndexIncludesNoProjectAndPlannedChildren(t *testing.T) {
+func TestMainTaskIndexIncludesMainAndPlannedChildren(t *testing.T) {
 	store := ossfake.NewMemory()
-	putProject(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "room_id": "!main:test", "source_room_id": "!source:test", "tasks": []any{map[string]any{"task_id": "a", "status": "assigned", "assigned_to": "worker", "depends_on": []any{}}, map[string]any{"task_id": "b", "status": "planned", "depends_on": []any{"a"}}}})
-	putProject(store, "teams/alpha/shared/tasks/a/meta.json", map[string]any{"task_id": "a", "main_task_id": "main", "status": "submitted"})
-	h := &ProjectHandler{oss: store}
-	tasks, err := h.appendMainTasks(context.Background(), nil, []string{"teams/alpha/shared/projects/"}, nil, "")
+	putTaskRecord(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "room_id": "!main:test", "source_room_id": "!source:test", "tasks": []any{map[string]any{"task_id": "a", "status": "assigned", "assigned_to": "worker", "depends_on": []any{}}, map[string]any{"task_id": "b", "status": "planned", "depends_on": []any{"a"}}}})
+	putTaskRecord(store, "teams/alpha/shared/tasks/a/meta.json", map[string]any{"task_id": "a", "main_task_id": "main", "status": "submitted"})
+	h := &TaskHandler{oss: store}
+	tasks, err := h.listMainTasks(context.Background(), []string{"teams/alpha/shared/tasks/"}, nil, "")
 	if err != nil || len(tasks) != 3 {
 		t.Fatalf("tasks=%+v err=%v", tasks, err)
 	}
@@ -22,10 +22,10 @@ func TestMainTaskIndexIncludesNoProjectAndPlannedChildren(t *testing.T) {
 	for _, task := range tasks {
 		byID[task.TaskID] = task
 	}
-	if byID["a"].Status != "submitted" || byID["b"].Status != "planned" || byID["a"].ParentTaskID != "main" || byID["main"].ProjectID != "" {
+	if byID["a"].Status != "submitted" || byID["b"].Status != "planned" || byID["a"].ParentTaskID != "main" {
 		t.Fatalf("wrong Task projection: %+v", tasks)
 	}
-	hidden, err := h.appendMainTasks(context.Background(), nil, []string{"teams/alpha/shared/projects/"}, map[string]bool{"teams/beta/shared/projects/": true}, "")
+	hidden, err := h.listMainTasks(context.Background(), []string{"teams/alpha/shared/tasks/"}, map[string]bool{"teams/beta/shared/tasks/": true}, "")
 	if err != nil || len(hidden) != 0 {
 		t.Fatal("task index leaked another team's main task")
 	}
@@ -41,7 +41,7 @@ func TestMainTaskIndexClientLimitsAndHints(t *testing.T) {
 			main["workbenches"] = hints
 		}
 		putTask(store, "teams/alpha/shared/tasks/main/meta.json", main)
-		rows, err := h.appendMainTasks(t.Context(), nil, []string{"teams/alpha/shared/projects/"}, nil, "")
+		rows, err := h.listMainTasks(t.Context(), []string{"teams/alpha/shared/tasks/"}, nil, "")
 		if err != nil || len(rows) != 1 || rows[0].Status != "paused" {
 			t.Fatal(rows, err)
 		}
@@ -76,15 +76,15 @@ func TestMainTaskPlanWritesAndMembershipAreProtected(t *testing.T) {
 
 func TestMainTaskIndexUsesCurrentPlanDependenciesAfterReplacement(t *testing.T) {
 	store := ossfake.NewMemory()
-	putProject(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{
+	putTaskRecord(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{
 		"task_id": "main", "task_kind": "main", "status": "in_progress",
 		"tasks": []any{map[string]any{"task_id": "ready", "depends_on": []string{"fix", "recheck"}}},
 	})
-	putProject(store, "teams/alpha/shared/tasks/ready/meta.json", map[string]any{
+	putTaskRecord(store, "teams/alpha/shared/tasks/ready/meta.json", map[string]any{
 		"task_id": "ready", "main_task_id": "main", "status": "completed", "depends_on": []string{"retired-test"},
 	})
-	h := &ProjectHandler{oss: store}
-	tasks, err := h.appendMainTasks(context.Background(), nil, []string{"teams/alpha/shared/projects/"}, nil, "")
+	h := &TaskHandler{oss: store}
+	tasks, err := h.listMainTasks(context.Background(), []string{"teams/alpha/shared/tasks/"}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -30,7 +30,7 @@ func requiresActiveTask(task map[string]json.RawMessage) bool {
 
 // Recovery owns the notification even if the Leader is busy or offline.
 // A retry after a failed receipt write uses the same Matrix transaction.
-func (h *ProjectHandler) reconcilePersistPause(ctx context.Context, key string, body []byte) {
+func (h *TaskHandler) reconcilePersistPause(ctx context.Context, key string, body []byte) {
 	var task map[string]any
 	if json.Unmarshal(body, &task) != nil || !persistPaused(task) {
 		return

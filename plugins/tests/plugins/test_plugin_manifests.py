@@ -61,7 +61,6 @@ EXPECTED_TOOLS = [
     "roomflow",
     "filesync",
     "artifact",
-    "projectflow",
     "task",
 ]
 REQUIRED_KEYS = ("agentteams", "contracts", "tool_schema")

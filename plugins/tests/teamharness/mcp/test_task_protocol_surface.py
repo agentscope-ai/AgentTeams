@@ -47,9 +47,10 @@ def test_only_common_task_protocol_in_stdio_and_direct_calls(tmp_path, monkeypat
     assert len(results) == len(requests)
     names = {tool["name"] for tool in results[0]["tools"]}
     assert "task" in names and "taskflow" not in names
+    assert "projectflow" not in names and "projectflow" not in server.TOOL_SCHEMAS
     if role in {"worker", "remote-member"}:
         assert names == {"health", "filesync", "artifact", "task"}
-        for name in ("projectflow", "build_review_context", "roomflow", "message"):
+        for name in ("build_review_context", "roomflow", "message"):
             assert invoke(name, {"role": "leader", "action": "create_project",
                                  "workspaceDir": str(tmp_path)})["error"] == "forbidden_tool"
     for result in results[1:]:
@@ -61,42 +62,23 @@ def test_only_common_task_protocol_in_stdio_and_direct_calls(tmp_path, monkeypat
 def test_project_dispatch_rejected_before_any_io(tmp_path, monkeypatch, action):
     def unexpected(*args, **kwargs):
         pytest.fail("retired Project dispatch performed IO")
-    for name in ("_pull_project", "_sync_project", "_roomflow", "_write_json"):
+    for name in ("_roomflow", "_write_json"):
         monkeypatch.setattr(server, name, unexpected)
-    actions = server.TOOL_SCHEMAS["projectflow"]["inputSchema"]["properties"]["action"]["enum"]
-    assert not set(actions).intersection({"start_project", "advance_project", "create_quick_project"})
     result = invoke("projectflow", {"action": action, "workspaceDir": str(tmp_path),
                                     "payload": {"projectId": "stage", "dispatchMode": "automatic"}})
-    assert not result["ok"] and "retired" in result["error"]
+    assert not result["ok"] and result["error"] == "unknown_tool"
     assert not list(tmp_path.iterdir())
 
 
 def test_automatic_project_never_partially_accepts_before_dispatch(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "_pull_project", lambda *a: True)
     project = tmp_path / "shared/projects/stage/meta.json"
     server._write_json(project, {"project_id": "stage", "dispatch_mode": "automatic",
                                  "status": "active", "tasks": [{"task_id": "work", "status": "submitted"}]})
     before = project.read_bytes()
     result = invoke("projectflow", {"action": "accept_task_result", "workspaceDir": str(tmp_path),
                                     "payload": {"projectId": "stage", "taskId": "work", "accepted": True}})
-    assert not result["ok"] and "retired" in result["error"]
+    assert not result["ok"] and result["error"] == "unknown_tool"
     assert project.read_bytes() == before and not (tmp_path / "shared/tasks").exists()
-
-
-def test_rejected_dag_replan_preserves_existing_project(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "_pull_project", lambda *a: True)
-    monkeypatch.setattr(server, "_sync_project", lambda *a, **kw: True)
-    tasks = [{"taskId": "build", "parentTaskId": "group"},
-             {"taskId": "test", "parentTaskId": "group", "dependsOn": ["build"]}, {"taskId": "group"}]
-    args = {"workspaceDir": str(tmp_path), "payload": {"projectId": "stage", "tasks": tasks}}
-    assert invoke("projectflow", {**args, "action": "create_project"})["ok"]
-    path = tmp_path / "shared/projects/stage/meta.json"
-    before = path.read_bytes()
-    assert [t["depends_on"] for t in json.loads(before)["tasks"]] == [[], ["build"], []]
-    tasks[0]["dependsOn"] = ["group"]
-    result = invoke("projectflow", {**args, "action": "plan_dag"})
-    assert not result["ok"] and "cycle" in result["error"]
-    assert path.read_bytes() == before
 
 
 def test_report_arguments_are_preserved_without_overriding_explicit_payload():

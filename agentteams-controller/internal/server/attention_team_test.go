@@ -2,13 +2,10 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,7 +29,7 @@ type teamAttentionResp struct {
 	Truncated bool               `json:"truncated"`
 }
 
-func getTeamAttention(t *testing.T, h *ProjectHandler, team, query string) *httptest.ResponseRecorder {
+func getTeamAttention(t *testing.T, h *TaskHandler, team, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(
 		http.MethodGet,
@@ -60,20 +57,20 @@ func decodeTeamAttention(t *testing.T, rec *httptest.ResponseRecorder) teamAtten
 
 // newTeamAttentionHandler builds a handler over a custom StorageClient with
 // the given Teams registered in the fake API server.
-func newTeamAttentionHandler(t *testing.T, o oss.StorageClient, teams ...*v1beta1.Team) *ProjectHandler {
+func newTeamAttentionHandler(t *testing.T, o oss.StorageClient, teams ...*v1beta1.Team) *TaskHandler {
 	t.Helper()
 	objs := make([]runtime.Object, 0, len(teams))
 	for _, tm := range teams {
 		objs = append(objs, tm)
 	}
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(objs...).Build()
-	return NewProjectHandler(k8s, "default", o)
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithRuntimeObjects(objs...).Build()
+	return NewTaskHandler(k8s, "default", o)
 }
 
 // seedTeamAttentionProject writes a project meta plus the given task metas
 // (keyed by task id) under the team's shared prefix.
 func seedTeamAttentionProject(store *ossfake.Memory, team, projectID string, taskIDs []string, teamID string) {
-	putProject(store, "teams/"+team+"/shared/projects/"+projectID+"/meta.json", map[string]any{
+	putTaskRecord(store, "teams/"+team+"/shared/projects/"+projectID+"/meta.json", map[string]any{
 		"project_id": projectID, "title": projectID, "status": "active", "plan_type": "dag", "team_id": teamID,
 		"tasks": func() []any {
 			out := make([]any, 0, len(taskIDs))
@@ -84,7 +81,7 @@ func seedTeamAttentionProject(store *ossfake.Memory, team, projectID string, tas
 		}(),
 	})
 	for _, id := range taskIDs {
-		putProject(store, "teams/"+team+"/shared/tasks/"+id+"/meta.json", map[string]any{
+		putTaskRecord(store, "teams/"+team+"/shared/tasks/"+id+"/meta.json", map[string]any{
 			"task_id": id, "project_id": projectID, "title": id, "status": "active",
 		})
 	}
@@ -97,7 +94,7 @@ func putTaskAttention(store *ossfake.Memory, team, taskID string, extra map[stri
 	for k, v := range extra {
 		meta[k] = v
 	}
-	putProject(store, "teams/"+team+"/shared/tasks/"+taskID+"/meta.json", meta)
+	putTaskRecord(store, "teams/"+team+"/shared/tasks/"+taskID+"/meta.json", meta)
 }
 
 // TestGetTeamAttention_AggregatesAndShape pins the verbatim row contract.
@@ -147,7 +144,7 @@ func TestGetTeamAttention_AggregatesAndShape(t *testing.T) {
 		t.Fatalf("order: %v %v %v", resp.Items[0].TaskID, resp.Items[1].TaskID, resp.Items[2].TaskID)
 	}
 	row := resp.Items[0]
-	if row.TeamID != "alpha-team" || row.ProjectID != "p1" || row.Kind != "approval" ||
+	if row.TeamID != "alpha-team" || row.Kind != "approval" ||
 		row.Question != "Proceed with deploy?" || row.RequestedAt != "2026-11-02T09:00:00Z" ||
 		row.TimeoutAt != "2099-01-01T00:00:00Z" {
 		t.Fatalf("row identity fields: %+v", row)
@@ -158,7 +155,7 @@ func TestGetTeamAttention_AggregatesAndShape(t *testing.T) {
 	if row.ResolvedVia != nil || row.ResolvedBy != nil || row.ResolvedAt != nil || row.Resolution != nil {
 		t.Fatalf("unresolved provenance must be null: %+v", row)
 	}
-	if row.RoomID != "!room-t1:host" || row.URL != "/projects/p1/tasks/t1" {
+	if row.RoomID != "!room-t1:host" || row.URL != "/tasks/t1" {
 		t.Fatalf("room/url: %q %q", row.RoomID, row.URL)
 	}
 	if len(row.Options) != 2 || row.Options[0].Description != "ship it" || row.Options[1].Description != "" {
@@ -187,7 +184,7 @@ func TestGetTeamAttention_AggregatesAndShape(t *testing.T) {
 	data, _ := json.Marshal(row)
 	var wire map[string]any
 	_ = json.Unmarshal(data, &wire)
-	for _, key := range []string{"taskId", "teamId", "projectId", "kind", "question", "options",
+	for _, key := range []string{"taskId", "teamId", "kind", "question", "options",
 		"requestedAt", "timeoutAt", "overdue", "resolved", "resolvedVia", "resolvedBy",
 		"resolvedAt", "resolution", "freeform", "notified", "roomId", "url"} {
 		if _, ok := wire[key]; !ok {
@@ -284,11 +281,11 @@ func TestGetTeamAttention_TeamIsolation(t *testing.T) {
 			"requestedAt": "2026-11-02T09:00:00Z", "resolved": false}},
 	})
 	// A standalone project at the global prefix must never leak into a team read.
-	putProject(store, "shared/projects/p9/meta.json", map[string]any{
+	putTaskRecord(store, "shared/projects/p9/meta.json", map[string]any{
 		"project_id": "p9", "title": "standalone", "status": "active", "plan_type": "dag",
 		"tasks": []any{map[string]any{"task_id": "t9", "title": "t9", "status": "active"}},
 	})
-	putProject(store, "shared/tasks/t9/meta.json", map[string]any{
+	putTaskRecord(store, "shared/tasks/t9/meta.json", map[string]any{
 		"task_id": "t9", "attention": []any{map[string]any{"kind": "decision", "question": "global?",
 			"attempt": 1, "requestedAt": "2026-11-02T09:00:00Z", "resolved": false}},
 	})
@@ -326,7 +323,7 @@ func TestGetTeamAttention_TeamIsolation(t *testing.T) {
 // TestGetTeamAttention_UnknownTeamAndUnreadableProject pins the failure
 // split: unknown team -> 404; a broken project meta is skipped and counted in
 // X-Attention-Skipped while the rest of the team still answers; an
-// infrastructure list failure -> 500 with an error body.
+// infrastructure list failure -> 503 with an error body.
 func TestGetTeamAttention_UnknownTeamAndUnreadableProject(t *testing.T) {
 	store := ossfake.NewMemory()
 	seedTeamAttentionProject(store, "alpha-team", "p1", []string{"t1"}, "alpha-team")
@@ -335,7 +332,7 @@ func TestGetTeamAttention_UnknownTeamAndUnreadableProject(t *testing.T) {
 			"requestedAt": "2026-11-02T09:00:00Z", "resolved": false}},
 	})
 	// p2's meta.json is not JSON at all.
-	_ = store.PutObject(t.Context(), "teams/alpha-team/shared/projects/p2/meta.json", []byte("{not json"))
+	_ = store.PutObject(t.Context(), "teams/alpha-team/shared/tasks/broken/meta.json", []byte("{not json"))
 	h := newTeamAttentionHandler(t, &mcLikeOSS{Memory: store}, team("alpha-team"))
 
 	rec := getTeamAttention(t, h, "alpha-team", "")
@@ -354,10 +351,10 @@ func TestGetTeamAttention_UnknownTeamAndUnreadableProject(t *testing.T) {
 		t.Fatalf("unknown team must be 404, got %d", missing.Code)
 	}
 
-	// Infrastructure-level list failure is a 500, not an empty inbox.
+	// Infrastructure-level list failure is a 503, not an empty inbox.
 	failing := newTeamAttentionHandler(t, &mcLikeOSS{Memory: store, failList: true}, team("alpha-team"))
-	if rec := getTeamAttention(t, failing, "alpha-team", ""); rec.Code != http.StatusInternalServerError {
-		t.Fatalf("list failure must be 500, got %d", rec.Code)
+	if rec := getTeamAttention(t, failing, "alpha-team", ""); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("list failure must be 503, got %d", rec.Code)
 	}
 }
 
@@ -392,95 +389,6 @@ func TestGetTeamAttention_NotifiedLatestAttempt(t *testing.T) {
 		t.Fatalf("recipients/gaps passthrough: %+v", row.Notified)
 	}
 }
-
-// expectedOverdueEvent resolves the contract id_rule independently of the
-// production helpers: fingerprint = sha256(hex) of the ref bytes,
-// event_id = 'ev_' + sha256(joined fields)[:16].
-func expectedOverdueEvent(teamID, projectID, taskID string, attempt int, requestedAt string, auditSeq int) (eventID, fingerprint string) {
-	raw := fmt.Sprintf("%s|%d|%s", taskID, attempt, requestedAt)
-	sum := sha256.Sum256([]byte(raw))
-	fingerprint = hex.EncodeToString(sum[:])
-	joined := strings.Join([]string{
-		teamID, projectID, taskID, "", "SIG-ATTENTION", "attention_overdue", "", fingerprint, "0",
-		fmt.Sprintf("%d", auditSeq),
-	}, "|")
-	idSum := sha256.Sum256([]byte(joined))
-	return "ev_" + hex.EncodeToString(idSum[:])[:16], fingerprint
-}
-
-// TestGetTeamAttention_LazyOverdueEvent pins the S1 overdue half: one read
-// writes the event for an overdue pending item, a second read re-emits
-// idempotently (same key, original object untouched), and the id follows the
-// contract vector.
-func TestGetTeamAttention_LazyOverdueEvent(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "teams/alpha-team/shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "p1", "status": "active", "plan_type": "dag",
-		"team_id": "alpha-team", "audit_seq": 7,
-		"tasks": []any{map[string]any{"task_id": "t1", "title": "t1", "status": "active"}},
-	})
-	putTaskAttention(store, "alpha-team", "t1", map[string]any{
-		"attention": []any{map[string]any{
-			"kind": "approval", "question": "late?", "attempt": 2,
-			"requestedAt": "2026-11-02T08:00:00Z", "timeoutAt": "2020-01-01T00:00:00Z", "resolved": false,
-		}},
-	})
-	h := newTeamAttentionHandler(t, &mcLikeOSS{Memory: store}, team("alpha-team"))
-
-	eventID, fingerprint := expectedOverdueEvent("alpha-team", "p1", "t1", 2, "2026-11-02T08:00:00Z", 7)
-	key := "teams/alpha-team/shared/events/alpha-team/" + eventID + ".json"
-
-	// Nothing emitted before the read.
-	if _, err := store.GetObject(t.Context(), key); err == nil {
-		t.Fatalf("event must not exist before the read")
-	}
-	if rec := getTeamAttention(t, h, "alpha-team", ""); rec.Code != http.StatusOK {
-		t.Fatalf("read: %d %s", rec.Code, rec.Body.String())
-	}
-	first, err := store.GetObject(t.Context(), key)
-	if err != nil {
-		t.Fatalf("overdue event missing at %s: %v", key, err)
-	}
-	var ev signalEvent
-	if err := json.Unmarshal(first, &ev); err != nil {
-		t.Fatalf("event decode: %v", err)
-	}
-	if ev.EventID != eventID || ev.EventType != "SIG-ATTENTION" || !ev.IsSignal ||
-		ev.SourceEvent.Origin != "attention_overdue" || ev.TaskID != "t1" {
-		t.Fatalf("event shape: %+v", ev)
-	}
-	if ev.Ref != fingerprint || ev.Fingerprint != fingerprint {
-		t.Fatalf("ref/fingerprint: %q %q want %q", ev.Ref, ev.Fingerprint, fingerprint)
-	}
-
-	// Second read: idempotent — same key, byte-identical object.
-	if rec := getTeamAttention(t, h, "alpha-team", ""); rec.Code != http.StatusOK {
-		t.Fatalf("second read: %d", rec.Code)
-	}
-	second, err := store.GetObject(t.Context(), key)
-	if err != nil {
-		t.Fatalf("event vanished on re-read: %v", err)
-	}
-	if string(first) != string(second) {
-		t.Fatalf("re-read modified the stored event")
-	}
-	// And exactly one event object for the team, not two.
-	keys, err := store.ListObjects(t.Context(), "teams/alpha-team/shared/events/alpha-team/")
-	if err != nil {
-		t.Fatalf("list events: %v", err)
-	}
-	if len(keys) != 1 {
-		t.Fatalf("want 1 event object, got %d: %v", len(keys), keys)
-	}
-
-	// A resolved item is never swept.
-	if rec := getTeamAttention(t, h, "alpha-team", "?status=all"); rec.Code != http.StatusOK {
-		t.Fatalf("all read: %d", rec.Code)
-	}
-}
-
-// TestGetTeamAttention_Limit pins the ceiling (400 above 1000), the invalid
-// input handling, and the default 200.
 func TestGetTeamAttention_Limit(t *testing.T) {
 	store := ossfake.NewMemory()
 	taskIDs := make([]string, 0, 205)
@@ -587,12 +495,6 @@ func TestGetTeamAttention_TruncatedIndependentOfSkipped(t *testing.T) {
 				"requestedAt": "2026-11-02T09:00:00Z", "resolved": false}},
 		})
 	}
-	// p2 is healthy at the meta level but its only task meta is not JSON:
-	// the project is skipped and counted, contributing no rows.
-	putProject(store, "teams/alpha-team/shared/projects/p2/meta.json", map[string]any{
-		"project_id": "p2", "title": "p2", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
-		"tasks": []any{map[string]any{"task_id": "t9", "title": "t9", "status": "active"}},
-	})
 	_ = store.PutObject(t.Context(), "teams/alpha-team/shared/tasks/t9/meta.json", []byte("{not json"))
 	h := newTeamAttentionHandler(t, &mcLikeOSS{Memory: store}, team("alpha-team"))
 
@@ -693,7 +595,7 @@ func BenchmarkGetTeamAttention(b *testing.B) {
 		b.Fatalf("add v1beta1 scheme: %v", err)
 	}
 	k8s := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(team("bench-team")).Build()
-	h := NewProjectHandler(k8s, "default", counting)
+	h := NewTaskHandler(k8s, "default", counting)
 
 	b.ReportAllocs()
 	b.ResetTimer()

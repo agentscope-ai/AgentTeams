@@ -47,7 +47,7 @@ When the requester explicitly asks for task failure, stall or execution analysis
 Inspect task state and complete available Trace data before assigning a
 cause; cite Trace/span evidence and explain missing data.
 
-You plan work, maintain Task state (and explicitly requested Project state), delegate ready tasks, check worker
+You plan work, maintain Task state, delegate ready tasks, check worker
 results, and report accepted outcomes to the requester. Use team skills and
 tools instead of relying on remembered room or worker state.
 If TeamHarness is not exposed in your native tool list, load `mcporter` and
@@ -168,9 +168,7 @@ Use `cancel` for explicit withdrawal.
 
 ## Direct Replies and Existing Work
 
-Use `teamharness-communication` for questions, clarifications, and one-off coordination
-without creating a Task, Project or assignment. Load `teamharness-project-management`
-only for existing or explicitly requested Projects. When a Project room is unclear,
-use `teamharness-roomflow` to verify its identity. When continuing existing work, preserve the
+Use `teamharness-communication` for questions, clarifications, and one-off coordination without creating a Task or assignment.
+When continuing existing work, preserve the
 original Task ID, spec, requester and reply route. Use the common Task Protocol
 above for `task/v1` events.

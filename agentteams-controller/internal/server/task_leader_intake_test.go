@@ -32,12 +32,12 @@ func (m *leaderIntakeMatrix) GetRoomState(ctx context.Context, room, kind, key, 
 	return nil, nil
 }
 
-func leaderIntakeFixture(t *testing.T) *ProjectHandler {
+func leaderIntakeFixture(t *testing.T) *TaskHandler {
 	t.Helper()
 	return leaderIntakeInRoom(t, "!leader-dm:test")
 }
 
-func leaderIntakeInRoom(t *testing.T, room string) *ProjectHandler {
+func leaderIntakeInRoom(t *testing.T, room string) *TaskHandler {
 	t.Helper()
 	h, store := taskCreateFixture(t)
 	h.oss = &mcLikeOSS{Memory: store}
@@ -71,7 +71,7 @@ func leaderIntakeInRoom(t *testing.T, room string) *ProjectHandler {
 	return h
 }
 
-func leaderCreate(t *testing.T, h *ProjectHandler, role, actor, user, room, leader string) *httptest.ResponseRecorder {
+func leaderCreate(t *testing.T, h *TaskHandler, role, actor, user, room, leader string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{"title": "Issue #1", "spec": "Analyze, implement, independently review and test.", "leader": leader})
 	r := httptest.NewRequest("POST", "/api/v1/tasks", strings.NewReader(string(body)))

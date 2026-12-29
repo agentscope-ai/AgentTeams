@@ -14,7 +14,7 @@ import (
 
 // This fixture models the input of closure: submission and Leader acceptance
 // have already completed. It does not claim to test the acceptance action.
-func taskCompleteFixture(t *testing.T) (*ProjectHandler, *ossfake.Memory, *authpkg.CallerIdentity) {
+func taskCompleteFixture(t *testing.T) (*TaskHandler, *ossfake.Memory, *authpkg.CallerIdentity) {
 	h, store, worker, artifact := taskSubmitFixture(t)
 	body, _ := json.Marshal(map[string]any{"summary": "Accepted report", "artifacts": []string{artifact}})
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/t1/submit", strings.NewReader(string(body)))
@@ -34,7 +34,7 @@ func taskCompleteFixture(t *testing.T) (*ProjectHandler, *ossfake.Memory, *authp
 	return h, store, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}
 }
 
-func callTaskCompleteWithOutputs(t *testing.T, h *ProjectHandler, caller *authpkg.CallerIdentity, report string) *httptest.ResponseRecorder {
+func callTaskCompleteWithOutputs(t *testing.T, h *TaskHandler, caller *authpkg.CallerIdentity, report string) *httptest.ResponseRecorder {
 	t.Helper()
 	main, err := h.coordination.read(t.Context(), "teams/alpha/shared/tasks/main/meta.json")
 	if err != nil {
@@ -53,7 +53,7 @@ func callTaskCompleteWithOutputs(t *testing.T, h *ProjectHandler, caller *authpk
 	return callTaskComplete(h, caller, report, ids...)
 }
 
-func callTaskComplete(h *ProjectHandler, caller *authpkg.CallerIdentity, report string, ids ...string) *httptest.ResponseRecorder {
+func callTaskComplete(h *TaskHandler, caller *authpkg.CallerIdentity, report string, ids ...string) *httptest.ResponseRecorder {
 	input := map[string]any{"report": report}
 	if ids != nil {
 		input["artifacts"] = ids
@@ -326,7 +326,7 @@ func TestTaskRoomCompletionStillRequiresAssignedLeader(t *testing.T) {
 	}
 }
 
-func callForceFinish(h *ProjectHandler, caller *authpkg.CallerIdentity, artifacts ...string) *httptest.ResponseRecorder {
+func callForceFinish(h *TaskHandler, caller *authpkg.CallerIdentity, artifacts ...string) *httptest.ResponseRecorder {
 	body, _ := json.Marshal(map[string]any{"report": "Available findings", "forceFinishReason": "Worker unavailable, C unfinished, report missing", "artifacts": artifacts})
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/main/complete", strings.NewReader(string(body)))
 	r.SetPathValue("id", "main")

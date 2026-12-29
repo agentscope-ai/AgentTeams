@@ -15,7 +15,7 @@ import (
 
 func TestTaskRoomContextUsesScopedTaskRecords(t *testing.T) {
 	store := ossfake.NewMemory()
-	p := newProjectTestHandler(t, store, teamWithRoster("alpha-team"), teamWithRoster("other-team"))
+	p := newTaskTestHandler(t, store, teamWithRoster("alpha-team"), teamWithRoster("other-team"))
 	h := NewTaskRecoveryHandler(p, ServerDeps{})
 	putTask(store, "teams/alpha-team/shared/tasks/main/meta.json", taskMeta(map[string]any{"task_id": "main", "task_kind": "main", "room_id": "!task:test", "status": "in_progress"}))
 	putTask(store, "teams/alpha-team/shared/tasks/child/meta.json", taskMeta(map[string]any{"task_id": "child", "task_kind": "execution", "room_id": "!task:test", "status": "in_progress", "assigned_to": "dev"}))
@@ -54,7 +54,7 @@ func TestTaskRoomContextWithConcurrentAssignments(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := ossfake.NewMemory()
-			p := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+			p := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 			h := NewTaskRecoveryHandler(p, ServerDeps{})
 			putTask(store, "teams/alpha-team/shared/tasks/main/meta.json", taskMeta(map[string]any{"task_id": "main", "task_kind": "main", "room_id": "!task:test"}))
 			for i, status := range tc.statuses {
@@ -83,7 +83,7 @@ func TestTaskRoomContextWithConcurrentAssignments(t *testing.T) {
 
 func TestTaskRoomMessageCannotRepeatPendingTaskTool(t *testing.T) {
 	store := ossfake.NewMemory()
-	p := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	p := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	h := NewTaskRecoveryHandler(p, ServerDeps{})
 	putTask(store, "teams/alpha-team/shared/tasks/main/meta.json", taskMeta(map[string]any{"task_id": "main", "task_kind": "main", "room_id": "!task:test"}))
 	putTask(store, "teams/alpha-team/shared/tasks/child/meta.json", taskMeta(map[string]any{

@@ -140,7 +140,7 @@ func TestWorkerSessionCacheRejectsStaleWritersAndForeignNativeCache(t *testing.T
 func TestWorkerTaskSessionUsesExistingTaskAuthorityAndAssignment(t *testing.T) {
 	f := newMatrixExecutionFixture(t, nil)
 	f.config(2)
-	f.h.recovery.project = newProjectTestHandler(t, f.storage, teamWithRoster("alpha-team"))
+	f.h.recovery.tasks = newTaskTestHandler(t, f.storage, teamWithRoster("alpha-team"))
 	key := "teams/alpha-team/shared/tasks/t1/meta.json"
 	execution := map[string]any{"generation": 8, "instance_id": f.start.InstanceID, "process_id": f.start.ProcessID, "runtime": f.start.Runtime, "state": "active",
 		"checkpoint": json.RawMessage(`{"version":4,"completed_steps":["one"],"remaining_steps":["two"]}`)}

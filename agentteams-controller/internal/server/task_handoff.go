@@ -41,7 +41,7 @@ func taskResultCompleted(task map[string]any) bool {
 	return json.Unmarshal(data, &review) == nil && review.ID != "" && review.Accepted && review.Status == "completed" && review.SubmissionID == task["submission_id"]
 }
 
-func (h *ProjectHandler) directTaskHandoff(r *http.Request, key string, task map[string]any) (bool, error) {
+func (h *TaskHandler) directTaskHandoff(r *http.Request, key string, task map[string]any) (bool, error) {
 	if coordinationString(task, "task_plan_id") == "" || task["decision_class"] == "r1" {
 		return false, nil // Legacy work and explicit human-approval gates keep their existing review contract.
 	}
@@ -56,14 +56,14 @@ func (h *ProjectHandler) directTaskHandoff(r *http.Request, key string, task map
 	return true, nil
 }
 
-func (h *ProjectHandler) projectTaskHandoff(ctx context.Context, key string, child map[string]any) (map[string]any, error) {
+func (h *TaskHandler) projectTaskHandoff(ctx context.Context, key string, child map[string]any) (map[string]any, error) {
 	if !taskResultCompleted(child) || taskHandoffOf(child) == nil {
 		return nil, fmt.Errorf("completed immutable handoff required")
 	}
 	return h.projectTaskOutcome(ctx, key, child, taskOutcome{Status: "completed", SubmissionID: coordinationString(child, "submission_id")})
 }
 
-func (h *ProjectHandler) syncTaskHandoff(ctx context.Context, key string, child map[string]any) (string, taskDispatch, *taskNotificationStatus) {
+func (h *TaskHandler) syncTaskHandoff(ctx context.Context, key string, child map[string]any) (string, taskDispatch, *taskNotificationStatus) {
 	mainKey := path.Join(path.Dir(path.Dir(key)), coordinationString(child, "main_task_id"), "meta.json")
 	main, err := h.projectTaskHandoff(ctx, key, child)
 	projection := "applied"
@@ -81,7 +81,7 @@ func (h *ProjectHandler) syncTaskHandoff(ctx context.Context, key string, child 
 	return projection, dispatch, notification
 }
 
-func (h *ProjectHandler) writeTaskHandoff(w http.ResponseWriter, r *http.Request, key, id, team string, child map[string]any) {
+func (h *TaskHandler) writeTaskHandoff(w http.ResponseWriter, r *http.Request, key, id, team string, child map[string]any) {
 	projection, dispatch, notification := h.syncTaskHandoff(r.Context(), key, child)
 	httputil.WriteJSON(w, 200, struct {
 		Task           taskResource            `json:"task"`

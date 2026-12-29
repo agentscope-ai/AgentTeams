@@ -137,7 +137,7 @@ exec_in_agent() {
         script = RUNNER[RUNNER.index('log "Running integration tests..."'):]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for number in ('02', '15', '17', '21', '23', '27', '100'):
+            for number in ('02', '15', '17', '23', '26', '27', '100'):
                 (root / f'test-{number}-stub.sh').write_text(f'echo run-{number} >> "$TRACE"\n')
             # Helper regressions are run separately, not as numbered scenarios.
             (root / 'test-manager-harness-helpers.sh').write_text('exit 99\n')
@@ -154,13 +154,13 @@ wait_for_session_stable() { echo wait >> "$TRACE"; }
 
     def test_cleanup_last_and_only_conversations_wait(self):
         self.assertEqual(self.run_schedule(0), [
-            'wait', 'run-02', 'wait', 'run-15', 'run-17', 'wait',
-            'run-21', 'run-23', 'run-27', 'run-100',
+            'wait', 'run-02', 'wait', 'run-15', 'run-17', 'run-23',
+            'wait', 'run-26', 'run-27', 'run-100',
         ])
 
     def test_no_llm_has_no_session_waits(self):
         self.assertEqual(self.run_schedule(1), [
-            'run-02', 'run-15', 'run-17', 'run-21', 'run-23', 'run-27', 'run-100',
+            'run-02', 'run-15', 'run-17', 'run-23', 'run-26', 'run-27', 'run-100',
         ])
 
     def test_explicit_filter_is_preserved(self):

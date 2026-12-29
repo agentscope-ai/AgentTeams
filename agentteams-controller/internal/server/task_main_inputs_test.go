@@ -11,7 +11,7 @@ import (
 
 func TestMainAttachmentPreparedAndVersionBound(t *testing.T) {
 	store := ossfake.NewMemory()
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	id := sourceMainTaskID("default", "alpha-team", "leader", "$start")
 	root := "teams/alpha-team/shared/tasks/"
 	key := root + id + "/meta.json"

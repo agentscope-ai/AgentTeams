@@ -77,9 +77,13 @@ func (m *planTestMatrix) JoinRoom(_ context.Context, room, token string) error {
 	return nil
 }
 
-func taskPlanFixture(t *testing.T) (*ProjectHandler, *ossfake.Memory, *authpkg.CallerIdentity, *planTestMatrix) {
+func taskPlanFixture(t *testing.T) (*TaskHandler, *ossfake.Memory, *authpkg.CallerIdentity, *planTestMatrix) {
 	t.Helper()
 	coordination, store := coordinationFixture(t)
+	// This fixture creates its own main task. Keep the unrelated execution record.
+	if err := store.DeleteObject(t.Context(), "teams/alpha/shared/tasks/p1/meta.json"); err != nil {
+		t.Fatal(err)
+	}
 	mx := &planTestMatrix{rooms: map[string]matrix.CreateRoomRequest{}}
 	creds := &service.FileCredentialStore{Dir: t.TempDir()}
 	for worker, token := range map[string]string{"lead-cr": "leader-token", "worker-cr": "worker-token", "second-cr": "second-token"} {
@@ -89,7 +93,7 @@ func taskPlanFixture(t *testing.T) (*ProjectHandler, *ossfake.Memory, *authpkg.C
 	}
 	coordination.deps.MatrixClient = mx
 	coordination.deps.Provisioner = service.NewProvisioner(service.ProvisionerConfig{Matrix: mx, Creds: creds, MatrixDomain: "test"})
-	h := NewProjectHandler(coordination.deps.Client, "default", store)
+	h := NewTaskHandler(coordination.deps.Client, "default", store)
 	h.coordination = coordination
 	coordination.taskNotifications = h
 	h.recovery = NewTaskRecoveryHandler(h, ServerDeps{})
@@ -122,7 +126,7 @@ func planRequest() taskPlanRequest {
 		{ID: "C", Title: "Integrate", AssignedTo: "worker-cr", Spec: "Consume accepted A and B", DependsOn: []string{"B", "A"}},
 	}}
 }
-func callPlan(h *ProjectHandler, caller *authpkg.CallerIdentity, input taskPlanRequest) *httptest.ResponseRecorder {
+func callPlan(h *TaskHandler, caller *authpkg.CallerIdentity, input taskPlanRequest) *httptest.ResponseRecorder {
 	body, _ := json.Marshal(input)
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/main/plan", strings.NewReader(string(body)))
 	r.SetPathValue("id", "main")
@@ -180,13 +184,13 @@ func TestTaskPlanStoresWholeDAGAndDispatchesOnlyReadyNodes(t *testing.T) {
 		data, err := store.GetObject(t.Context(), "teams/alpha/shared/tasks/"+node.TaskID+"/meta.json")
 		if node.ID == "C" {
 			var planned map[string]any
-			if err != nil || json.Unmarshal(data, &planned) != nil || planned["status"] != "planned" || planned["task_notifications"] != nil || node.Status != "planned" || planned["project_id"] != "" {
+			if err != nil || json.Unmarshal(data, &planned) != nil || planned["status"] != "planned" || planned["task_notifications"] != nil || node.Status != "planned" || planned["project_id"] != nil {
 				t.Fatalf("dependent node missing or dispatched early: %s", data)
 			}
 			continue
 		}
 		var child map[string]any
-		if err != nil || json.Unmarshal(data, &child) != nil || child["status"] != "assigned" || child["task_plan_id"] != response.Task.PlanID || child["main_task_id"] != "main" || child["room_id"] != "!planned:test" || child["project_id"] != "" || !strings.Contains(child["spec"].(string), "Original request and acceptance criteria") {
+		if err != nil || json.Unmarshal(data, &child) != nil || child["status"] != "assigned" || child["task_plan_id"] != response.Task.PlanID || child["main_task_id"] != "main" || child["room_id"] != "!planned:test" || child["project_id"] != nil || !strings.Contains(child["spec"].(string), "Original request and acceptance criteria") {
 			t.Fatalf("invalid assignment: %s %v", data, err)
 		}
 	}
@@ -307,16 +311,16 @@ func TestTaskPlanRecoversQueueAdmissionBeforeActivation(t *testing.T) {
 	}
 }
 
-func submitPlannedCandidate(t *testing.T, h *ProjectHandler, store *ossfake.Memory, id, worker, content string, resultStatuses ...string) string {
+func submitPlannedCandidate(t *testing.T, h *TaskHandler, store *ossfake.Memory, id, worker, content string, resultStatuses ...string) string {
 	t.Helper()
 	return submitPlannedWithDelivery(t, h, store, id, worker, content, true, resultStatuses...)
 }
 
-func submitPlannedWithDelivery(t *testing.T, h *ProjectHandler, store *ossfake.Memory, id, worker, content string, deliver bool, resultStatuses ...string) string {
+func submitPlannedWithDelivery(t *testing.T, h *TaskHandler, store *ossfake.Memory, id, worker, content string, deliver bool, resultStatuses ...string) string {
 	return submitPlannedAfterBegin(t, h, store, id, worker, content, deliver, nil, resultStatuses...)
 }
 
-func submitPlannedAfterBegin(t *testing.T, h *ProjectHandler, store *ossfake.Memory, id, worker, content string, deliver bool, afterBegin func(), resultStatuses ...string) string {
+func submitPlannedAfterBegin(t *testing.T, h *TaskHandler, store *ossfake.Memory, id, worker, content string, deliver bool, afterBegin func(), resultStatuses ...string) string {
 	t.Helper()
 	key := "teams/alpha/shared/tasks/" + id + "/meta.json"
 	child, err := h.coordination.read(t.Context(), key)
@@ -377,7 +381,7 @@ func submitPlannedAfterBegin(t *testing.T, h *ProjectHandler, store *ossfake.Mem
 	return result.Task.SubmissionID
 }
 
-func acceptPlannedCandidate(t *testing.T, h *ProjectHandler, caller *authpkg.CallerIdentity, id, submission string) *httptest.ResponseRecorder {
+func acceptPlannedCandidate(t *testing.T, h *TaskHandler, caller *authpkg.CallerIdentity, id, submission string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, _ := json.Marshal(taskReviewRequest{SubmissionID: submission, Note: "Independent business validation passed"})
 	r := httptest.NewRequest(http.MethodPost, "/accept", strings.NewReader(string(body)))
@@ -908,7 +912,7 @@ func TestOverviewRecoveryRunsOncePerMainTask(t *testing.T) {
 	}
 }
 
-func acknowledgePlannedReply(t *testing.T, h *ProjectHandler, store *ossfake.Memory, id string, caller *authpkg.CallerIdentity) {
+func acknowledgePlannedReply(t *testing.T, h *TaskHandler, store *ossfake.Memory, id string, caller *authpkg.CallerIdentity) {
 	t.Helper()
 	key := "teams/alpha/shared/tasks/" + id + "/meta.json"
 	update := func(action string, cp *taskCheckpoint) *taskCheckpoint {

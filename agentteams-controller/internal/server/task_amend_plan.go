@@ -22,7 +22,7 @@ func taskRevisionID(team, id, actor string, input taskAmendRequest) string {
 // amendTaskPlan retires unfinished work without inventing a candidate or review.
 // The same replacement DAG machinery retains history and reconnects consumers.
 // false asks the caller to reread after a competing execution/storage CAS.
-func (h *ProjectHandler) amendTaskPlan(w http.ResponseWriter, r *http.Request, key, team string, body []byte, task, main map[string]any, input taskAmendRequest) bool {
+func (h *TaskHandler) amendTaskPlan(w http.ResponseWriter, r *http.Request, key, team string, body []byte, task, main map[string]any, input taskAmendRequest) bool {
 	caller := authpkg.CallerFromContext(r.Context())
 	revision := taskReview{ID: taskRevisionID(team, coordinationString(task, "task_id"), caller.Username, input), Status: "revision", Actor: "leader:" + caller.Username,
 		Remove: input.Remove, Note: input.Note, ReplacementSpec: input.Spec, ReplacementNodes: input.ReplacementNodes}

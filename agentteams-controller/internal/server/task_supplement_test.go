@@ -33,9 +33,9 @@ func TestSameStepSupplements(t *testing.T) {
 	if err := saveTaskSupplement(ctx, store, "alice", "team", "exec-a", input); err != nil {
 		t.Fatal(err)
 	}
-	old := projectTaskMeta{TaskID: "exec-a", StepID: "Y", AssignedTo: "alice"}
-	current := projectTaskMeta{TaskID: "exec-b", StepID: "Y", AssignedTo: "alice", RevisionOf: "exec-a"}
-	attempts := map[string]taskBeginAttempt{"exec-a": {projectTaskMeta: old}}
+	old := taskIndexNode{TaskID: "exec-a", StepID: "Y", AssignedTo: "alice"}
+	current := taskIndexNode{TaskID: "exec-b", StepID: "Y", AssignedTo: "alice", RevisionOf: "exec-a"}
+	attempts := map[string]taskBeginAttempt{"exec-a": {taskIndexNode: old}}
 	check := func(want string) {
 		t.Helper()
 		got, err := revisionSupplements(ctx, store, "alice", "team", "!r", current, attempts)
@@ -55,7 +55,7 @@ func TestSameStepSupplements(t *testing.T) {
 	current.ReworkOf = "exec-a"
 	check("MARKER\nSECOND")
 	current.ReworkOf = "intermediate"
-	attempts["intermediate"] = taskBeginAttempt{projectTaskMeta: projectTaskMeta{TaskID: "intermediate", StepID: "Y", AssignedTo: "bob", RevisionOf: "exec-a"}}
+	attempts["intermediate"] = taskBeginAttempt{taskIndexNode: taskIndexNode{TaskID: "intermediate", StepID: "Y", AssignedTo: "bob", RevisionOf: "exec-a"}}
 	check("")
 }
 
@@ -75,7 +75,7 @@ func TestBeginReworkedTaskIncludesConfirmedTextOnlyForTheOwner(t *testing.T) {
 	if err := saveTaskSupplement(t.Context(), store, "dev", "alpha-team", "old", input); err != nil {
 		t.Fatal(err)
 	}
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	h.recovery = NewTaskRecoveryHandler(h, ServerDeps{})
 	h.recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
 		return "instance-1", "qwenpaw", nil

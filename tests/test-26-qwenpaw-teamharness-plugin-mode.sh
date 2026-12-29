@@ -1155,13 +1155,13 @@ assert_eq "ok" "${WORKER_RUNTIME_PROJECTION_CHECK}" "Worker applies controller m
 
 LEADER_SKILL_CHECK=$(_workspace_skill_check \
     "${LEADER_CONTAINER}" \
-    "communication,file-sharing,team-coordination,project-management,task-management,mcporter" \
+    "communication,file-sharing,team-coordination,task-management,mcporter" \
     "")
 assert_eq "ok" "${LEADER_SKILL_CHECK}" "Leader API exposes TeamHarness skills without optional WorkerFlow"
 
 WORKER_SKILL_CHECK=$(_workspace_skill_check \
     "${WORKER_CONTAINER}" \
-    "communication,file-sharing,team-coordination,project-management,task-management,mcporter" \
+    "communication,file-sharing,team-coordination,task-management,mcporter" \
     "")
 assert_eq "ok" "${WORKER_SKILL_CHECK}" "Worker API exposes TeamHarness skills without optional WorkerFlow"
 

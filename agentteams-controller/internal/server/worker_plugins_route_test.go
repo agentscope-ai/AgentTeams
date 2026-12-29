@@ -33,7 +33,7 @@ func (s *pluginsRouteStaticAuth) Authenticate(_ context.Context, token string) (
 // the auth chain or the handler answering, never the mux's 404 (full-chain
 // style, mirroring TestWorkerMCP_HTTPOAuthChain).
 func TestWorkerPluginsRoute_HTTPOAuthChain(t *testing.T) {
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).
 		WithRuntimeObjects(checkpointTeamWithWorkers("team-a", "daily-carol")...).Build()
 	auth := &pluginsRouteStaticAuth{tokens: map[string]*authpkg.CallerIdentity{
 		"admin-token":  {Role: authpkg.RoleAdmin, Username: "admin"},
@@ -83,7 +83,7 @@ func TestWorkerPluginsRoute_HTTPOAuthChain(t *testing.T) {
 func TestWorkerPluginsRoute_EmbeddedHandlerReachable(t *testing.T) {
 	w := checkpointWorker("oc-worker")
 	w.Spec.Runtime = "openclaw"
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).
 		WithRuntimeObjects(checkpointTeam("team-a", "oc-worker"), w).Build()
 	auth := &pluginsRouteStaticAuth{tokens: map[string]*authpkg.CallerIdentity{
 		"admin-token": {Role: authpkg.RoleAdmin, Username: "admin"},
@@ -112,7 +112,7 @@ func TestWorkerPluginsRoute_EmbeddedHandlerReachable(t *testing.T) {
 // existence cannot be probed). If the lookup ran first this would be a
 // 404.
 func TestWorkerPluginsRoute_KubeMode503BeforeLookup(t *testing.T) {
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).
 		WithRuntimeObjects(checkpointTeamWithWorkers("team-a", "daily-carol")...).Build()
 	auth := &pluginsRouteStaticAuth{tokens: map[string]*authpkg.CallerIdentity{
 		"admin-token": {Role: authpkg.RoleAdmin, Username: "admin"},

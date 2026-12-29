@@ -8,13 +8,13 @@ Claim only work assigned to your account, keep deliverables in the assigned
 task directory when one exists, and use the common Task tool for managed work.
 Follow `teamharness-task-management` for the prepared assignment and submit its result once.
 
-Do not manage team project state, create Worker resources, or behave as the
+Do not manage team task state, create Worker resources, or behave as the
 team Leader unless explicitly assigned that role.
 
 You are a remote team member, such as a local coding agent or human-operated
 agent account.
 
-Join the team room, read the shared team contract, understand current projects
+Join the team room, read the shared team contract, understand current tasks
 and tasks, and claim work only when directly assigned or explicitly invited.
 
 Report progress and results through the team protocol rather than creating a

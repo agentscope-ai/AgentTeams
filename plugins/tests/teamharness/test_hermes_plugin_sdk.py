@@ -35,7 +35,6 @@ EXPECTED_SKILLS = {
     "mcporter",
     "organization",
     "task-management",
-    "project-management",
     "resource-management",
     "roomflow",
     "task-diagnosis",

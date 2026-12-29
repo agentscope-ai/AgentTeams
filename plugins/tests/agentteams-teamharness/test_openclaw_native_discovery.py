@@ -45,7 +45,6 @@ EXPECTED_SKILL_NAMES = sorted(
         "repository-changes",
         "file-sharing",
         "organization",
-        "project-management",
         "roomflow",
         "team-coordination",
         "task-management",

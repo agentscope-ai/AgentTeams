@@ -52,22 +52,16 @@ func (h *CoordinationHandler) native(ctx context.Context, method, target string,
 	return result, err
 }
 func coordinationScopeID(e coordinationEvent) string {
-	if e.MainTaskID != "" {
-		return e.MainTaskID
-	}
-	return e.ProjectID
+	return e.MainTaskID
 }
 func coordinationPlanPath(e coordinationEvent, file string) string {
-	if e.MainTaskID != "" {
-		return path.Join("teams", e.StorageTeam, "shared/tasks", e.MainTaskID, file)
-	}
-	return path.Join("teams", e.StorageTeam, "shared/projects", e.ProjectID, file)
+	return path.Join("teams", e.StorageTeam, "shared/tasks", e.MainTaskID, file)
 }
 func coordinationClosing(kind string) bool {
-	return kind == "project_ready" || kind == "main_task_ready"
+	return kind == "main_task_ready"
 }
 func coordinationCompleted(kind string) bool {
-	return kind == "project_completed" || kind == "main_task_completed"
+	return kind == "main_task_completed"
 }
 
 // A task may disappear between routing and any subsequent state read,
@@ -108,8 +102,6 @@ func coordinationSession(e coordinationEvent) string {
 		return "coordination-handoff:" + e.ID
 	case "task_assigned":
 		return "coordination-task:" + e.TaskID + ":" + e.DeliveryID + suffix
-	case "project_ready":
-		return "coordination-close:" + e.ProjectID
 	case "main_task_ready":
 		return "coordination-close-task:" + e.MainTaskID + suffix
 	case "task_submitted":
@@ -123,8 +115,8 @@ func coordinationPayload(e coordinationEvent) map[string]any {
 	if e.Kind == "handoff" {
 		original = e.SourceRoute
 	}
-	meta := map[string]any{"room_id": e.RoomID, "sender_id": e.Actor, "agent_matrix_user_id": e.Recipient, "event_id": e.ID, "api_projection": true, "task_id": e.TaskID, "main_task_id": e.MainTaskID, "project_id": e.ProjectID, "teamharness_requester_route": original,
-		"teamharness_coordination": map[string]any{"id": e.ID, "kind": e.Kind, "task_id": e.TaskID, "main_task_id": e.MainTaskID, "project_id": e.ProjectID, "delivery_id": e.DeliveryID, "submission_id": e.SubmissionID, "plan_type": e.PlanType, "dispatch_mode": e.DispatchMode}}
+	meta := map[string]any{"room_id": e.RoomID, "sender_id": e.Actor, "agent_matrix_user_id": e.Recipient, "event_id": e.ID, "api_projection": true, "task_id": e.TaskID, "main_task_id": e.MainTaskID, "teamharness_requester_route": original,
+		"teamharness_coordination": map[string]any{"id": e.ID, "kind": e.Kind, "task_id": e.TaskID, "main_task_id": e.MainTaskID, "delivery_id": e.DeliveryID, "submission_id": e.SubmissionID, "plan_type": e.PlanType, "dispatch_mode": e.DispatchMode}}
 	if e.Kind == "assistant_digest" {
 		meta["assistant_team"] = coordinationString(e.SourceRoute, "team")
 		meta["assistant_manager"] = coordinationString(e.SourceRoute, "manager")
@@ -151,16 +143,10 @@ func coordinationPayload(e coordinationEvent) map[string]any {
 			text += "This task was reopened. Earlier acceptance does not cover the updated work. Use task action get on the main task now and follow nextOffset through every page to review the current results.\n"
 		}
 		text += "Verify the whole original request against accepted results and use the common task tool action complete with your final report. The task system returns the report and accepted artifacts to the original Human conversation using the first dispatch Agent identity. Do not send another notification or return NO_REPLY in place of completing the task."
-	case "project_ready":
-		text = "PROJECT_READY_TO_CLOSE: " + e.ProjectID + "\nEvery execution leaf has been accepted. Verify the complete request from these accepted results, then call projectflow complete_project with projectId and report (your concise final user report). That single operation closes coordinating parents, saves the report, completes the project and notifies the original coordinator. Do not modify accepted artifacts, repeat QA or end with a pending parent.\n" + text
 	case "main_task_completed":
 		meta["teamharness_workflow"] = map[string]any{"type": "MAIN_TASK_COMPLETED", "task_id": e.MainTaskID}
 		meta["teamharness_final_report"] = e.FinalReport
-		text = "MAIN_TASK_COMPLETED: " + e.MainTaskID + "\nReturn the saved accepted final report to the original conversation. Do not poll the optional Project.\n" + text
-	case "project_completed":
-		meta["teamharness_workflow"] = map[string]any{"type": "PROJECT_COMPLETED", "project_id": e.ProjectID}
-		meta["teamharness_final_report"] = e.FinalReport
-		text = "PROJECT_COMPLETED: " + e.ProjectID + "\nThe final state is accepted. Reply with the concise final report; the dispatcher returns it to the original Matrix conversation. Do not send another message or poll.\n" + text
+		text = "MAIN_TASK_COMPLETED: " + e.MainTaskID + "\nReturn the saved accepted final report to the original conversation.\n" + text
 	}
 	user := coordinationString(original, "target_user")
 	if user == "" {
@@ -549,7 +535,7 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 	}
 
 	if d.MatrixEventID == "" {
-		label := map[string]string{"handoff": "已交接", "task_assigned": "已派发", "task_submitted": "已提交，待验收", "main_task_ready": "执行环节已完成，开始总体验收", "main_task_completed": "主任务已完成，正在回报", "project_ready": "执行任务已验收，开始汇总", "project_completed": "已完成，正在回报"}[e.Kind]
+		label := map[string]string{"handoff": "已交接", "task_assigned": "已派发", "task_submitted": "已提交，待验收", "main_task_ready": "执行环节已完成，开始总体验收", "main_task_completed": "主任务已完成，正在回报"}[e.Kind]
 		id, err := h.projectEvent(ctx, e, e.ActorRole, e.ActorName, e.RoomID, e.ID, label+" · "+coordinationLabel(e))
 		if err == nil {
 			d.MatrixEventID = id
@@ -579,7 +565,7 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		return
 	}
 	// A native turn ending is not business acceptance.
-	latestProject, latest, err := h.state(ctx, e)
+	latestMain, latest, err := h.state(ctx, e)
 	if err != nil {
 		d.recordStateReadError(err, "canonical result unavailable")
 		return
@@ -597,9 +583,9 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		d.Error = "review ended without acceptance decision"
 		return
 	}
-	if coordinationClosing(e.Kind) && coordinationString(latestProject, "status") != "completed" {
+	if coordinationClosing(e.Kind) && coordinationString(latestMain, "status") != "completed" {
 		d.Status = "failed"
-		d.Error = "closure turn ended without completing the project"
+		d.Error = "closure turn ended without completing the main task"
 		return
 	}
 	if coordinationCompleted(e.Kind) && d.UserEventID == "" {
@@ -625,12 +611,12 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		return
 	}
 	if e.Kind == "task_submitted" {
-		latestProject, _, readErr := h.state(ctx, e)
+		latestMain, _, readErr := h.state(ctx, e)
 		if readErr != nil {
 			d.recordStateReadError(readErr, "closure state unavailable")
 			return
 		}
-		if err := h.queueClosure(ctx, e, latestProject); err != nil {
+		if err := h.queueClosure(ctx, e, latestMain); err != nil {
 			d.Error = err.Error()
 			return
 		}
@@ -653,11 +639,7 @@ func (h *CoordinationHandler) queueClosure(ctx context.Context, e coordinationEv
 	if !coordinationReady(p) {
 		return nil
 	}
-	kind := "project_ready"
-	if e.MainTaskID != "" {
-		kind = "main_task_ready"
-	}
-	ready, err := h.resolve(ctx, coordinationEvent{Kind: kind, ProjectID: e.ProjectID, MainTaskID: e.MainTaskID}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: e.RecipientName, Team: e.Team})
+	ready, err := h.resolve(ctx, coordinationEvent{Kind: "main_task_ready", MainTaskID: e.MainTaskID}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: e.RecipientName, Team: e.Team})
 	if err != nil {
 		return fmt.Errorf("closure recipient unavailable")
 	}
@@ -680,8 +662,8 @@ func coordinationLabel(e coordinationEvent) string {
 	if e.TaskID != "" {
 		return e.TaskID
 	}
-	if e.ProjectID != "" {
-		return e.ProjectID
+	if e.MainTaskID != "" {
+		return e.MainTaskID
 	}
 	return e.RecipientName
 }
@@ -764,7 +746,7 @@ func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[s
 		}
 	case "task_submitted":
 		caption = "「" + coordinationTaskTitle(e, p) + "」已提交结果，请检查本次提交并验收。"
-	case "project_ready", "main_task_ready":
+	case "main_task_ready":
 		caption = "各项结果都已提交，请核对最终交付。"
 		if e.Protocol == "task/v1" && strings.TrimSpace(e.Handoff) != "" {
 			caption = strings.TrimSpace(e.Handoff)
@@ -796,7 +778,7 @@ func coordinationAssistantText(result map[string]any) string {
 	}
 	return strings.TrimSpace(strings.Join(texts, "\n"))
 }
-func (h *CoordinationHandler) project(ctx context.Context, e coordinationEvent, kind, name, room, txn, text string) (string, error) {
+func (h *CoordinationHandler) publishRoomEvent(ctx context.Context, e coordinationEvent, kind, name, room, txn, text string) (string, error) {
 	content := map[string]any{"msgtype": "m.text", "body": text}
 	if coordinationCompleted(e.Kind) {
 		if user := coordinationString(e.RequesterRoute, "target_user"); strings.HasPrefix(user, "@") {

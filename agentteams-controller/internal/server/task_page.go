@@ -134,10 +134,9 @@ func (h *TaskRoomArchiveHandler) taskRoomStates(ctx context.Context, tasks []tea
 	return states, nil
 }
 
-// Keep each main task and its executions together. Legacy project nodes
-// without a main_task_id retain their own identity.
-func (p taskQuery) page(tasks []teamTask, states map[string]roomLifecycle, skipped int) map[string]any {
-	type key struct{ team, project, id string }
+// Keep a main task and all its steps on the same page.
+func (p taskQuery) page(tasks []teamTask, states map[string]roomLifecycle) map[string]any {
+	type key struct{ team, id string }
 	type group struct {
 		rows              []teamTask
 		archived, deleted bool
@@ -149,7 +148,7 @@ func (p taskQuery) page(tasks []teamTask, states map[string]roomLifecycle, skipp
 		if id == "" {
 			id = t.TaskID
 		}
-		k := key{t.TeamID, t.ProjectID, id}
+		k := key{t.TeamID, id}
 		g := groups[k]
 		if g == nil {
 			g = &group{}
@@ -186,10 +185,10 @@ func (p taskQuery) page(tasks []teamTask, states map[string]roomLifecycle, skipp
 	if more {
 		next = p.from + p.limit
 	}
-	return map[string]any{"tasks": rows, "total": total, "from": p.from, "limit": p.limit, "has_more": more, "next_from": next, "complete": skipped == 0, "skipped_projects": skipped}
+	return map[string]any{"tasks": rows, "total": total, "from": p.from, "limit": p.limit, "has_more": more, "next_from": next, "complete": true}
 }
 
-func (h *ProjectHandler) writeTaskPage(w http.ResponseWriter, r *http.Request, tasks []teamTask, skipped int) {
+func (h *TaskHandler) writeTaskPage(w http.ResponseWriter, r *http.Request, tasks []teamTask) {
 	p, err := parseTaskQuery(r)
 	if err != nil {
 		httputil.WriteError(w, 400, err.Error())
@@ -216,5 +215,5 @@ func (h *ProjectHandler) writeTaskPage(w http.ResponseWriter, r *http.Request, t
 		}
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	httputil.WriteJSON(w, 200, p.page(tasks, states, skipped))
+	httputil.WriteJSON(w, 200, p.page(tasks, states))
 }

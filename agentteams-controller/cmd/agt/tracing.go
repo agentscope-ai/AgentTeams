@@ -56,20 +56,17 @@ func tracingCmd() *cobra.Command {
 	cmd.Short = "Query authorized execution traces by Agent, team, session or task"
 	cmd.Long = "Query execution traces using your Controller identity. Agent filters identify Worker resources, including team Leaders. Without time bounds, queries default to the last 24 hours; session queries cover all time. Results are paginated; use --page and --limit to read additional pages."
 	var team string
-	var related bool
+
 	task := &cobra.Command{
-		Use:   "task <project-id> <task-id>",
+		Use:   "task <main-task-id>",
 		Short: "Read all task turns and observations from Langfuse",
-		Args:  cobra.ExactArgs(2),
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			query := url.Values{}
 			if team != "" {
 				query.Set("team", team)
 			}
-			if related {
-				query.Set("includeRelated", "true")
-			}
-			path := "/api/v1/projects/" + url.PathEscape(args[0]) + "/tasks/" + url.PathEscape(args[1]) + "/traces?" + query.Encode()
+			path := "/api/v1/tasks/" + url.PathEscape(args[0]) + "/traces?" + query.Encode()
 			data, err := NewAPIClient().DoRaw("GET", path)
 			if err != nil {
 				return err
@@ -78,8 +75,7 @@ func tracingCmd() *cobra.Command {
 			return nil
 		},
 	}
-	task.Flags().StringVar(&team, "team", "", "Owning team (required when project IDs are ambiguous)")
-	task.Flags().BoolVar(&related, "related", false, "Include dependency ancestors/descendants and actual causal trace links")
+	task.Flags().StringVar(&team, "team", "", "Owning team (required when task IDs are ambiguous)")
 	cmd.AddCommand(task)
 	cmd.AddCommand(traceListCmd("list", ""), traceListCmd("worker <name>", "worker"), traceListCmd("session <id>", "session"), traceShowCmd())
 	return cmd

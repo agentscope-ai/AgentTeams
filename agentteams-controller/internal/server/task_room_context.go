@@ -28,7 +28,7 @@ func (h *TaskRecoveryHandler) roomTaskBinding(ctx context.Context, room string) 
 	if caller == nil || caller.Team == "" || (caller.Role != authpkg.RoleWorker && caller.Role != authpkg.RoleTeamLeader) {
 		return nil, nil
 	}
-	prefixes, aliases, err := h.project.taskMetaPrefixes(ctx)
+	prefixes, aliases, err := h.tasks.taskMetaPrefixes(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +41,7 @@ func (h *TaskRecoveryHandler) roomTaskBinding(ctx context.Context, room string) 
 		if !callerMatchesStorageTeam(caller, team, aliases) {
 			continue
 		}
-		children, err := h.project.oss.ListObjects(ctx, prefix)
+		children, err := h.tasks.oss.ListObjects(ctx, prefix)
 		if err != nil {
 			return nil, err
 		}
@@ -50,7 +50,7 @@ func (h *TaskRecoveryHandler) roomTaskBinding(ctx context.Context, room string) 
 			if !ok {
 				continue
 			}
-			body, err := h.project.oss.GetObject(ctx, key)
+			body, err := h.tasks.oss.GetObject(ctx, key)
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
@@ -78,7 +78,7 @@ func (h *TaskRecoveryHandler) roomTaskBinding(ctx context.Context, room string) 
 				}
 				binding = &taskRoomBinding{TaskID: id, TeamID: team}
 			} else if (status == "assigned" || status == "in_progress") && taskAssignedTo(task, caller.Username, caller.WorkerName, caller.MatrixUserID) {
-				retired, err := h.project.taskExecutionSuperseded(ctx, key, task)
+				retired, err := h.tasks.taskExecutionSuperseded(ctx, key, task)
 				if err != nil {
 					return nil, err
 				}

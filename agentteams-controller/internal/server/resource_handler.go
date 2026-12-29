@@ -1092,6 +1092,10 @@ func (h *ResourceHandler) UpdateTeam(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "leaderResponsibilities must be at most 4000 characters")
 		return
 	}
+	if req.LeaderName != nil && (strings.TrimSpace(*req.LeaderName) == "" || req.WorkerMembers != nil) {
+		httputil.WriteError(w, http.StatusBadRequest, "leaderName requires a non-empty name and cannot be combined with workerMembers")
+		return
+	}
 	if req.WorkerMembers != nil {
 		if err := h.validateTeamWorkerMembers(r.Context(), name, req.WorkerMembers); err != nil {
 			httputil.WriteError(w, http.StatusBadRequest, err.Error())
@@ -1130,6 +1134,26 @@ func (h *ResourceHandler) UpdateTeam(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.ChannelPolicy != nil {
 			team.Spec.ChannelPolicy = req.ChannelPolicy
+		}
+		// Reapply the role change to the latest membership on every conflict retry.
+		if req.LeaderName != nil {
+			promoted := false
+			for i := range team.Spec.WorkerMembers {
+				member := &team.Spec.WorkerMembers[i]
+				if member.Name == *req.LeaderName {
+					member.Role = "team_leader"
+					promoted = true
+				} else if member.Role == "team_leader" {
+					member.Role = "worker"
+				}
+			}
+			if !promoted {
+				team.Spec.WorkerMembers = append(team.Spec.WorkerMembers, v1beta1.TeamWorkerRef{Name: *req.LeaderName, Role: "team_leader"})
+			}
+			if err := h.validateTeamWorkerMembers(ctx, name, team.Spec.WorkerMembers); err != nil {
+				httputil.WriteError(w, http.StatusBadRequest, err.Error())
+				return
+			}
 		}
 		if req.WorkerMembers != nil {
 			team.Spec.WorkerMembers = req.WorkerMembers

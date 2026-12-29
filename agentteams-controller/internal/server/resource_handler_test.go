@@ -2082,3 +2082,52 @@ func TestNativeMemberPreferences(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateTeamLeaderPreservesMembers(t *testing.T) {
+	team := &v1beta1.Team{ObjectMeta: metav1.ObjectMeta{Name: "alpha", Namespace: "default"}}
+	objects := []client.Object{team}
+	for _, name := range []string{"lead", "dev", "qa", "new"} {
+		objects = append(objects, &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}})
+		if name != "new" {
+			team.Spec.WorkerMembers = append(team.Spec.WorkerMembers, v1beta1.TeamWorkerRef{Name: name, Role: "worker"})
+		}
+	}
+	team.Spec.WorkerMembers[0].Role = "team_leader"
+	c := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithObjects(objects...).Build()
+	h := NewResourceHandler(c, "default", nil, "", nil)
+	for _, tc := range []struct {
+		body, leader string
+		code, count  int
+	}{
+		{`{"leaderName":"lead"}`, "lead", 200, 3},
+		{`{"leaderName":"qa"}`, "qa", 200, 3},
+		{`{"leaderName":"new"}`, "new", 200, 4},
+		{`{"leaderName":"missing"}`, "new", 400, 4},
+		{`{"leaderName":"qa","workerMembers":[]}`, "new", 400, 4},
+		{`{"leaderName":""}`, "new", 400, 4},
+	} {
+		r := httptest.NewRequest(http.MethodPut, "/api/v1/teams/alpha", strings.NewReader(tc.body))
+		r.SetPathValue("name", "alpha")
+		w := httptest.NewRecorder()
+		h.UpdateTeam(w, r)
+		if w.Code != tc.code {
+			t.Fatalf("%s: %d %s", tc.body, w.Code, w.Body)
+		}
+		var got v1beta1.Team
+		if err := c.Get(context.Background(), client.ObjectKeyFromObject(team), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Spec.WorkerMembers) != tc.count {
+			t.Fatalf("%s: %+v", tc.body, got.Spec.WorkerMembers)
+		}
+		for i, name := range []string{"lead", "dev", "qa", "new"}[:tc.count] {
+			role := "worker"
+			if name == tc.leader {
+				role = "team_leader"
+			}
+			if m := got.Spec.WorkerMembers[i]; m.Name != name || m.Role != role {
+				t.Fatalf("%s: %+v", tc.body, m)
+			}
+		}
+	}
+}

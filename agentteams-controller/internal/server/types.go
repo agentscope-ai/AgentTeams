@@ -492,6 +492,7 @@ type CreateTeamRequest struct {
 }
 
 type UpdateTeamRequest struct {
+	LeaderName                   *string                    `json:"leaderName,omitempty"`
 	AllowLeaderPromptEdit        *bool                      `json:"allowLeaderPromptEdit,omitempty"`
 	GitHubRepository             *string                    `json:"githubRepository,omitempty"`
 	LeaderResponsibilities       *string                    `json:"leaderResponsibilities,omitempty"`

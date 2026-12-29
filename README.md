@@ -162,6 +162,8 @@ helm install agentteams agentteams/agentteams \
   --set gateway.publicURL=http://localhost:18080
 ```
 
+For instance, a hosted OpenAI-compatible gateway such as MartLLM would use `credentials.llmBaseUrl=https://api.martllm.com/v1` together with `credentials.defaultModel=deepseek/deepseek-v3.2`.
+
 <details>
 <summary>Using Qwen (通义千问) instead</summary>
 

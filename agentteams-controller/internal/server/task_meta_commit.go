@@ -318,9 +318,12 @@ func serviceReadMayFallBack(err error) bool {
 
 // writeServiceReadFailure answers a failed authoritative service read without
 // consulting legacy storage. A forbidden read is hidden as 404 (the same
-// anti-enumeration shape as a missing task); every other failure is 503.
+// anti-enumeration shape as a missing task); an ACL-hidden read
+// (taskforge.ErrACLHidden) is likewise hidden as 404 so the caller cannot
+// distinguish "exists but not yours" from "not found". Every other failure
+// is 503.
 func writeServiceReadFailure(w http.ResponseWriter, err error, hidden string) {
-	if taskforge.HTTPStatus(err) == http.StatusForbidden {
+	if taskforge.HTTPStatus(err) == http.StatusForbidden || errors.Is(err, taskforge.ErrACLHidden) {
 		httputil.WriteError(w, http.StatusNotFound, hidden)
 		return
 	}

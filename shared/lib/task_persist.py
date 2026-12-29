@@ -58,6 +58,8 @@ class PersistLoop:
         report = {"mode": "observe", "generation": generation, "state": state,
                   "details": {"done": done, "total": len(steps), "digest": digest, "sequence": sequence},
                   "previous": watch.get("fingerprint", ""), "fingerprint": fingerprint}
+        if not row["ready"] and sequence >= 2 and any(step[1] in {"assigned", "in_progress", "blocked"} for step in steps):
+            report["details"]["stalled"] = True
         self.checks.controller("tasks/" + urllib.parse.quote(row["id"], safe="") + "/persist", report)
 
     def run(self):

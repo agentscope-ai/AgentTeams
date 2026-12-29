@@ -19,6 +19,7 @@ import (
 )
 
 type teamTask struct {
+	Views      *[]string       `json:"workbenches,omitempty"`
 	Issue      *executionIssue `json:"execution_issue,omitempty"`
 	Persist    map[string]any  `json:"persist,omitempty"`
 	CanArchive bool            `json:"can_archive,omitempty"`

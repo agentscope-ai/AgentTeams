@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from autonomous_checks import AutonomousChecks
 from task_persist import PersistLoop
-from task_coordination import notification
+from task_coordination import IgnoredNotification, notification
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins/teamharness/mcp/common"))
 import task_cli
@@ -44,7 +44,10 @@ def run():
     checks = AutonomousChecks(sys.argv[3], "lead-cr", Mock(poll=lambda: None), "", lambda: {"status": "ready"})
     checks.is_busy = lambda _: False
     request = checks.controller
-    saved = task_cli.run({"action": "persist", "taskId": "main", "mode": "follow_up", "goal": goal})
+    deadline = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 86400))
+    saved = task_cli.run({"action": "persist", "taskId": "main", "mode": "follow_up", "goal": goal,
+                          "deadline": deadline})
+    assert saved["task"]["persist"]["deadline"] == deadline, saved
     assert saved["ok"] and saved["task"]["persist"]["goal"] == goal, saved
     deliveries = set()
     actions = []
@@ -61,6 +64,13 @@ def run():
         assert notice["status"] == "queued" and notice["event_id"] not in deliveries
         deliveries.add(notice["event_id"])
         packet = request("fixture/send/" + notice["event_id"], {})
+        with patch("task_coordination.time.time", return_value=time.time() + 90000):
+            try:
+                notification(packet, "!task:test", "@lead:test", "@lead:test", fetch=request, event_id="$fixture")
+            except IgnoredNotification as exc:
+                assert "limit reached" in str(exc)
+            else:
+                raise AssertionError("late delivery admitted")
         event = notification(packet, "!task:test", "@lead:test", "@lead:test", fetch=request, event_id="$fixture")
         prepared = task_context.prepare_event(event["meta"]["teamharness_coordination"],
             lambda args: {"task": {"id": task["task_id"], "kind": task["task_kind"],

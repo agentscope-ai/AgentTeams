@@ -10,6 +10,20 @@ import (
 	"sync"
 )
 
+// An explicit empty list disables discovery. Absent hints leave it to the client.
+func taskWorkbenchHints(record map[string]any) *[]string {
+	raw, ok := record["workbenches"]
+	if !ok || raw == nil {
+		return nil
+	}
+	var hints []string
+	data, err := json.Marshal(raw)
+	if err != nil || json.Unmarshal(data, &hints) != nil {
+		return nil
+	}
+	return &hints
+}
+
 // Main-task plans are authoritative Task records, not synthetic Projects.
 // Expand planned children too: they may not have execution records until ready.
 func (h *ProjectHandler) appendMainTasks(ctx context.Context, tasks []teamTask, prefixes []string, accessible map[string]bool, teamFilter string) ([]teamTask, error) {
@@ -102,10 +116,19 @@ func (h *ProjectHandler) appendMainTasks(ctx context.Context, tasks []teamTask, 
 						row.Issue = stalledIssue(record, run)
 					}
 				}
-				if watch := coordinationMap(main, "persist"); parent == "" && watch != nil {
+				if parent == "" {
+					row.Views = taskWorkbenchHints(main)
+				}
+				if watch := persistView(main); parent == "" && watch != nil {
+					row.Status = taskPublicStatus(main)
 					row.Persist = map[string]any{"details": watch["details"]}
 					for _, field := range []string{"mode", "state", "generation", "goal"} {
 						row.Persist[field] = coordinationString(watch, field)
+					}
+					for _, field := range []string{"deadline", "maxTokens", "tokensUsed", "checkedAt"} {
+						if watch[field] != nil {
+							row.Persist[field] = watch[field]
+						}
 					}
 				}
 				if row.CreatedAt == "" {

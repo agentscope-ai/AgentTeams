@@ -313,6 +313,10 @@ func submitPlannedCandidate(t *testing.T, h *ProjectHandler, store *ossfake.Memo
 }
 
 func submitPlannedWithDelivery(t *testing.T, h *ProjectHandler, store *ossfake.Memory, id, worker, content string, deliver bool, resultStatuses ...string) string {
+	return submitPlannedAfterBegin(t, h, store, id, worker, content, deliver, nil, resultStatuses...)
+}
+
+func submitPlannedAfterBegin(t *testing.T, h *ProjectHandler, store *ossfake.Memory, id, worker, content string, deliver bool, afterBegin func(), resultStatuses ...string) string {
 	t.Helper()
 	key := "teams/alpha/shared/tasks/" + id + "/meta.json"
 	child, err := h.coordination.read(t.Context(), key)
@@ -330,6 +334,9 @@ func submitPlannedWithDelivery(t *testing.T, h *ProjectHandler, store *ossfake.M
 	h.BeginTask(w, withCaller(r, caller))
 	if w.Code != 200 {
 		t.Fatalf("begin %s: %d %s", id, w.Code, w.Body.String())
+	}
+	if afterBegin != nil {
+		afterBegin()
 	}
 	r = httptest.NewRequest(http.MethodPost, "/files?name=output.txt&kind=output", strings.NewReader(content))
 	r.SetPathValue("id", id)

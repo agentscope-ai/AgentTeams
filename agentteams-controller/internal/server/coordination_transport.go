@@ -300,7 +300,14 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		d.recordStateReadError(err, "canonical state unavailable")
 		return
 	}
+	if persistPaused(p) && (e.Kind == "task_assigned" || e.Kind == "main_task_ready" || e.Kind == "task_submitted") {
+		return
+	}
 	if e.Kind == "task_persist" && h.taskNotifications != nil {
+		if !persistRunnable(p) || coordinationMap(p, "persist")["delivery"] != e.DeliveryID {
+			d.Status, d.Error = "ignored", ""
+			return
+		}
 		if code, _ := h.taskNotifications.taskExecutionAdmissionFailure(ctx, coordinationPlanPath(e, "meta.json"), p); code != 0 {
 			return
 		}

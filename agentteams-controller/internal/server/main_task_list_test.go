@@ -31,6 +31,32 @@ func TestMainTaskIndexIncludesNoProjectAndPlannedChildren(t *testing.T) {
 	}
 }
 
+func TestMainTaskIndexClientLimitsAndHints(t *testing.T) {
+	h, store, _, _ := taskPlanFixture(t)
+	watch := map[string]any{"mode": "follow_up", "generation": "g", "state": "budget_reached", "deadline": "2030-01-01T00:00:00Z",
+		"maxTokens": 500, "tokensUsed": 512, "pauseEventId": "private"}
+	for _, hints := range [][]string{nil, {}, {"development"}} {
+		main := map[string]any{"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "persist": watch}
+		if hints != nil {
+			main["workbenches"] = hints
+		}
+		putTask(store, "teams/alpha/shared/tasks/main/meta.json", main)
+		rows, err := h.appendMainTasks(t.Context(), nil, []string{"teams/alpha/shared/projects/"}, nil, "")
+		if err != nil || len(rows) != 1 || rows[0].Status != "paused" {
+			t.Fatal(rows, err)
+		}
+		p := rows[0].Persist
+		if p["deadline"] != watch["deadline"] || p["maxTokens"] != float64(500) || p["tokensUsed"] != float64(512) || p["pauseEventId"] != nil {
+			t.Fatal(p)
+		}
+		got, _ := json.Marshal(rows[0].Views)
+		want, _ := json.Marshal(hints)
+		if string(got) != string(want) {
+			t.Fatalf("got %s want %s", got, want)
+		}
+	}
+}
+
 func TestMainTaskPlanWritesAndMembershipAreProtected(t *testing.T) {
 	main := []byte(`{"task_id":"main","task_kind":"main","status":"in_progress"}`)
 	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Team: "alpha"}

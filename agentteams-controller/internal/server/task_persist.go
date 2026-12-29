@@ -26,6 +26,9 @@ func clearPersist(task map[string]any) {
 }
 
 func persistRunnable(task map[string]any) bool {
+	if persistStopped(coordinationMap(task, "persist"), time.Now()) {
+		return false
+	}
 	return task["task_kind"] == "main" && task["task_plan"] != nil && task["persist"] != nil &&
 		(task["status"] == "assigned" || task["status"] == "in_progress" || task["status"] == "submitted") && task["task_cancellation"] == nil
 }
@@ -132,6 +135,8 @@ func persistSteps(task map[string]any) [][]string {
 }
 
 type persistInput struct {
+	Deadline    *time.Time     `json:"deadline,omitempty"`
+	MaxTokens   *int64         `json:"maxTokens,omitempty"`
 	Mode        string         `json:"mode"`
 	Goal        string         `json:"goal"`
 	Generation  string         `json:"generation"`
@@ -178,12 +183,21 @@ func (h *ProjectHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := coordinationMap(task, "persist")
+	paused := persistPaused(task)
+	if in.Generation != "" && p["generation"] != in.Generation {
+		writeError(w, 409, "watch changed")
+		return
+	}
 	now := time.Now().UTC()
+	if (in.Deadline != nil || in.MaxTokens != nil) && in.Mode != "follow_up" {
+		writeError(w, 400, "limits require follow_up")
+		return
+	}
 	wake := false
 	switch {
 	case in.Mode == "off":
-		if in.Generation != "" && p["generation"] != in.Generation {
-			writeError(w, 409, "watch changed")
+		if paused && caller.Role == authpkg.RoleTeamLeader && in.Generation != "" {
+			writeError(w, 409, "scheduled checks cannot resume paused tasks")
 			return
 		}
 		clearPersist(task)
@@ -201,17 +215,59 @@ func (h *ProjectHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "invalid persist configuration")
 			return
 		}
+		if strings.TrimSpace(in.Goal) == "" && paused {
+			in.Goal = coordinationString(p, "goal")
+		}
 		if strings.TrimSpace(in.Goal) == "" {
 			in.Goal = coordinationString(task, "title")
 		}
-		if p["mode"] != in.Mode || p["goal"] != in.Goal {
+		deadline, _ := p["deadline"].(string)
+		budget, _ := nonnegativeMetric(p, "maxTokens")
+		if in.Deadline != nil {
+			deadline = in.Deadline.UTC().Format(time.RFC3339Nano)
+		}
+		if deadline != "" && deadlineExpired(deadline, now) {
+			writeError(w, 400, "provide a future deadline or turn monitoring off first")
+			return
+		}
+		if in.MaxTokens != nil {
+			budget = *in.MaxTokens
+			if budget <= 0 || budget > 9007199254740991 {
+				writeError(w, 400, "maxTokens must be a positive safe integer")
+				return
+			}
+		}
+		if used, ok := nonnegativeMetric(p, "tokensUsed"); ok && budget > 0 && budget <= used {
+			writeError(w, 409, "increase the total budget above reported usage")
+			return
+		}
+		if budget > 0 {
+			if _, err := h.langfuseConfiguration(r.Context()); err != nil {
+				writeError(w, 409, "maxTokens requires Langfuse usage reporting")
+				return
+			}
+		}
+		oldBudget, _ := nonnegativeMetric(p, "maxTokens")
+		if p["mode"] != in.Mode || p["goal"] != in.Goal || coordinationString(p, "deadline") != deadline || budget != oldBudget {
 			clearPersist(task)
 			var nonce [16]byte
 			if _, err := rand.Read(nonce[:]); err != nil {
 				writeError(w, 503, "generation unavailable")
 				return
 			}
-			task["persist"] = map[string]any{"mode": in.Mode, "goal": in.Goal, "generation": hex.EncodeToString(nonce[:]), "state": "pending", "startedAt": now.Format(time.RFC3339), "actor": authzActor(caller)}
+			watch := map[string]any{"mode": in.Mode, "goal": in.Goal, "generation": hex.EncodeToString(nonce[:]), "state": "pending", "startedAt": now.Format(time.RFC3339Nano), "actor": authzActor(caller)}
+			if deadline != "" {
+				watch["deadline"] = deadline
+			}
+			if budget > 0 {
+				watch["maxTokens"] = budget
+				watch["meterFrom"] = watch["startedAt"]
+				if oldBudget > 0 {
+					watch["meterFrom"] = p["meterFrom"]
+					watch["tokensUsed"] = p["tokensUsed"]
+				}
+			}
+			task["persist"] = watch
 		}
 	default:
 		if !persistRunnable(task) || in.Generation == "" || in.Generation != p["generation"] || in.Previous != coordinationString(p, "fingerprint") {
@@ -221,7 +277,8 @@ func (h *ProjectHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 		if !h.taskExecutionAdmission(w, r, key, task) {
 			return
 		}
-		if !validArtifactDigest(in.Fingerprint) || !persistLabel.MatchString(in.State) {
+		if !validArtifactDigest(in.Fingerprint) || !persistLabel.MatchString(in.State) ||
+			in.State == "budget_reached" || in.State == "expired" || in.State == "usage_unavailable" {
 			writeError(w, 400, "invalid observation")
 			return
 		}
@@ -236,15 +293,28 @@ func (h *ProjectHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 			wake = false
 			in.Fingerprint = coordinationString(p, "fingerprint")
 		}
+		if wake && coordinationMap(coordinationMap(task, "task_notifications"), "persist")["status"] == "pending" {
+			writeError(w, 409, "previous notification pending")
+			return
+		}
+		if wake && p["maxTokens"] != nil {
+			h.checkPersistBudget(r.Context(), caller, task, p)
+			if p["state"] == "usage_unavailable" || p["state"] == "budget_reached" {
+				wake = false
+				in.State = coordinationString(p, "state")
+				in.Fingerprint = coordinationString(p, "fingerprint")
+				p["nextProbe"] = now.Add(time.Minute).Format(time.RFC3339Nano)
+			}
+		}
+		if wake && persistStopped(p, time.Now()) {
+			writeError(w, 409, "watch expired")
+			return
+		}
 		if wake {
 			notices := coordinationMap(task, "task_notifications")
 			if notices == nil {
 				notices = map[string]any{}
 				task["task_notifications"] = notices
-			}
-			if coordinationMap(notices, "persist")["status"] == "pending" {
-				writeError(w, 409, "previous notification pending")
-				return
 			}
 			delivery := in.Generation + "-" + now.Format("20060102T150405.000000000")
 			p["delivery"], p["lastWake"] = delivery, now.Format(time.RFC3339)
@@ -267,7 +337,7 @@ func (h *ProjectHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 	}
 	h.settledTaskMu.Lock()
 	// An in-flight recovery listing may predate this change.
-	if in.Mode != "observe" && (p["mode"] != in.Mode || p["goal"] != in.Goal) {
+	if in.Mode != "observe" {
 		h.settledTaskScan++
 	}
 	if h.persistKeys == nil {
@@ -281,6 +351,9 @@ func (h *ProjectHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 	h.settledTaskMu.Unlock()
 	if wake {
 		h.flushTaskNotification(r.Context(), key, "persist")
+	}
+	if paused && !persistPaused(task) && task["task_plan"] != nil {
+		_ = h.reconcileTaskPlan(r.Context(), key)
 	}
 	httputil.WriteJSON(w, 200, map[string]any{"ok": true, "task": publicTaskResource(id, team, task)})
 }

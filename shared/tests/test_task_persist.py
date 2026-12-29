@@ -61,6 +61,20 @@ class PersistTests(unittest.TestCase):
             self.loop.inspect(self.row)
             self.assertNotEqual(later["fingerprint"], self.checks.controller.call_args.args[1]["fingerprint"])
 
+    def test_stall_hint_clears_after_progress(self):
+        self.loop.inspect(self.row)
+        watch = self.row["persist"]
+        for tick in (1, 2):
+            watch.update(self.checks.controller.call_args.args[1])
+            watch["lastWake"] = "1970-01-01T00:00:00Z"
+            with patch.object(persist.time, "time", return_value=tick * 300):
+                self.loop.inspect(self.row)
+            details = self.checks.controller.call_args.args[1]["details"]
+            self.assertEqual(details.get("stalled", False), tick == 2)
+        self.row["steps"][0][1] = "completed"
+        self.loop.inspect(self.row)
+        self.assertNotIn("stalled", self.checks.controller.call_args.args[1]["details"])
+
     def test_no_change_backoff_and_progress_reset(self):
         watch = self.row["persist"]
         self.loop.inspect(self.row)

@@ -307,12 +307,7 @@ func publicTaskResource(id, team string, record map[string]any) taskResource {
 			notices[kind] = taskNotificationStatus{Status: intent.Status, EventID: intent.EventID, Recipient: intent.Recipient}
 		}
 	}
-	var workbenches *[]string
-	if raw, ok := record["workbenches"]; ok {
-		data, _ = json.Marshal(raw)
-		_ = json.Unmarshal(data, &workbenches)
-	}
-	return taskResource{Workbenches: workbenches, Persist: coordinationMap(record, "persist"), HumanApproval: humanReviewState(record), RoomID: coordinationString(record, "room_id"),
+	return taskResource{Workbenches: taskWorkbenchHints(record), Persist: persistView(record), HumanApproval: humanReviewState(record), RoomID: coordinationString(record, "room_id"),
 		Cancellation: cancellation, CancellationProjection: cancellationProjection,
 		RevisionOf: coordinationString(record, "revision_of"), Candidate: publicTaskCandidate(record),
 		PlanID: plan.ID, Nodes: nodes,
@@ -321,7 +316,7 @@ func publicTaskResource(id, team string, record map[string]any) taskResource {
 		CompletionID: completion.ID, ForceFinishReason: completion.ForceFinishReason, Artifacts: completion.Artifacts,
 		ID: id, Team: team,
 		Kind: coordinationString(record, "task_kind"), Title: taskDisplayTitle(record),
-		Status: coordinationString(record, "status"), AssignedTo: coordinationString(record, "assigned_to"),
+		Status: taskPublicStatus(record), AssignedTo: coordinationString(record, "assigned_to"),
 		AssignmentID: coordinationString(record, "notifyTxn"), ParentTaskID: coordinationString(record, "parent_task_id"),
 		MainTaskID: coordinationString(record, "main_task_id"), ProjectID: coordinationString(record, "project_id"),
 		Spec: coordinationString(record, "spec"), Summary: coordinationString(record, "summary"),

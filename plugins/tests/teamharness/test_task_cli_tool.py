@@ -64,6 +64,16 @@ def test_persist_is_leader_only_and_cannot_report_an_observation(monkeypatch):
     goal = "等管理员反馈。\n确认新版本后继续。"
     argv, _ = tool.command({"action": "persist", "taskId": "main", "mode": "follow_up", "goal": goal})
     assert argv[-2:] == ["--goal", goal]
+    limits = {"action": "persist", "taskId": "main", "mode": "follow_up",
+              "deadline": "2030-05-01T00:00:00Z", "maxTokens": 4000}
+    argv, _ = tool.command(limits)
+    assert argv[-4:] == ["--deadline", limits["deadline"], "--max-tokens", "4000"]
+    assert "maxTokens" not in tool.schema("worker")["inputSchema"]["properties"]
+    for value in (True, 0, -2, 1.2, "30"):
+        with pytest.raises(ValueError):
+            tool.command(dict(limits, maxTokens=value))
+    with pytest.raises(ValueError):
+        tool.command(dict(limits, mode="off"))
 
 
 def test_leader_persist_instructions_match_tool_modes(monkeypatch):

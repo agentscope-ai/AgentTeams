@@ -424,7 +424,11 @@ func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, chi
 			return nil, fmt.Errorf("main task plan changed")
 		}
 		if outcome.Status == "completed" || (review != nil && (review.Remove || review.ReplacementSpec != "")) {
-			if status, message := h.taskExecutionAdmissionFailure(ctx, mainKey, main); status != 0 {
+			admit := h.taskExecutionAdmissionFailure
+			if review == nil && outcome.Status == "completed" {
+				admit = h.taskResultAdmissionFailure
+			}
+			if status, message := admit(ctx, mainKey, main); status != 0 {
 				return nil, fmt.Errorf("%s", message)
 			}
 		}

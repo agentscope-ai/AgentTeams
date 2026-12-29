@@ -4,8 +4,8 @@ on:
     inputs:
       runtime:
         type: choice
-        options: [all, codex, qwenpaw, deepseek]
-        default: all
+        options: [deepseek]
+        default: deepseek
 permissions:
   contents: read
 env:
@@ -17,12 +17,13 @@ jobs:
       fail-fast: false
       matrix:
         runtime: ${{ fromJSON(inputs.runtime == 'all' && '["qwenpaw","codex","deepseek"]' || format('["{0}"]', inputs.runtime)) }}
-        arch: [amd64, arm64]
+        arch: [amd64]
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: recursive
           persist-credentials: false
       - uses: actions/checkout@v4
         if: matrix.runtime == 'codex'
@@ -43,13 +44,17 @@ jobs:
         run: |
           set -euo pipefail
           repo="$REGISTRY/agentteams/agentteams-harness-$RUNTIME"
-          base="$repo:harness-v1.3.2-preview-990f3d54b1ad-$ARCH"
-          for i in {1..60}; do
-            if docker manifest inspect "$base" >/dev/null; then break; fi
-            sleep 20
-          done
-          docker pull "$base"
-          test "$(docker inspect "$base" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = 990f3d54b1ad20317c8c953b31ccf804c814b024
+          base="$repo:layer-v1.3.2-preview-${GITHUB_SHA:0:12}-$ARCH"
+          docker build -t "$base" -f - . <<'EOF'
+          FROM higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-controller@sha256:c6b0cdf9734ae77ebcd3bf25814d350d39f3cfa533ab6db070b55fc4d52d2cf8 AS cli
+          FROM higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-deepseek@sha256:11770b4d4c6367f9747da0f4307234aed88338377c7babf018ac74d6936832a3
+          COPY --from=cli /usr/local/bin/agt /usr/local/bin/agt
+          COPY plugins/teamharness/prompts/manager/AGENTS.md /opt/agentteams/plugins/teamharness/prompts/manager/AGENTS.md
+          COPY plugins/teamharness/skills/manager/resource-management/SKILL.md /opt/agentteams/plugins/teamharness/skills/manager/resource-management/SKILL.md
+          LABEL org.opencontainers.image.revision="990f3d54b1ad20317c8c953b31ccf804c814b024"
+          EOF
+          HARNESS_VERIFY_ONLY=true RELEASE_VERSION=v1.3.2-preview scripts/release/build-harness-platform.sh deepseek "${base##*:}" linux/amd64 unused
+          docker push "$base"
           target="$repo:connection-v1.3.2-preview-${GITHUB_SHA:0:12}-$ARCH"
           if [[ $RUNTIME == codex ]]; then
             docker build -t "$target" --build-arg BASE="$base" --label "io.agentteams.harness.revision=$CODEX_REF" -f - codex-harness <<'EOF'

@@ -41,8 +41,8 @@ func (h *WorkerMatrixHandler) GetNativeInput(w http.ResponseWriter, r *http.Requ
 	h.nativeInputView(w, r, name, instance, runtime, input, etag)
 }
 
-func (h *WorkerMatrixHandler) retireNativeContext(r *http.Request, name string, start service.WorkerStart, input *service.WorkerMatrixInput, etag string) (*service.WorkerMatrixInput, string) {
-	if input.Intent == "context" && input.Work == nil {
+func (h *WorkerMatrixHandler) retireNativeInboxInput(r *http.Request, name string, start service.WorkerStart, input *service.WorkerMatrixInput, etag string) (*service.WorkerMatrixInput, string) {
+	if (input.Intent == "context" && input.Work == nil) || input.DigestReceiptID() != "" {
 		// The store preserves pending anchors needed by an outstanding backfill.
 		key := r.PathValue("key")
 		if err := h.store.Retire(r.Context(), name, start, key); err == nil && input.ContentDigest == "" {
@@ -103,7 +103,7 @@ func (h *WorkerMatrixHandler) CommitNativeInput(w http.ResponseWriter, r *http.R
 		return
 	}
 	if receipt := input.NativeCommit; receipt != nil && receipt.Start == start && receipt.NativeRef == request.NativeRef && receipt.NativeDigest == request.NativeDigest {
-		input, etag = h.retireNativeContext(r, name, start, input, etag)
+		input, etag = h.retireNativeInboxInput(r, name, start, input, etag)
 		h.nativeInputView(w, r, name, instance, runtime, input, etag)
 		return
 	}
@@ -129,7 +129,7 @@ func (h *WorkerMatrixHandler) CommitNativeInput(w http.ResponseWriter, r *http.R
 		}
 		return
 	}
-	input, etag = h.retireNativeContext(r, name, start, input, contentETag(body))
+	input, etag = h.retireNativeInboxInput(r, name, start, input, contentETag(body))
 	h.reclaimHistoryAfterNativeReceipt(r.Context(), name, start)
 	// Receipt and index are separate: even an in-flight source receipt retains
 	// its source start, never target execution authority. Re-read the index for

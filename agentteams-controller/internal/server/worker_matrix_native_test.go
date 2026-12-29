@@ -178,3 +178,28 @@ func TestWorkerMatrixNativeContextCanRetireWithoutCompletingMessageWork(t *testi
 		t.Fatal("retiring pending context deleted retained history")
 	}
 }
+
+func TestNativeAssistantDigestRetiresOnlyMatchingInboxReceipt(t *testing.T) {
+	f := newMatrixExecutionFixture(t, nil)
+	messageKey := f.key
+	_, etag, _ := f.h.store.Load(t.Context(), "runtime-alice")
+	event := coordinationEvent{Kind: "assistant_digest", ID: "digest1", RoomID: "!room:test", Actor: "@alice:test", Recipient: "@alice:test"}
+	input := service.WorkerMatrixInput{RoomID: event.RoomID, EventID: "$digest", Intent: "control",
+		Input: service.WorkerMatrixContent{Sender: event.Actor, Type: "m.room.message", Content: map[string]any{"org.agentteams.coordination": matrixCoordinationPayload(event)}}}
+	if _, _, err := f.h.store.Ingest(t.Context(), "runtime-alice", f.start, etag, service.WorkerMatrixConsumer{}, []service.WorkerMatrixInput{input}, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.key = service.WorkerMatrixEventKey(input.RoomID, input.EventID)
+	for _, tc := range []struct {
+		ref   string
+		count int
+	}{{"coordination-assistant:other", 2}, {"coordination-assistant:digest1", 1}, {"coordination-assistant:digest1", 1}} {
+		view := sessionBody(t, f.native("GET", nil, "", ""))
+		body := map[string]any{"instance_id": f.start.InstanceID, "process_id": f.start.ProcessID, "native_ref": tc.ref, "native_digest": strings.Repeat("a", 64)}
+		sessionBody(t, f.native("POST", body, view["etag"].(string), f.start.ProcessID))
+		state, _, err := f.h.store.Load(t.Context(), "runtime-alice")
+		if err != nil || len(state.Pending) != tc.count || state.Pending[0] != messageKey {
+			t.Fatalf("%s pending=%v err=%v", tc.ref, state.Pending, err)
+		}
+	}
+}

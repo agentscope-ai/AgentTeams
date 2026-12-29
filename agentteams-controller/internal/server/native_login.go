@@ -87,9 +87,22 @@ func (s *secureInputs) nativeTarget(ctx context.Context, spec secureInputSpec) (
 	return bindTarget(endpoint, []any{dest.uid, dest.container, obj.GetGeneration()}), dest, nil
 }
 
+// A model or effort update changes the generation after device authorization.
+// Only a status read may follow that change, and only for the same member.
+func (req *secureInput) permitsNativeAction(binding inputBinding, dest nativeDestination, action string) bool {
+	if binding == req.binding {
+		return true
+	}
+	return action == "status" && req.deviceLogin() && req.loginTarget.uid != "" && req.loginTarget == dest && req.binding.endpoint == binding.endpoint
+}
+
+func (req *secureInput) deviceLogin() bool {
+	return req.Provider == "chatgpt-worker" || req.Provider == "chatgpt-manager"
+}
+
 func (s *secureInputs) nativeAction(ctx context.Context, req *secureInput, action, code string) (backend.LoginResult, error) {
 	binding, dest, err := s.nativeTarget(ctx, req.secureInputSpec)
-	if err != nil || binding != req.binding || s.assets.resources.backend == nil {
+	if err != nil || !req.permitsNativeAction(binding, dest, action) || s.assets.resources.backend == nil {
 		return backend.LoginResult{}, errors.New("native target unavailable")
 	}
 	b, err := s.assets.resources.backend.GetWorkerBackend(ctx, "docker")

@@ -32,12 +32,11 @@ import urllib.request
 from mcp.common import refs
 from mcp.common.identity import _canonical_room_id
 from mcp.common.io import _read_json
-from mcp.common.paths import _task_state_path, _workspace_dir, _task_result_path
+from mcp.common.paths import _task_state_path, _workspace_dir
 from mcp.common.payload import _string_list
 from mcp.room.matrix import _matrix_env, _team_leader_matrix_id
 from mcp.room.mention import MATRIX_MENTION_MXID_RE, MATRIX_ROOM_RE, _matrix_content, _matrix_target
 from mcp.transport.route import _reply_route
-from .filesync import _normalize_shared_path
 
 SENSITIVE_ARTIFACT_NAME_RE = re.compile(
     r"(secret|token|cookie|authorization|private[_-]?key|credential|client[_-]?secret)",
@@ -537,9 +536,7 @@ def _resolve_artifact_mentions(
             return [sender]
     task_id = str(task_id or "").strip()
     if task_id:
-        # Lazy import: mcp.lifecycle.taskflow imports this module at top
-        # level, so a top-level import back would be a cycle.
-        from mcp.lifecycle.taskflow import _load_task
+        from mcp.project.records import _load_task
 
         try:
             task = _load_task(arguments, task_id)
@@ -829,68 +826,6 @@ def _artifact(arguments: dict[str, Any], *,
         "artifact": artifact,
         "error": artifact.get("error") or "",
     }
-
-
-def _task_artifact_filename(task_id: str, source_path: str, result_artifact: bool = False) -> str:
-    if result_artifact:
-        suffix = Path(source_path).suffix or ".md"
-        return f"{task_id}-result{suffix}"
-    name = Path(str(source_path).rstrip("/")).name or "artifact"
-    return f"{task_id}-{name}"
-
-
-def _publish_task_artifacts(
-    arguments: dict[str, Any],
-    task: dict[str, Any],
-    task_id: str,
-    deliverables: list[Any],
-    parent_event_id: str = "",
-) -> list[dict[str, Any]]:
-    room_id = str(task.get("room_id") or "")
-    expected_prefix = f"shared/tasks/{task_id}"
-    result_source = task.get("result_path") or f"{expected_prefix}/result.md"
-    # (source, filename, is_result) — the result.md summary is withheld
-    # because the submit_task action sends the completion notification for
-    # it in the same action (its Result line names the file and mentions
-    # the leader); a second @-summary would double-notify the room.
-    artifacts: list[tuple[str, str, bool]] = []
-    try:
-        result_source, result_path = _task_result_path(arguments, task_id, result_source)
-        if result_path.is_file():
-            artifacts.append((result_source, _task_artifact_filename(task_id, result_source,
-                result_artifact=result_source == f"{expected_prefix}/result.md"), True))
-    except ValueError:
-        pass
-    seen = {source for source, _filename, _is_result in artifacts}
-    for item in deliverables:
-        source = str(item or "").strip()
-        if not source:
-            continue
-        try:
-            normalized, is_directory = _normalize_shared_path(source, "stat")
-            seen_key = normalized.rstrip("/") + ("/" if is_directory else "")
-        except ValueError:
-            seen_key = source
-        if seen_key in seen:
-            continue
-        seen.add(seen_key)
-        artifacts.append((source, _task_artifact_filename(task_id, source), False))
-    return [
-        _publish_workspace_artifact(
-            arguments,
-            room_id=room_id,
-            source_path=source,
-            filename=filename,
-            expected_prefix=expected_prefix,
-            parent_event_id=parent_event_id,
-            summary="" if is_result else None,
-            task_id=task_id,
-        )
-        for source, filename, is_result in artifacts
-    ]
-
-
-refs.define("_publish_task_artifacts", _publish_task_artifacts)
 
 
 def _project_artifact_room(project: dict[str, Any], task: dict[str, Any]) -> str:

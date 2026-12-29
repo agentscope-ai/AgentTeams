@@ -276,26 +276,22 @@ Dir.mktmpdir("teamharness-projectflow-") do |dir|
         raise AssertionError(f"project artifact missing parent event reference: {project_artifact!r}")
     if not matrix["uploads"] or matrix["uploads"][-1].get("filename") != "matrix-dm-project-project-result.md":
         raise AssertionError(f"project result upload missing: {matrix['uploads']!r}")
-    project_file_record = matrix["events"][-2]
+    project_file_record = matrix["events"][-1]
     project_file_event = project_file_record["content"]
-    if project_file_event.get("msgtype") != "m.file" or project_file_event.get("body") != "matrix-dm-project-project-result.md":
+    if project_file_event.get("msgtype") != "m.file" or project_file_event.get("filename") != "matrix-dm-project-project-result.md":
         raise AssertionError(f"project result event mismatch: {project_file_event!r}")
     if project_file_event.get("m.relates_to") != {"rel_type": "com.agentteams.attachment", "event_id": "$project-parent"}:
         raise AssertionError(f"project result event missing attachment relation: {project_file_event!r}")
     if not project_file_event.get("url") or not (project_file_event.get("info") or {}).get("size"):
         raise AssertionError(f"project result event missing file metadata: {project_file_event!r}")
-    # Every publish is followed by an @-summary text event (MSC3952). Here no
-    # sender is resolvable (no room-event lookup), so it is plain text.
-    project_summary_record = matrix["events"][-1]
-    project_summary_event = project_summary_record["content"]
-    if project_summary_event.get("msgtype") != "m.text" or "已发布" not in project_summary_event.get("body", ""):
+    # Captions and mentions are carried on the file event itself.
+    project_summary_event = project_file_event
+    if project_summary_event.get("msgtype") != "m.file" or "已发布" not in project_summary_event.get("body", ""):
         raise AssertionError(f"project result summary event mismatch: {project_summary_event!r}")
     if "matrix-dm-project-project-result.md" not in project_summary_event.get("body", ""):
         raise AssertionError(f"project result summary must name the file: {project_summary_event!r}")
     if "m.mentions" in project_summary_event:
         raise AssertionError(f"unresolvable sender must not carry m.mentions: {project_summary_event!r}")
-    if project_summary_record["txn"] != project_file_record["txn"] + "-summary":
-        raise AssertionError(f"summary txn must derive from the file txn: {project_summary_record['txn']!r}")
 
     context_project = payload({
         "action": "create_project",
@@ -355,10 +351,10 @@ Dir.mktmpdir("teamharness-projectflow-") do |dir|
         raise AssertionError(f"context project result was not published: {context_accepted!r}")
     if context_artifacts[0].get("parentEventId") != "$context-project-parent":
         raise AssertionError(f"context project result did not infer parent event: {context_accepted!r}")
-    context_project_file_event = matrix["events"][-2]["content"]
+    context_project_file_event = matrix["events"][-1]["content"]
     if context_project_file_event.get("m.relates_to") != {"rel_type": "com.agentteams.attachment", "event_id": "$context-project-parent"}:
         raise AssertionError(f"context project result event missing attachment relation: {context_project_file_event!r}")
-    if matrix["events"][-1]["content"].get("msgtype") != "m.text":
+    if matrix["events"][-1]["content"].get("msgtype") != "m.file":
         raise AssertionError(f"context project result summary event missing: {matrix['events'][-1]!r}")
 
     deferred_project = payload({
@@ -442,10 +438,10 @@ Dir.mktmpdir("teamharness-projectflow-") do |dir|
     artifact_payload = report_artifact.get("artifact") or {}
     if artifact_payload.get("parentEventId") != report["messageId"]:
         raise AssertionError(f"report artifact parent should be report message id: {report_artifact!r}")
-    report_file_event = matrix["events"][-2]["content"]
+    report_file_event = matrix["events"][-1]["content"]
     if report_file_event.get("m.relates_to") != {"rel_type": "com.agentteams.attachment", "event_id": report["messageId"]}:
         raise AssertionError(f"report artifact Matrix relation mismatch: {report_file_event!r}")
-    if matrix["events"][-1]["content"].get("msgtype") != "m.text":
+    if matrix["events"][-1]["content"].get("msgtype") != "m.file":
         raise AssertionError(f"report artifact summary event missing: {matrix['events'][-1]!r}")
 
     duplicate_explicit = payload({
@@ -454,105 +450,6 @@ Dir.mktmpdir("teamharness-projectflow-") do |dir|
     })
     if duplicate_explicit.get("ok") or "project already exists" not in duplicate_explicit.get("error", ""):
         raise AssertionError(f"explicit project id collision should be rejected: {duplicate_explicit!r}")
-
-    quick = payload({
-        "action": "create_quick_project",
-        "payload": {
-            "title": "Write Readiness Note",
-            "source": "matrix",
-            "requester": "@admin:example.test",
-            "assignedTo": "@worker-a:example.test",
-            "roomId": "!team:example.test",
-            "spec": "Write one concise readiness note.",
-            "replyRoute": {
-                "channel": "matrix",
-                "targetUser": "@admin:example.test",
-                "targetSession": "!team:example.test",
-            },
-        },
-    })
-    if not quick.get("ok"):
-        raise AssertionError(f"create_quick_project failed: {quick!r}")
-    quick_project = quick["project"]
-    quick_task = quick["task"]
-    if quick_project["project_id"] != "write-readiness-note-20260605-112233":
-        raise AssertionError(f"quick project id mismatch: {quick!r}")
-    if quick_project.get("mode") != "quick" or quick_project.get("plan_type") != "dag":
-        raise AssertionError(f"quick project should be quick DAG: {quick!r}")
-    if quick_task["task_id"] != "write-readiness-note-20260605-112233-01":
-        raise AssertionError(f"quick task id mismatch: {quick!r}")
-    if quick_task.get("status") != "assigned" or quick_project["tasks"][0].get("status") != "assigned":
-        raise AssertionError(f"quick project task should be assigned: {quick!r}")
-    if quick.get("synced") is not True:
-        raise AssertionError(f"quick project did not sync task dir: {quick!r}")
-    quick_spec_path = pathlib.Path("#{workspace}") / "shared/tasks/write-readiness-note-20260605-112233-01/spec.md"
-    if quick_spec_path.read_text(encoding="utf-8").strip() != "Write one concise readiness note.":
-        raise AssertionError("quick task spec was not written")
-    quick_meta_path = pathlib.Path("#{workspace}") / "shared/tasks/write-readiness-note-20260605-112233-01/meta.json"
-    quick_legacy_state_path = pathlib.Path("#{workspace}") / "shared/tasks/write-readiness-note-20260605-112233-01/task.json"
-    if not quick_meta_path.exists():
-        raise AssertionError(f"quick task meta.json was not written: {quick_meta_path}")
-    if quick_legacy_state_path.exists():
-        raise AssertionError(f"task.json should not be written: {quick_legacy_state_path}")
-    quick_meta = json.loads(quick_meta_path.read_text(encoding="utf-8"))
-    if quick_meta.get("room_id") != "!team:example.test" or quick_meta.get("project_id") != quick_project["project_id"]:
-        raise AssertionError(f"quick task meta mismatch: {quick_meta!r}")
-    if quick_meta.get("task_title") != "Write Readiness Note":
-        raise AssertionError(f"quick task meta missing console task_title: {quick_meta!r}")
-    if quick_meta.get("assigned_to") != "@worker-a:example.test" or not quick_meta.get("assigned_at"):
-        raise AssertionError(f"quick task meta missing console assignment fields: {quick_meta!r}")
-
-    external_quick = payload({
-        "action": "create_quick_project",
-        "payload": {
-            "projectId": "external-quick-project",
-            "title": "External Quick Project",
-            "source": "dingtalk",
-            "requester": "dingtalk:sender_003:cccccccc",
-            "assignedTo": "@worker-a:example.test",
-            "roomId": "room:!team:example.test",
-            "spec": "Should require a dedicated task room.",
-        },
-    })
-    if external_quick.get("ok") or "dedicated task room" not in external_quick.get("error", ""):
-        raise AssertionError(f"external quick project with team room should fail: {external_quick!r}")
-    external_quick_ok = payload({
-        "action": "create_quick_project",
-        "payload": {
-            "projectId": "external-quick-project-ok",
-            "title": "External Quick Project OK",
-            "source": "dingtalk",
-            "requester": "dingtalk:sender_003:cccccccc",
-            "assignedTo": "@worker-a:example.test",
-            "roomId": "room:!task-room:example.test",
-            "spec": "Use the dedicated assignment room.",
-        },
-    })
-    if not external_quick_ok.get("ok") or external_quick_ok["task"].get("room_id") != "room:!task-room:example.test":
-        raise AssertionError(f"external quick project with dedicated room failed: {external_quick_ok!r}")
-    resolved_external_quick = payload({
-        "action": "resolve_project",
-        "payload": {"taskId": external_quick_ok["task"]["task_id"]},
-    })
-    if resolved_external_quick.get("replyRoute") != external_quick_ok["project"].get("reply_route"):
-        raise AssertionError(f"resolve_project lost external quick reply route: {resolved_external_quick!r}")
-    if resolved_external_quick.get("sourceRoomId") != "cccccccc":
-        raise AssertionError(f"resolve_project lost external quick sourceRoomId: {resolved_external_quick!r}")
-
-    resolved_quick = payload({
-        "action": "resolve_project",
-        "payload": {"taskId": quick_task["task_id"]},
-    })
-    if not resolved_quick.get("ok"):
-        raise AssertionError(f"resolve_project from taskId failed: {resolved_quick!r}")
-    if resolved_quick["project"]["project_id"] != quick_project["project_id"]:
-        raise AssertionError(f"resolve_project returned wrong project: {resolved_quick!r}")
-    if resolved_quick.get("task", {}).get("task_id") != quick_task["task_id"]:
-        raise AssertionError(f"resolve_project returned wrong task: {resolved_quick!r}")
-    if resolved_quick.get("replyRoute") != quick_project.get("reply_route"):
-        raise AssertionError(f"resolve_project lost reply route: {resolved_quick!r}")
-    if resolved_quick.get("planType") != "dag":
-        raise AssertionError(f"resolve_project lost plan type: {resolved_quick!r}")
 
     created_from_string_payload = payload({
         "action": "create_project",
@@ -774,6 +671,9 @@ Dir.mktmpdir("teamharness-projectflow-") do |dir|
 
     # C-1 negative case: a cancelled task must never masquerade as a
     # successful delivery (the TC-05 shape the completion gate removed).
+    cancelled_project = payload({"action": "create_project", "payload": {"projectId": "cancelled-gate-project", "title": "Cancelled work"}})
+    if not cancelled_project.get("ok"):
+        raise AssertionError(f"cancelled fixture creation failed: {cancelled_project!r}")
     cancelled_plan = payload({
         "action": "plan_dag",
         "payload": {
@@ -979,9 +879,6 @@ Dir.mktmpdir("teamharness-projectflow-") do |dir|
 
   result = JSON.parse(stdout)
   commands = log_path.read.lines.map(&:strip)
-  fail!("create_quick_project did not push task dir: #{commands.inspect}") unless commands.include?(
-    "mirror #{workspace}/shared/tasks/write-readiness-note-20260605-112233-01/ mock/shared/tasks/write-readiness-note-20260605-112233-01/ --overwrite"
-  )
 
   puts JSON.pretty_generate(result.merge("mcCommands" => commands))
 end

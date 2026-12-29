@@ -608,7 +608,7 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps, *,
     api_coordination = bool(os.getenv("TEAMHARNESS_COORDINATION_URL", "").strip()) and not standalone_worker
     if api_coordination:
         if _message_type(arguments) in SELF_TRIGGER_MESSAGE_TYPES:
-            return {"ok": False, "error": "API coordination does not dispatch through Matrix; use projectflow start_project or taskflow delegate_task"}
+            return {"ok": False, "error": "API coordination does not dispatch through Matrix; use the common task tool to create or plan work"}
         content["org.agentteams.progress_only"] = True
     coordinator_route = arguments.get("coordinatorReplyRoute")
     if manager_handoff:

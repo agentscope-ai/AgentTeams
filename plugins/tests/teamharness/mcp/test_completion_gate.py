@@ -252,17 +252,6 @@ def test_invalid_initial_plan_does_not_create_project(tmp_path):
     assert not (tmp_path / "shared/projects" / PROJECT_ID / "meta.json").exists()
 
 
-def test_check_task_returns_spec_and_report_in_one_response(tmp_path):
-    task_id = TASK_IDS[0]
-    _write_task_meta(tmp_path, task_id, "submitted", deliverables=[f"shared/tasks/{task_id}/result.md"])
-    _write_result(tmp_path, task_id)
-    (tmp_path / "shared/tasks" / task_id / "spec.md").write_text("Acceptance criteria.")
-    result = _tool_payload("taskflow", {"role": "leader", "action": "check_task", "workspaceDir": str(tmp_path), "payload": {"taskId": task_id}})
-    assert result["effective"] is True
-    assert result["spec"] == "Acceptance criteria."
-    assert result["report"] == "Delivered."
-
-
 def test_acceptance_returns_next_ready_nodes_without_another_query(tmp_path, monkeypatch):
     first, second = TASK_IDS
     _write_project(tmp_path, [_task_node(first, "submitted"), {**_task_node(second, "planned"), "depends_on": [first]}])

@@ -38,7 +38,6 @@ SIGNAL_CONTRACT_PATH = (
 _SIGNAL_EMITTERS: dict[str, tuple[str, str, str]] = {
     # emitter -> (source_event, event_type, origin); must match the contract
     # rows' source_events / event_type / the schema origin enum.
-    "submit_task": ("task_submitted", "SIG-COMPLETE", "submit"),
     "accept_task_result": ("task_accepted", "SIG-COMPLETE", "submit"),
     "record_loop_iteration": ("loop_iteration_finished", "SIG-DECISION", "decision_lock"),
     "record_loop_iteration:review": ("loop_review_verdict", "SIG-VERDICT", "critic_verdict"),

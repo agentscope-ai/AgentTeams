@@ -310,31 +310,6 @@ def _write_task_workspace(workspace: Path, task_id: str) -> dict[str, Any]:
     }
 
 
-def test_task_result_md_skips_summary_but_deliverables_notify(
-    matrix: _MatrixState,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """submit_task's completion notification already names result.md and
-    mentions the leader in the same action: result.md must not add a
-    second @-summary, while extra deliverables keep the standard one."""
-    task = _write_task_workspace(tmp_path, "mention-task-02")
-    results = server._publish_task_artifacts(
-        {"workspaceDir": str(tmp_path)},
-        task,
-        "mention-task-02",
-        ["shared/tasks/mention-task-02/notes.md"],
-        "",
-    )
-    assert [result["status"] for result in results] == ["published", "published"]
-
-    assert len(matrix.events) == 2
-    assert matrix.events[0]["content"]["msgtype"] == "m.file"  # result.md file
-    assert matrix.events[1]["content"]["msgtype"] == "m.file"  # notes.md file
-    assert "notes.md" not in matrix.events[0]["content"]["body"]
-    assert "已发布" in matrix.events[1]["content"]["body"]
-
-
 def test_project_result_md_summary_skipped_when_completion_event(
     matrix: _MatrixState,
     tmp_path: Path,

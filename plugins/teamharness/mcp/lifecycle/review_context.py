@@ -76,7 +76,7 @@ def _review_signals(workspace_dir: Path, team: str, task_id: str) -> list[dict[s
 def _review_artifacts(arguments: dict[str, Any], task_id: str) -> list[str]:
     """Artifact refs for one task, from its task meta: the declared
     deliverables plus result_path. Only workspace-relative paths under
-    shared/tasks/{task_id}/ (the same invariant submit_task validates)
+    shared/tasks/{task_id}/
     are kept; anything else is filtered out of the review context."""
     prefix = f"shared/tasks/{task_id}"
     task = _read_json(_task_state_path(arguments, task_id))

@@ -65,7 +65,7 @@ python_test = <<~PY
   }})
   if json.loads(denied["result"]["content"][0]["text"]).get("error") != "forbidden_action":
       raise AssertionError("Manager must not emit Leader self-triggers")
-  for tool in ("projectflow", "taskflow", "roomflow"):
+  for tool in ("projectflow", "roomflow"):
       denied = handle_request({"id": 5, "method": "tools/call", "params": {
           "name": tool, "arguments": {"action": "list", "role": "leader"},
       }})

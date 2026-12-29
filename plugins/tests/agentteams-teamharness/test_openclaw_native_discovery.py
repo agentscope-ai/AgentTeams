@@ -37,11 +37,12 @@ EXPECTED_VERSION = os.environ.get("OPENCLAW_EXPECTED_VERSION", "")
 # OpenClaw slugs a plugin skill as "<plugin-name>-<dir>". Two of our skills
 # collide with names OpenClaw already bundles ("find-skills", "mcporter"), and
 # the runtime de-duplicates by skill name, so those two surface under their
-# bare names; the other eight carry the "teamharness-" prefix. All ten must be
+# bare names; the others carry the "teamharness-" prefix. All listed skills must be
 # enumerated - that is the acceptance criterion.
 EXPECTED_SKILL_NAMES = sorted(
     [f"teamharness-{name}" for name in (
         "communication",
+        "repository-changes",
         "file-sharing",
         "organization",
         "project-management",

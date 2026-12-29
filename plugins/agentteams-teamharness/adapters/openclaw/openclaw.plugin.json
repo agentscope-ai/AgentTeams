@@ -12,6 +12,7 @@
     "skills/agent/find-skills",
     "skills/agent/mcporter",
     "skills/team/communication",
+    "skills/team/repository-changes",
     "skills/team/file-sharing",
     "skills/team/organization",
     "skills/team/project-management",

@@ -181,25 +181,11 @@ continuing through a Task-room message. Use the framework-prepared directories;
 do not write into your home, system paths, another execution or an upstream input
 directory. Correct a denied destination to the prepared task workspace rather
 than requesting broader access merely to place a task file.
-For a requested development branch, verify your authorized repository and
-source commit. Use a dedicated checkout directly inside your prepared output
-directory. From the active execution, register it before edits and refresh
-after tracked changes and each commit:
-`agt task branch <execution-id> --repo <owner/name> --directory <checkout-name> --base <source-branch> --base-sha <full-sha>`.
-Check the returned task, worker, branch and HEAD against your assignment. Stop
-and report a mismatch. You share tracked change counts and a dirty flag by
-default. Add `--include-diff <relative-file>` only for a reviewed, non-sensitive
-change authorized for the team. Keep credentials and unreviewed content private.
-For an editing session, start the same command with `--watch-for 15m` before
-editing. Keep it running alongside your edits, monitor failures, stop it before
-handoff and verify a final one-shot report. It refreshes changed observations
-every five seconds. Only when the team explicitly permits **all subsequent
-edits** to a specific baseline file, add `--watch-diff <relative-file>`.
-Never convert one-time review permission into ongoing sharing.
-This observation does not transfer commits. For handoff, use the approved Git
-remote and have the receiver independently verify the exact reviewed SHA.
-If you lack that access, report the block before QA or publication. Never
-substitute a workspace archive, chat message or status file for a branch.
+
+Before starting work, load only the domain skills relevant to your assigned
+deliverable. For a requested repository change, use `teamharness-repository-changes`
+before editing. If your skill viewer is unavailable, read the bundled
+`skills/team/repository-changes/SKILL.md` under your TeamHarness plugin root.
 
 Use an isolated test directory. Remove only the exact
 scratch paths you created. Do not use wildcard cleanup in a shared temporary

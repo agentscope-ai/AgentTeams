@@ -31,6 +31,7 @@ def test_packaged_manager_and_leader_can_load_shared_diagnosis(tmp_path, monkeyp
     assert (manager_root / "task-diagnosis/SKILL.md").read_bytes() == expected
     assert b"agt monitoring" in expected and b"agt logs" in expected
     assert not (manager_root / "task-execution").exists()
+    assert not (manager_root / "repository-changes").exists()
     monkeypatch.setenv("AGENTTEAMS_AGENT_ROLE", "leader")
     assert (plugin._skill_dir() / "task-diagnosis/SKILL.md").read_bytes() == expected
     leader = (source / "prompts/agent/leader.md").read_text().strip()
@@ -76,6 +77,9 @@ if sys.argv[1:2] == ['build'] or sys.argv[1:3] == ['buildx', 'build']:
     assert not Path('agentteams-controller/plugins/agentteams-matrix-channel').exists()
     assert not Path('agentteams-controller/plugins/agentteams-teamharness').exists()
     assert not Path('agentteams-controller/plugins/tests').exists()
+    for role in ['team-leader-agent', 'worker-agent', 'hermes-worker-agent', 'openhuman-worker-agent', 'copaw-worker-agent']:
+        skills = Path('agentteams-controller/agent') / role / 'skills'
+        assert (skills / 'repository-changes/SKILL.md').read_bytes() == (public / 'skills/team/repository-changes/SKILL.md').read_bytes()
     for template in ['worker-agent', 'hermes-worker-agent', 'openhuman-worker-agent', 'copaw-worker-agent']:
         skills = Path('agentteams-controller/agent') / template / 'skills'
         for retired in ['task-progress', 'project-participation', 'task-management']:

@@ -1,0 +1,35 @@
+{
+  "cases": {
+    "append": "TestLeaderCanAddMissingReviewAfterAutomaticHandoff",
+    "approval": "TestTaskReviewApprovalUsesTrustedResolvedFieldsAndRejectsSelfApproval",
+    "dependency": "TestTaskPlanSubmissionAutomaticallyDispatchesDependenciesAndCompletes",
+    "parallel": "TestTaskPlanStoresWholeDAGAndDispatchesOnlyReadyNodes",
+    "persist": "TestPersistLifecycle",
+    "recovery": "TestTaskPlanRecoversPreparedAssignmentAfterQueueOutage",
+    "rework": "TestAdjustmentReworkThroughCompletion",
+    "single": "TestTaskReviewAcceptedCandidateCanCompleteWithOriginalArtifacts"
+  },
+  "encoding": "o200k_base",
+  "observations": [],
+  "passed": {
+    "append": true,
+    "approval": true,
+    "dependency": true,
+    "parallel": true,
+    "persist": true,
+    "recovery": true,
+    "rework": true,
+    "single": true
+  },
+  "tokens": {
+    "leader_prompt": 2299,
+    "leader_tool": 2291,
+    "manager_prompt": 3505,
+    "manager_tool": 577,
+    "remote-member_prompt": 261,
+    "remote-member_tool": 750,
+    "task_skill": 6966,
+    "worker_prompt": 1565,
+    "worker_tool": 750
+  }
+}

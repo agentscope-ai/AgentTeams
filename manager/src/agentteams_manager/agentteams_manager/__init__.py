@@ -1,7 +1,7 @@
 """AgentTeams Manager runtime modules.
 
 Manager-owned configuration bridge, file sync, project/task storage and
-the Manager tools (projectflow / message / filesync),
+the Manager tools (message / filesync),
 extracted from the legacy ``copaw_worker`` package so that the QwenPaw
 Manager image no longer depends on it.
 """

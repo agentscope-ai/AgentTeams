@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from pathlib import Path
 
@@ -15,7 +16,8 @@ from mcp.common.config import _runtime_team_name
 from mcp.common.io import _read_json
 from mcp.common.payload import _payload, _safe_id
 from mcp.common.paths import _optional_workspace_dir, _task_state_path
-from mcp.lifecycle.signal_events import _ARCHIVE_NAME_RE
+
+_ARCHIVE_NAME_RE = re.compile(r"^.+-archive-\d{8}(?:-[0-9a-f]{16})?\.json$")
 
 # Closed SIG-* event_type set, single-sourced at
 # plugins/teamharness/contracts/signal-mapping.json (v1.2). Only events
@@ -46,8 +48,7 @@ _SIGNAL_REF_KEYS = (
 def _review_signals(workspace_dir: Path, team: str, task_id: str) -> list[dict[str, Any]]:
     """S2 signal refs for one task, read from the local events mirror.
 
-    Reads shared/events/{team}/*.json with the same pattern as
-    projectflow list_events. Only events that carry a closed SIG-*
+    Reads shared/events/{team}/*.json excluding archives. Only events that carry a closed SIG-*
     event type AND belong to this task are returned, so group history,
     non-signal events, and other tasks' events never enter the review
     context.

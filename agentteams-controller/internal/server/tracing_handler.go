@@ -24,7 +24,7 @@ type traceWorkerAccess struct {
 }
 
 // traceWorkers verifies current member resources and Team membership before returning data.
-func (h *ProjectHandler) traceWorkers(ctx context.Context, caller *authpkg.CallerIdentity) (map[string]traceWorkerAccess, error) {
+func (h *TaskHandler) traceWorkers(ctx context.Context, caller *authpkg.CallerIdentity) (map[string]traceWorkerAccess, error) {
 	var workers v1beta1.WorkerList
 	if err := h.client.List(ctx, &workers, client.InNamespace(h.namespace)); err != nil {
 		return nil, err
@@ -138,7 +138,7 @@ func traceReader(w http.ResponseWriter, r *http.Request) *authpkg.CallerIdentity
 	return caller
 }
 
-func (h *ProjectHandler) ListTraces(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) ListTraces(w http.ResponseWriter, r *http.Request) {
 	caller := traceReader(w, r)
 	if caller == nil {
 		return
@@ -220,7 +220,7 @@ func (h *ProjectHandler) ListTraces(w http.ResponseWriter, r *http.Request) {
 	if worker := query.Get("worker"); worker != "" {
 		params.Set("userId", workers[worker].RuntimeName)
 	}
-	for _, label := range []string{"task", "main_task", "team", "project", "room"} {
+	for _, label := range []string{"task", "main_task", "team", "room"} {
 		if value := query.Get(label); value != "" {
 			params.Add("tags", label+":"+value)
 		}
@@ -270,7 +270,7 @@ func (h *ProjectHandler) ListTraces(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				match := true
-				for _, label := range []string{"task", "main_task", "team", "project", "room"} {
+				for _, label := range []string{"task", "main_task", "team", "room"} {
 					if value := query.Get(label); value != "" && traceIdentity(row, label) != value {
 						match = false
 					}
@@ -353,7 +353,7 @@ func (h *ProjectHandler) ListTraces(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, 200, map[string]any{"data": items, "meta": meta})
 }
 
-func (h *ProjectHandler) GetTrace(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) GetTrace(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Has("view") {
 		h.getTraceBrowseView(w, r, r.PathValue("traceId"))
 		return

@@ -19,7 +19,7 @@ func TestTaskFilePublishIsIdempotentAndPreservesTaskState(t *testing.T) {
 		"assigned_to": "dev",
 		"execution":   map[string]any{"generation": 1, "instance_id": "instance-1", "process_id": "process-1", "state": "active"},
 	}))
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	h.recovery = NewTaskRecoveryHandler(h, ServerDeps{})
 	h.recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
 		return "instance-1", "qwenpaw", nil
@@ -117,7 +117,7 @@ func TestTaskFilePublicationOperationAndContentIdentity(t *testing.T) {
 				"assigned_to": "dev",
 				"execution":   map[string]any{"generation": 1, "instance_id": "instance-1", "process_id": "process-1", "state": "active"},
 			}))
-			h := newProjectTestHandler(t, store, team("alpha-team"))
+			h := newTaskTestHandler(t, store, team("alpha-team"))
 			h.recovery = NewTaskRecoveryHandler(h, ServerDeps{})
 			h.recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
 				return "instance-1", "qwenpaw", nil
@@ -197,7 +197,7 @@ func TestTaskFilePublicationCannotRacePastCancellation(t *testing.T) {
 	putTask(store.Memory, taskMetaKey, taskMeta(map[string]any{
 		"assigned_to": "dev", "execution": map[string]any{"generation": 1, "instance_id": "instance-1", "process_id": "process-1", "state": "active"},
 	}))
-	h := newProjectTestHandler(t, store.Memory, team("alpha-team"))
+	h := newTaskTestHandler(t, store.Memory, team("alpha-team"))
 	h.oss = store
 	h.recovery = NewTaskRecoveryHandler(h, ServerDeps{})
 	h.recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
@@ -221,7 +221,7 @@ func TestTaskMetaCannotRewritePublishedArtifactIndex(t *testing.T) {
 	store := ossfake.NewMemory()
 	meta := taskMeta(map[string]any{"task_files": map[string]any{"artifacts": map[string]any{}, "heads": map[string]string{}}})
 	putTask(store, taskMetaKey, meta)
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	delete(meta, "task_files")
 	response := putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(meta), &authpkg.CallerIdentity{Role: authpkg.RoleAdmin})
 	if response.Code != http.StatusForbidden {
@@ -232,7 +232,7 @@ func TestTaskMetaCannotRewritePublishedArtifactIndex(t *testing.T) {
 func TestTaskFilePublishCannotAcceptCancelledTask(t *testing.T) {
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, taskMeta(map[string]any{"status": "cancelled", "assigned_to": "dev"}))
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/t1/files?name=report.md", strings.NewReader("report"))
 	r.SetPathValue("id", "t1")
 	w := httptest.NewRecorder()

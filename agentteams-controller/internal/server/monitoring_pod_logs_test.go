@@ -16,7 +16,7 @@ import (
 )
 
 func TestMonitoringWorkerPodLogs(t *testing.T) {
-	scheme := newProjectTestScheme(t)
+	scheme := newTaskTestScheme(t)
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}

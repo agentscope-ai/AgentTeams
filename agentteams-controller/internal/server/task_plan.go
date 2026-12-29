@@ -69,7 +69,7 @@ type taskDispatch struct {
 	assignments []taskPlanAssignment
 }
 
-func (h *ProjectHandler) syncTaskDispatch(ctx context.Context, key string) taskDispatch {
+func (h *TaskHandler) syncTaskDispatch(ctx context.Context, key string) taskDispatch {
 	d := taskDispatch{status: "ready", assignments: []taskPlanAssignment{}}
 	if err := h.reconcileTaskPlan(ctx, key); err != nil {
 		d.status = "pending"
@@ -103,7 +103,7 @@ func (h *ProjectHandler) syncTaskDispatch(ctx context.Context, key string) taskD
 	return d
 }
 
-func (h *ProjectHandler) assignmentReceipt(ctx context.Context, key string, main map[string]any, plan taskPlan, id string) taskNotificationStatus {
+func (h *TaskHandler) assignmentReceipt(ctx context.Context, key string, main map[string]any, plan taskPlan, id string) taskNotificationStatus {
 	body, err := h.oss.GetObject(ctx, key)
 	if errors.Is(err, os.ErrNotExist) {
 		return taskNotificationStatus{}
@@ -211,7 +211,7 @@ func taskPlanExecutionID(team, main, node string) string {
 
 // PlanTask preserves the registered request and stores all future dispatch specs
 // before any room or execution side effect. Local node IDs are plan-scoped.
-func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !isSafeTaskID(id) {
 		writeError(w, 400, "invalid main task id")
@@ -333,7 +333,7 @@ func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 	writeError(w, 409, "main task changed while saving plan; retry unchanged plan")
 }
 
-func (h *ProjectHandler) writeTaskPlan(w http.ResponseWriter, r *http.Request, key, id, team string) {
+func (h *TaskHandler) writeTaskPlan(w http.ResponseWriter, r *http.Request, key, id, team string) {
 	dispatch := h.syncTaskDispatch(r.Context(), key)
 	main, progress := dispatch.main, dispatch.status
 	if main == nil {
@@ -380,7 +380,7 @@ func validateTaskPlanCommit(w http.ResponseWriter, current, next []byte) bool {
 		}
 	}
 	if _, had := rawJSONField(current, "task_plan_id"); had {
-		for _, field := range []string{"task_id", "task_kind", "main_task_id", "parent_task_id", "team_id", "project_id", "assigned_to", "notifyTxn", "room_id", "spec", "spec_path", "accepted_input_ids", "decision_class", "revision_of", "continuation_id", "continuation_run", "task_review", "blocked_review"} {
+		for _, field := range []string{"task_id", "task_kind", "main_task_id", "parent_task_id", "team_id", "assigned_to", "notifyTxn", "room_id", "spec", "spec_path", "accepted_input_ids", "decision_class", "revision_of", "continuation_id", "continuation_run", "task_review", "blocked_review"} {
 			a, had := rawJSONField(current, field)
 			b, has := rawJSONField(next, field)
 			if had != has || (had && !sameJSONValue(a, b)) {
@@ -392,7 +392,7 @@ func validateTaskPlanCommit(w http.ResponseWriter, current, next []byte) bool {
 	return true
 }
 
-func (h *ProjectHandler) validatePlanAssignees(w http.ResponseWriter, r *http.Request, nodes []taskPlanNode, leader string) bool {
+func (h *TaskHandler) validatePlanAssignees(w http.ResponseWriter, r *http.Request, nodes []taskPlanNode, leader string) bool {
 	caller := authpkg.CallerFromContext(r.Context())
 	for i := range nodes {
 		worker, err := h.coordination.worker(r.Context(), nodes[i].AssignedTo)

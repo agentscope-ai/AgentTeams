@@ -83,7 +83,7 @@ func amendmentReply(events []roomTurnEvent, worker, source string) (string, time
 	return "", time.Time{}
 }
 
-func (h *ProjectHandler) reviewEvidence(ctx context.Context, task map[string]json.RawMessage, intents map[string]taskNotificationIntent, run *taskExecution, room, leader string, age time.Duration) bool {
+func (h *TaskHandler) reviewEvidence(ctx context.Context, task map[string]json.RawMessage, intents map[string]taskNotificationIntent, run *taskExecution, room, leader string, age time.Duration) bool {
 	var kind, reviewed string
 	_ = json.Unmarshal(task["amend_notification"], &kind)
 	_ = json.Unmarshal(task["leader_checked_reply"], &reviewed)

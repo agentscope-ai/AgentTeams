@@ -96,8 +96,8 @@ func TestRunningAssignmentKeepsItsOriginalMatrixRecipient(t *testing.T) {
 		Transport: "matrix",
 		NativeID:  "matrix:$assignment",
 		Event: coordinationEvent{
-			Kind:          "task_assigned",
-			ProjectID:     "p1",
+			Kind: "task_assigned",
+
 			TaskID:        "t1",
 			DeliveryID:    "delegate-1",
 			Recipient:     "@worker:old-server",

@@ -1,7 +1,7 @@
 # status/transition constants shared by all fragments (W1-a2: real module)
 from __future__ import annotations
 
-TOOL_NAMES = ["health", "message", "roomflow", "filesync", "artifact", "projectflow", "build_review_context", "task"]
+TOOL_NAMES = ["health", "message", "roomflow", "filesync", "artifact", "build_review_context", "task"]
 
 
 ALLOWED_TASK_RESULT_STATUSES = {

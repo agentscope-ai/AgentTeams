@@ -1,4 +1,4 @@
-"""Verify existing review and approval evidence for Project acceptance."""
+"""Verify existing review and approval evidence for historical tasks."""
 from __future__ import annotations
 
 from typing import Any

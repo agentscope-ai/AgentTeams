@@ -268,298 +268,6 @@ def test_emit_two_projects_distinct_keys(server: Any, tmp_path: Path, monkeypatc
     assert len(set(by_project.values())) == 2
 
 
-def test_record_loop_iteration_two_rounds_distinct_events(
-    server: Any, tmp_path: Path, monkeypatch: Any
-) -> None:
-    """P1 regression: iteration 2 of a loop must not be deduped as a repeat
-    of iteration 1 — the real _projectflow path writes the loop state on
-    every call, so the post-write bytes (and thus the ids) differ."""
-    monkeypatch.setattr(server, "_filesync", FakeFilesync())
-    monkeypatch.setattr(server, "_sync_project", lambda *a, **k: True)
-    loop = {"goal": "g", "stop_condition": "s", "max_iterations": 3, "current_iteration": 0,
-            "status": "running", "tasks": [], "history": []}
-    workspace = tmp_path / "agent"
-    _write_project(workspace, "p1", {"project_id": "p1", "title": "P1", "status": "active",
-                                      "plan_type": "loop", "loop": loop})
-
-    for iteration, decision in ((1, "continue"), (2, "continue")):
-        res = server._projectflow(_arguments(workspace, "record_loop_iteration", projectId="p1",
-                                             iteration=iteration, decision=decision,
-                                             summary=f"s{iteration}"))
-        assert res["ok"] is True
-
-    evs = _read_events(server, workspace)
-    assert len(evs) == 2
-    assert sorted(e["iteration_index"] for e in evs) == [1, 2]
-    assert len({e["event_id"] for e in evs}) == 2
-    assert all(e["task_id"] == "" for e in evs)
-    assert all(e["payload"]["project_id"] == "p1" for e in evs)
-
-
-def test_list_events_filters_and_pagination(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
-    monkeypatch.setattr(server, "_filesync", FakeFilesync())
-    workspace = tmp_path / "agent"
-    team = _team(server)
-    directory = _events_dir(server, workspace)
-    directory.mkdir(parents=True, exist_ok=True)
-
-    def seed(event_id: str, event_type: str, task_id: str, occurred_at: str, payload: dict[str, Any]) -> None:
-        (directory / f"{event_id}.json").write_text(json.dumps({
-            "event_id": event_id,
-            "task_id": task_id,
-            "loop_id": None,
-            "event_type": event_type,
-            "is_signal": True,
-            "source_event": {"origin": "submit", "request_id": None},
-            "ref": "shared/projects/p1/meta.json",
-            "fingerprint": "0" * 64,
-            "iteration_index": None,
-            "payload": payload,
-            "occurred_at": occurred_at,
-        }), encoding="utf-8")
-
-    seed("ev_01", "SIG-DECISION", "t1", "2026-10-01T00:00:01Z", {"n": 1})
-    seed("ev_02", "SIG-DECISION", "t2", "2026-10-01T00:00:02Z", {"n": 2})
-    seed("ev_03", "SIG-DECISION", "t1", "2026-10-01T00:00:03Z", {"n": 3})
-    seed("ev_04", "SIG-COMPLETE", "t1", "2026-10-01T00:00:04Z", {"n": 4})
-    seed("ev_05", "SIG-VERDICT", "", "2026-10-01T00:00:05Z", {"n": 5})
-
-    def query(**payload: Any) -> dict[str, Any]:
-        return server._projectflow(_arguments(workspace, "list_events", team=team, **payload))
-
-    # No filters: all 5, in (occurred_at, event_id) order.
-    res = query()
-    assert res["ok"] is True
-    assert [e["event_id"] for e in res["events"]] == ["ev_01", "ev_02", "ev_03", "ev_04", "ev_05"]
-    assert res["count"] == 5 and res["next_cursor"] is None
-
-    # types filter.
-    assert [e["event_id"] for e in query(types=["SIG-DECISION"])["events"]] == ["ev_01", "ev_02", "ev_03"]
-    assert [e["event_id"] for e in query(types=["SIG-COMPLETE", "SIG-VERDICT"])["events"]] == ["ev_04", "ev_05"]
-
-    # taskId filter (task_id match).
-    assert [e["event_id"] for e in query(taskId="t1")["events"]] == ["ev_01", "ev_03", "ev_04"]
-
-    # since filter (inclusive).
-    assert [e["event_id"] for e in query(since="2026-10-01T00:00:03Z")["events"]] == ["ev_03", "ev_04", "ev_05"]
-
-    # Pagination: limit=2, then follow the cursor.
-    page1 = query(limit=2)
-    assert [e["event_id"] for e in page1["events"]] == ["ev_01", "ev_02"]
-    assert page1["next_cursor"] is not None
-    page2 = query(limit=2, cursor=page1["next_cursor"])
-    assert [e["event_id"] for e in page2["events"]] == ["ev_03", "ev_04"]
-    page3 = query(limit=2, cursor=page2["next_cursor"])
-    assert [e["event_id"] for e in page3["events"]] == ["ev_05"]
-    assert page3["next_cursor"] is None
-
-    # A corrupt cursor is rejected, not guessed at.
-    bad = query(cursor="not-a-valid-cursor")
-    assert bad["ok"] is False
-    assert "cursor" in bad["error"]
-
-
-def test_list_events_cursor_accepts_both_base64_forms(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
-    # #1433 round 2: the cursor is opaque across the two read surfaces —
-    # the Go endpoint emits unpadded base64url (RawURLEncoding) while this
-    # side emits padded (urlsafe_b64encode); a page must resume from the
-    # same anchor under BOTH forms.
-    monkeypatch.setattr(server, "_filesync", FakeFilesync())
-    workspace = tmp_path / "agent"
-    team = _team(server)
-    directory = _events_dir(server, workspace)
-    directory.mkdir(parents=True, exist_ok=True)
-
-    def seed(event_id: str, occurred_at: str) -> None:
-        (directory / f"{event_id}.json").write_text(json.dumps({
-            "event_id": event_id,
-            "task_id": "",
-            "loop_id": None,
-            "event_type": "SIG-DECISION",
-            "is_signal": True,
-            "source_event": {"origin": "submit", "request_id": None},
-            "ref": "shared/projects/p1/meta.json",
-            "fingerprint": "0" * 64,
-            "iteration_index": None,
-            "payload": {},
-            "occurred_at": occurred_at,
-        }), encoding="utf-8")
-
-    seed("ev_01", "2026-10-01T00:00:01Z")
-    seed("ev_02", "2026-10-01T00:00:02Z")
-    seed("ev_03", "2026-10-01T00:00:03Z")
-
-    # The exact bytes Go's encodeSignalCursor builds for this anchor.
-    anchor = "2026-10-01T00:00:02Z\x00ev_02"
-    encoded = base64.urlsafe_b64encode(anchor.encode("utf-8")).decode("ascii")
-    padded = encoded  # this side's (Python) form
-    unpadded = encoded.rstrip("=")  # Go's form (RawURLEncoding)
-    assert len(anchor) % 4 != 0, "vector must actually differ between the two forms"
-
-    def query(**payload: Any) -> dict[str, Any]:
-        return server._projectflow(_arguments(workspace, "list_events", team=team, **payload))
-
-    # Padded form (existing behavior must not regress).
-    res_padded = query(cursor=padded)
-    assert res_padded["ok"] is True
-    assert [e["event_id"] for e in res_padded["events"]] == ["ev_03"]
-
-    # Unpadded form (Go-shaped) resumes from the same anchor.
-    res_unpadded = query(cursor=unpadded)
-    assert res_unpadded["ok"] is True
-    assert res_unpadded == res_padded
-
-    # Invalid cursors are still rejected, not guessed at.
-    no_separator = base64.urlsafe_b64encode(b"2026-10-01T00:00:02Zev_02").decode("ascii")
-    for bad in ("not-a-valid-cursor", no_separator):
-        res = query(cursor=bad)
-        assert res["ok"] is False
-        assert "cursor" in res["error"]
-
-
-def test_record_loop_iteration_emits(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
-    monkeypatch.setattr(server, "_filesync", FakeFilesync())
-    monkeypatch.setattr(server, "_sync_project", lambda *a, **k: True)
-    loop = {"goal": "g", "stop_condition": "s", "max_iterations": 3, "current_iteration": 0,
-            "status": "running", "tasks": [], "history": []}
-
-    workspace = tmp_path / "agent"
-    _write_project(workspace, "p1", {"project_id": "p1", "title": "P1", "status": "active", "plan_type": "loop", "loop": loop})
-    res = server._projectflow(_arguments(workspace, "record_loop_iteration", projectId="p1", iteration=1,
-                                         decision="continue", summary="s1"))
-    assert res["ok"] is True
-    evs = _read_events(server, workspace)
-    assert len(evs) == 1
-    ev = evs[0]
-    assert ev["event_type"] == "SIG-DECISION"
-    assert ev["task_id"] == ""  # project-level event
-    assert ev["loop_id"] is None  # main baseline has no loop_id field
-    assert ev["iteration_index"] == 1
-    assert ev["source_event"] == {"origin": "decision_lock", "request_id": None}
-    assert ev["payload"]["decision"] == "continue"
-    assert ev["payload"]["iteration"] == 1
-
-    # Conditional SIG-VERDICT: a verdict dict (or evidenceRef) rides a second event.
-    workspace2 = tmp_path / "agent2"
-    _write_project(workspace2, "p2", {"project_id": "p2", "title": "P2", "status": "active", "plan_type": "loop", "loop": loop})
-    res2 = server._projectflow(_arguments(workspace2, "record_loop_iteration", projectId="p2", iteration=1,
-                                          decision="stop_success", summary="done",
-                                          verdict={"score": 9}, evidenceRef="shared/projects/p2/eval.md"))
-    assert res2["ok"] is True
-    evs2 = _read_events(server, workspace2)
-    # Order-agnostic: the two event objects are separate files.
-    assert sorted(e["event_type"] for e in evs2) == ["SIG-DECISION", "SIG-VERDICT"]
-    verdict = next(e for e in evs2 if e["event_type"] == "SIG-VERDICT")
-    assert verdict["payload"]["verdict"] == {"score": 9}
-    assert verdict["payload"]["evidence_ref"] == "shared/projects/p2/eval.md"
-    assert verdict["source_event"]["origin"] == "critic_verdict"
-
-
-def _write_project_and_task(workspace: Path, server: Any, *, task_status: str = "in_progress") -> None:
-    project = {
-        "project_id": "p1",
-        "title": "P1",
-        "status": "active",
-        "tasks": [{"task_id": "t1", "title": "T1", "assigned_to": "@worker:example.test",
-                   "depends_on": [], "status": task_status}],
-        "requester_report": {"pending": False, "sent_at": "2026-08-13T08:00:00Z"},
-    }
-    task = {"task_id": "t1", "project_id": "p1", "room_id": "!task:example.test", "status": task_status}
-    server._write_json(workspace / "shared" / "projects" / "p1" / "meta.json", project)
-    server._write_json(workspace / "shared" / "tasks" / "t1" / "meta.json", task)
-
-
-def _submit_payload() -> dict[str, Any]:
-    return {
-        "taskId": "t1",
-        "status": "SUCCESS",
-        "summary": "done",
-        "deliverables": ["shared/tasks/t1/result.md"],
-    }
-
-
-def _prepare_submit_env(server: Any, monkeypatch: Any, workspace: Path) -> None:
-    fake = FakeFilesync()
-    monkeypatch.setattr(server, "_filesync", fake)
-    monkeypatch.setattr(server, "_pull_project", lambda *a, **k: True)
-    monkeypatch.setattr(server, "_publish_project_artifacts", lambda *a, **k: [])
-    monkeypatch.setattr(server, "_sync_task", lambda *a, **k: True)
-    monkeypatch.setattr(server, "_sync_project", lambda *a, **k: True)
-
-
-def test_go_cursor_is_accepted_through_both_installed_entries(
-    server: Any, tmp_path: Path, monkeypatch: Any
-) -> None:
-    """The shipped bundle entry must decode a Go-produced cursor too (#1433).
-
-    ``plugins/agentteams-teamharness/mcp`` is a P0 compatibility copy
-    (``DEDUPE.md``). The drift test proves byte equality at sync time; this
-    test proves the *behaviour* through the bundle's own entry point, so a
-    future change that touches only the live tree is caught even before a
-    re-sync (and a stale copy that still rejects Go cursors fails here).
-    The bundle runs in a fresh process: ``mcp.*`` submodules are cached in
-    ``sys.modules``, so an in-process second import would silently reuse the
-    live tree.
-    """
-    monkeypatch.setattr(server, "_filesync", FakeFilesync())
-    workspace = tmp_path / "agent"
-    team = _team(server)
-    directory = _events_dir(server, workspace)
-    directory.mkdir(parents=True, exist_ok=True)
-    for event_id, occurred_at in (
-        ("ev_01", "2026-10-01T00:00:01Z"),
-        ("ev_02", "2026-10-01T00:00:02Z"),
-        ("ev_03", "2026-10-01T00:00:03Z"),
-    ):
-        (directory / f"{event_id}.json").write_text(json.dumps({
-            "event_id": event_id,
-            "task_id": "",
-            "loop_id": None,
-            "event_type": "SIG-DECISION",
-            "is_signal": True,
-            "source_event": {"origin": "submit", "request_id": None},
-            "ref": "shared/projects/p1/meta.json",
-            "fingerprint": "0" * 64,
-            "iteration_index": None,
-            "payload": {},
-            "occurred_at": occurred_at,
-        }), encoding="utf-8")
-
-    # Exactly what Go's encodeSignalCursor emits: unpadded base64url.
-    anchor = "2026-10-01T00:00:02Z\x00ev_02"
-    unpadded = base64.urlsafe_b64encode(anchor.encode("utf-8")).decode("ascii").rstrip("=")
-
-    live_args = _arguments(workspace, "list_events", team=team, cursor=unpadded)
-    live_result = server._projectflow(live_args)
-    assert live_result["ok"] is True
-
-    script = f"""
-import importlib.util, json, sys
-mcp_dir = {json.dumps(str(BUNDLE_MCP_DIR))}
-sys.path.insert(0, mcp_dir)
-spec = importlib.util.spec_from_file_location("bundle_server_under_test", mcp_dir + "/server.py")
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-args = {json.dumps(live_args)}
-print(json.dumps(module._projectflow(args)))
-"""
-    proc = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
-    assert proc.returncode == 0, proc.stderr
-    bundle_result = json.loads(proc.stdout)
-    assert bundle_result.get("ok") is True, bundle_result
-    # Both entries resume from the same Go cursor with the same page.
-    assert json.dumps(bundle_result, sort_keys=True) == json.dumps(live_result, sort_keys=True)
-# ---------------------------------------------------------------------------
-# S2 event retention (#1702): terminal/expired project events merge into one
-# archive object, local sources are deleted, the MinIO mirror is pruned —
-# plus the mtime-sorted recent-window fast path and the emit-tail throttle.
-# ---------------------------------------------------------------------------
-
 def _seed_event(directory: Path, event_id: str, occurred_at: str, *, task_id: str = "", project_id: str | None = None, ref: str = "shared/projects/p1/meta.json") -> None:
     """Write one live event file with the 11-field contract shape."""
     payload: dict[str, Any] = {}
@@ -622,11 +330,8 @@ def test_retention_sweeps_completed_project_events(server: Any, tmp_path: Path, 
     _seed_event(directory, "ev_a3", "2026-10-01T00:00:03Z", task_id="", project_id=None, ref="shared/projects/p1/meta.json")
     _seed_event(directory, "ev_b1", "2026-10-01T00:00:04Z", task_id="", project_id="p2", ref="shared/projects/p2/meta.json")
 
-    # Lazy trigger on list_events: no retention state yet, so the sweep runs
-    # before the stream read.
-    res = server._projectflow(_arguments(workspace, "list_events", team=team))
-    assert res["ok"] is True
 
+    server.signal_events._retention_sweep({"workspaceDir": str(workspace)}, team)
     remaining = sorted(p.name for p in directory.glob("*.json"))
     assert "ev_a1.json" not in remaining
     assert "ev_a2.json" not in remaining
@@ -643,8 +348,6 @@ def test_retention_sweeps_completed_project_events(server: Any, tmp_path: Path, 
     assert [e["event_id"] for e in archive["events"]] == ["ev_a1", "ev_a2", "ev_a3"]
     assert archive["event_count"] == 3
 
-    # ...and list_events serves only the live (p2) event.
-    assert [e["event_id"] for e in res["events"]] == ["ev_b1"]
 
     # Mirror synced: archive push + one prune per deleted source file.
     actions = [(c.get("action"), c.get("path")) for c in filesync.calls]
@@ -668,14 +371,12 @@ def test_retention_keeps_sources_when_archive_push_fails(server: Any, tmp_path: 
     _write_project(workspace, "p1", {"project_id": "p1", "title": "P1", "status": "completed", "tasks": [], "history": []})
     _seed_event(directory, "ev_a1", "2026-10-01T00:00:01Z", task_id="", project_id="p1", ref="shared/projects/p1/meta.json")
 
-    res = server._projectflow(_arguments(workspace, "list_events", team=team))
-    assert res["ok"] is True
 
+    server.signal_events._retention_sweep({"workspaceDir": str(workspace)}, team)
     assert (directory / "ev_a1.json").exists(), "source file must survive a failed archive push"
     assert any(c.get("action") == "push" for c in filesync.calls)
     assert not any(c.get("action") == "delete" for c in filesync.calls)
     # The event stays in the live stream.
-    assert [e["event_id"] for e in res["events"]] == ["ev_a1"]
 
 
 def test_retention_expiry_trigger_uses_retention_days(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
@@ -691,53 +392,12 @@ def test_retention_expiry_trigger_uses_retention_days(server: Any, tmp_path: Pat
                                      "updated_at": "2026-09-01T00:00:00Z", "tasks": [], "history": []})
     _seed_event(directory, "ev_x1", "2026-09-01T00:00:01Z", task_id="", project_id="p1", ref="shared/projects/p1/meta.json")
 
-    res = server._projectflow(_arguments(workspace, "list_events", team=team))
-    assert res["ok"] is True
+    server.signal_events._retention_sweep({"workspaceDir": str(workspace)}, team)
     assert not (directory / "ev_x1.json").exists()
     archives = [p.name for p in directory.glob("*.json") if "p1-archive-" in p.name]
     assert len(archives) == 1
     archive = json.loads((directory / archives[0]).read_text(encoding="utf-8"))
     assert archive["reason"] == "expired"
-    assert res["events"] == []
-
-
-def test_list_events_recent_window_is_bounded_and_newest_first(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
-    monkeypatch.setattr(server, "_filesync", FakeFilesync())
-    workspace = tmp_path / "agent"
-    team = _team(server)
-    directory = _events_dir(server, workspace)
-    directory.mkdir(parents=True, exist_ok=True)
-
-    for i in range(1, 26):
-        _seed_event(directory, f"ev_{i:02d}", f"2026-10-01T00:00:{i:02d}Z", task_id="t1", project_id="p1")
-    # mtime order matches occurred_at order (ev_01 oldest ... ev_25 newest).
-    base = directory.stat().st_mtime
-    for i in range(1, 26):
-        os.utime(directory / f"ev_{i:02d}.json", (base + i, base + i))
-
-    # Exact mode (default): all 25, ascending, no fast-path fields.
-    res_exact = server._projectflow(_arguments(workspace, "list_events", team=team))
-    assert [e["event_id"] for e in res_exact["events"]] == [f"ev_{i:02d}" for i in range(1, 26)]
-    assert "recent" not in res_exact
-    assert "approximate" not in res_exact
-    assert "window_files" not in res_exact
-
-    # recent mode, limit=5: window = max(20, 4*5) = 20 of the 25 files.
-    res = server._projectflow(_arguments(workspace, "list_events", team=team, recent=True, limit=5))
-    assert res["ok"] is True
-    assert res["recent"] is True
-    assert res["window_files"] == 20
-    assert res["approximate"] is True
-    assert [e["event_id"] for e in res["events"]] == ["ev_25", "ev_24", "ev_23", "ev_22", "ev_21"]
-    assert res["next_cursor"] is not None
-
-    # The next page resumes strictly before the anchor (the page's oldest).
-    page2 = server._projectflow(_arguments(workspace, "list_events", team=team, recent=True, limit=5, cursor=res["next_cursor"]))
-    assert [e["event_id"] for e in page2["events"]] == ["ev_20", "ev_19", "ev_18", "ev_17", "ev_16"]
-
-    # Filters still apply inside the window.
-    page_filtered = server._projectflow(_arguments(workspace, "list_events", team=team, recent=True, limit=5, taskId="t1"))
-    assert page_filtered["events"] == res["events"]
 
 
 def test_emit_tail_retention_throttle_runs_sweep_every_n_emits(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
@@ -773,12 +433,8 @@ def test_emit_tail_retention_throttle_runs_sweep_every_n_emits(server: Any, tmp_
     state = json.loads((directory / server.signal_events._RETENTION_STATE_NAME).read_text(encoding="utf-8"))
     assert state["emit_count"] == 0
 
-    # A list_events after the sweep does not re-sweep (max-lag not reached).
-    filesync.calls.clear()
-    res = server._projectflow(_arguments(workspace, "list_events", team=team))
-    assert res["ok"] is True
-    assert res["events"] == []
-    assert filesync.calls == []
+
+
 @pytest.mark.parametrize("failed_action", ["push", "delete"])
 def test_retention_retries_publication_and_cleanup(server: Any, tmp_path: Path, monkeypatch: Any, failed_action: str) -> None:
     workspace = tmp_path / "agent"
@@ -829,8 +485,7 @@ def test_retention_keeps_fresh_active_project_signals(server: Any, tmp_path: Pat
     _write_project(workspace, "p1", {"project_id": "p1", "status": "active", "updated_at": "2026-01-01T00:00:00Z"})
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     _seed_event(directory, "ev_fresh", now, task_id="", project_id="p1")
-    result = server._projectflow(_arguments(workspace, "list_events", team=_team(server)))
-    assert [e["event_id"] for e in result["events"]] == ["ev_fresh"]
+    server.signal_events._retention_sweep({"workspaceDir": str(workspace)}, _team(server))
     assert (directory / "ev_fresh.json").exists()
 
 
@@ -848,7 +503,6 @@ def test_live_readers_skip_archive_payloads(server: Any, tmp_path: Path, monkeyp
             reads.append(path)
         return original(path, *args, **kwargs)
     monkeypatch.setattr(Path, "read_text", read)
-    server._projectflow(_arguments(workspace, "list_events", team=_team(server)))
     server.review_context._review_signals(workspace, _team(server), "t1")
     assert reads == []
 

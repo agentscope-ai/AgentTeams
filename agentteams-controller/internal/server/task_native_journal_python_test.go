@@ -22,7 +22,7 @@ func TestNativeRecoveryPythonJournalRoundTrip(t *testing.T) {
 		t.Skip("Python native bridge unavailable")
 	}
 	store := ossfake.NewMemory()
-	project := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	project := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	putTask(store, taskMetaKey, taskMeta(map[string]any{"assigned_to": "alpha-dev", "status": "in_progress", "task_kind": "execution", "project_id": "", "spec": "Continue the assigned work", "execution": map[string]any{"generation": 1, "instance_id": "instance", "process_id": "process", "state": "active"}}))
 	recovery := NewTaskRecoveryHandler(project, ServerDeps{})
 	project.recovery = recovery

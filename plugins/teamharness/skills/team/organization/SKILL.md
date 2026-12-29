@@ -1,6 +1,6 @@
 ---
 name: teamharness-organization
-description: "Use to understand TeamHarness team roles, responsibility boundaries, and who owns project, task, runtime, and control-plane work."
+description: "Use to understand TeamHarness team roles, responsibility boundaries, and who owns task, runtime, and control-plane work."
 ---
 
 # Organization
@@ -11,7 +11,7 @@ Leader owns planning, delegation, acceptance, and requester reporting. Workers
 own assigned task execution. Remote members participate as invited local agents
 or humans. Manager owns control-plane operations.
 
-Do not let a Worker silently become project owner. Do not let a remote member
+Do not let a Worker silently become task owner. Do not let a remote member
 act like a controller-managed Worker unless the team explicitly models that
 role.
 
@@ -20,10 +20,10 @@ role.
 Leader owns:
 
 - deciding the work breakdown
-- creating project plans
+- creating task plans
 - delegating task specs
 - checking Worker results
-- accepting or rejecting results for project progress
+- accepting or rejecting results for task progress
 - reporting accepted outcomes to the requester
 
 Worker owns:
@@ -46,6 +46,6 @@ As Leader, read only the team and Worker metadata needed for task coordination. 
 ## Safety Boundary
 
 Never write secrets, credentials, tokens, authorization headers, or live runtime
-state into `TEAMS.md`, project files, task specs, task results, or Matrix
+state into `TEAMS.md`, task files, task specs, task results, or Matrix
 messages. If a task needs credentialed access, refer only to the approved
 credential name or environment variable name, not its value.

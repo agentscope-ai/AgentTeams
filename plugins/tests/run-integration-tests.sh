@@ -13,7 +13,6 @@ OUT_DIR="$(mktemp -d)" ruby plugins/scripts/package-plugin.rb plugins/teamharnes
 ruby plugins/tests/teamharness/test-contracts.rb
 python3 -m pytest qwenpaw/tests/native_adapters/test_adapter.py -q
 python3 -m pytest plugins/tests/teamharness/adapters/qwenpaw/test_package.py -q
-python3 -m pytest plugins/tests/teamharness/test_pull_project.py -q
 python3 -m pytest plugins/tests/teamharness/test_signal_emission.py -q
 python3 -m pytest plugins/tests/teamharness/test_transition_validation.py -q
 python3 -m pytest plugins/tests/teamharness/mcp/test_continuation.py -q
@@ -21,7 +20,6 @@ python3 -m pytest plugins/tests/teamharness/mcp/test_task_tool_entry.py -q
 ruby plugins/tests/teamharness/mcp/test-server.rb
 ruby plugins/tests/teamharness/mcp/tools/test-message.rb
 ruby plugins/tests/teamharness/mcp/tools/test-filesync.rb
-ruby plugins/tests/teamharness/mcp/tools/test-projectflow.rb
 python3 -m pytest plugins/tests/teamharness/mcp/test_task_protocol_surface.py -q
 python3 -m pytest plugins/tests/agentteams-matrix-channel/test_session_isolation.py -q
 python3 -m pytest plugins/tests/agentteams-matrix-channel/test_fake_completion_marker.py -q

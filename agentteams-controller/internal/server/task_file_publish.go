@@ -61,7 +61,7 @@ func validPublicationKey(key string) bool {
 	return true
 }
 
-func (h *ProjectHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request) {
 	id, name := r.PathValue("id"), r.URL.Query().Get("name")
 	kind := r.URL.Query().Get("kind")
 	if kind == "" {
@@ -237,7 +237,7 @@ func validateTaskFileIndexCommit(w http.ResponseWriter, current, next []byte) bo
 	return true
 }
 
-func (h *ProjectHandler) verifyTaskFileContent(ctx context.Context, key string, file publishedTaskFile) error {
+func (h *TaskHandler) verifyTaskFileContent(ctx context.Context, key string, file publishedTaskFile) error {
 	if !validTaskFileName(file.Name) || !validArtifactDigest(file.SHA256) || file.Version != file.SHA256 {
 		return errors.New("invalid artifact reference")
 	}
@@ -274,7 +274,7 @@ func verifyBlob(ctx context.Context, store oss.StorageClient, key string, size i
 	return nil
 }
 
-func (h *ProjectHandler) storeTaskBlob(ctx context.Context, blob string, data *taskblob.Snapshot) error {
+func (h *TaskHandler) storeTaskBlob(ctx context.Context, blob string, data *taskblob.Snapshot) error {
 	var err error
 	create, createOK := h.oss.(createIfAbsentWriter)
 	if !createOK {

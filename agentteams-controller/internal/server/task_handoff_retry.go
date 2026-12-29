@@ -33,7 +33,7 @@ func taskHandoffReceiptID(record map[string]any) string {
 	return id
 }
 
-func (h *ProjectHandler) taskHandoffDeliveryStatus(ctx context.Context, task taskResource, record map[string]any, r *http.Request) (taskNotificationStatus, bool) {
+func (h *TaskHandler) taskHandoffDeliveryStatus(ctx context.Context, task taskResource, record map[string]any, r *http.Request) (taskNotificationStatus, bool) {
 	id := taskHandoffReceiptID(record)
 	if id == "" || task.Kind != "main" || task.Status != "planned" || record["task_plan"] != nil {
 		return taskNotificationStatus{}, false
@@ -59,7 +59,7 @@ func (h *ProjectHandler) taskHandoffDeliveryStatus(ctx context.Context, task tas
 	return taskNotificationStatus{}, false
 }
 
-func (h *ProjectHandler) RetryTaskHandoff(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) RetryTaskHandoff(w http.ResponseWriter, r *http.Request) {
 	caller := authpkg.CallerFromContext(r.Context())
 	if caller == nil || caller.Role != authpkg.RoleAdmin && caller.Role != authpkg.RoleManager {
 		writeError(w, http.StatusForbidden, "task handoff recovery requires an operator")

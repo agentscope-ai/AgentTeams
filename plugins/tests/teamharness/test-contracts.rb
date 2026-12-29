@@ -119,7 +119,6 @@ assert(team_prompt.include?("Request Modes"), "team prompt must define request m
 assert(team_prompt.include?("Direct Reply"), "team prompt must allow ordinary direct replies")
 assert(!team_prompt.include?("Lightweight Action"), "team prompt must not keep the old lightweight action mode")
 assert(team_prompt.include?("### Task Work"), "team prompt must define Task Work")
-assert(team_prompt.include?("Project Work"), "team prompt must reserve project/task flow for project work")
 assert(team_prompt.include?("Request Modes And Standard Flow"), "team prompt must merge request modes and standard flow")
 assert(!team_prompt.include?("Project Wake-Up Recovery"), "team prompt must not keep project wake-up as a standalone chapter")
 assert(normalized(team_prompt).include?('For a verified `task/v1` event, use the common `task` tool'),
@@ -136,7 +135,6 @@ assert(!team_prompt.match?(/roomflow|projectflow/), "Leader-only tools must stay
 assert(team_prompt.include?("DingTalk") && team_prompt.include?("external channel"), "team prompt must use one requester/source model across source channels")
 assert(!team_prompt.include?("Event Resume Flow"), "team prompt must not expose a standalone event resume flow")
 assert(!team_prompt.include?("check_active_tasks"), "team prompt must not mention cancelled hook recovery checks")
-assert(team_prompt.include?("DAG") && team_prompt.include?("Loop"), "team prompt must retain DAG and Loop project modes")
 assert(team_prompt.include?("prepared output directory"), "team prompt must respect prepared output paths")
 assert(team_prompt.include?("non-overridable"), "team prompt must make credential safety non-overridable")
 assert(team_prompt.include?("authorization headers"), "team prompt must forbid credential disclosure")
@@ -171,7 +169,7 @@ assert(normalized(leader_prompt).include?("`accept` or `reject` the exact submis
        normalized(leader_prompt).include?("`complete` the main Task"), "leader prompt must fence subtask acceptance and explicit main completion")
 assert(normalized(leader_prompt).include?("saved nodes") &&
        normalized(leader_prompt).include?("completion receipt"), "leader must distinguish planning and completion from chat replies")
-assert(normalized(leader_prompt).include?("without creating a Task, Project or assignment"), "leader prompt must avoid durable state for direct replies")
+assert(normalized(leader_prompt).include?("without creating a Task or assignment"), "leader prompt must avoid durable state for direct replies")
 assert(normalized(leader_prompt).include?("original Task ID, spec, requester and reply route"), "leader prompt must preserve existing requester routing")
 assert(normalized(leader_prompt).include?("no submission ID") &&
        normalized(leader_prompt).include?("one reminder") &&
@@ -199,7 +197,6 @@ expected_skills = {
     "file-sharing" => %w[leader worker manager remote-member],
     "roomflow" => %w[leader],
     "team-coordination" => %w[leader],
-    "project-management" => %w[leader],
     "task-management" => %w[leader worker manager remote-member]
   }
 }
@@ -224,11 +221,8 @@ team_skill_dir = plugin_root / "skills/team"
 communication_skill = read(team_skill_dir / "communication/SKILL.md")
 roomflow_skill = read(team_skill_dir / "roomflow/SKILL.md")
 coordination_skill = read(team_skill_dir / "team-coordination/SKILL.md")
-project_skill = read(team_skill_dir / "project-management/SKILL.md")
-project_description = skill_frontmatter(team_skill_dir / "project-management/SKILL.md").fetch("description")
-assert(project_description.include?("explicitly requested Projects"), "Project discovery must be scoped")
-[team_prompt, leader_prompt, worker_prompt, remote_prompt, manager_prompt, task_skill, project_skill].each do |content|
-  assert(!content.match?(/\b(?:taskflow|task-execution|task-delegation|ack_task|submit_task|delegate_task|start_task|start_project|create_quick_project)\b/i),
+[team_prompt, leader_prompt, worker_prompt, remote_prompt, manager_prompt, task_skill].each do |content|
+  assert(!content.match?(/\b(?:projectflow|taskflow|task-execution|task-delegation|ack_task|submit_task|delegate_task|start_task|start_project|create_quick_project)\b/i),
          "retired Task operations must not enter the agent context")
 end
 [leader_prompt, worker_prompt, remote_prompt, manager_prompt].each do |content|
@@ -239,56 +233,18 @@ assert(communication_skill.include?("lightweight one-off"), "communication skill
 assert(communication_skill.include?("current room/session"), "communication skill must avoid message tool for current-session replies")
 assert(communication_skill.include?("cross-session"), "communication skill must cover cross-session message routing")
 assert(communication_skill.include?("mentionSender"), "communication skill must document DingTalk sender mentions for requester reports")
-assert(communication_skill.include?("Task room") && !communication_skill.include?("Team Room"), "communication skill must use task-room terminology")
-assert(communication_skill.include?("Task Room Request Message"), "communication skill must define task-room request message shape")
-assert(communication_skill.include?("PROJECT_REQUESTED: <short task or project title>"), "communication skill must give PROJECT_REQUESTED task-room request example")
-assert(communication_skill.include?('"target": "room:!task-room:matrix.local"'), "communication skill PROJECT_REQUESTED example must use string Matrix room target")
-assert(communication_skill.include?("@prod-observe-oncall-bot:at-cn-rpg4um9o601"), "communication skill PROJECT_REQUESTED example must use a full Matrix user id")
-assert(!communication_skill.include?('"agent": "leader"') && !communication_skill.include?('"agentId": "leader"'), "communication skill PROJECT_REQUESTED example must not use role names as trigger identity")
-assert(communication_skill.include?("Do not use role names") && communication_skill.include?("default"), "communication skill must reject role/workspace names for trigger identity")
-assert(communication_skill.include?("Requester Report Message"), "communication skill must define requester report delivery")
-assert(communication_skill.include?("teamharness-project-management") && communication_skill.include?("<project-management requester report markdown>"), "communication skill must defer requester report content to project-management")
 assert(communication_skill.include?("Do not use Matrix mention syntax") && communication_skill.include?("descriptive owners"), "communication skill must prevent requester-report display mentions")
 assert(normalized(communication_skill).include?("do not describe workspace files as chat attachments") && communication_skill.include?("platform object-storage view"), "communication skill must describe external-channel artifact paths without fake file attachments")
-assert(communication_skill.include?("return to `teamharness-project-management`") && communication_skill.include?("mark_requester_report_sent"), "communication skill must leave requester report state updates to project-management")
 assert(communication_skill.include?("replyRoute") && communication_skill.include?("targetSession"), "communication skill must show requester report delivery payload")
-assert(communication_skill.include?("manual Project Work handoff"), "communication skill self-trigger must cover manual Project Work")
 assert(roomflow_skill.include?("roomflow describe_room"), "roomflow skill must document room description")
 assert(roomflow_skill.include?("roomflow create_task_room"), "roomflow skill must document task-room creation")
-assert(roomflow_skill.include?("TASK：<projectId>"), "roomflow skill must document project-id task-room name normalization")
-assert(normalized(roomflow_skill).include?("Different projects from the same DingTalk group or same person still get different task rooms"), "roomflow skill must document project-scoped task-room reuse")
-assert(coordination_skill.include?("Choose Loop"), "coordination skill must retain Loop mode")
-assert(coordination_skill.include?("Do not pre-expand repeated Loop rounds"), "coordination skill must avoid flattening Loop into a large DAG")
-assert(project_skill.include?("ordinary direct replies"), "project skill must exclude ordinary direct replies")
-assert(project_skill.include?("meta.json"), "project skill must use CoPaw meta.json state")
-assert(project_skill.include?("resolve_project"), "project skill must document project context resume")
-assert(project_skill.include?("accept_task_result"), "project skill must document explicit task result acceptance")
-assert(project_skill.include?("trusted Leader") && project_skill.include?('"accepted": true') && project_skill.include?("task.submission_id from resolve_project"), "project skill must document trusted fenced acceptance")
-assert(project_skill.include?("same `submissionId` and `accepted` decision"), "require fenced acceptance retries")
-assert(project_skill.include?("standalone MCP") && project_skill.include?("Native CoPaw `projectflow`") && project_skill.include?("does not invent a\n`requester_report`") && project_skill.include?("permission to omit the report"), "project skill must preserve requester reporting across runtime projections")
-assert(!project_skill.include?("check_active_tasks"), "project skill must not document cancelled hook recovery checks")
-assert(!project_skill.include?("Hook Recovery Checks"), "project skill must not expose cancelled hook recovery checks")
-assert(project_skill.include?("mark_requester_report_sent"), "project skill must document requester report clearing")
-assert(project_skill.include?("plan_loop"), "project skill must document Loop planning")
-assert(project_skill.include?("ready_loop_nodes"), "project skill must document Loop ready-node resolution")
-assert(project_skill.include?("record_loop_iteration"), "project skill must document Loop iteration recording")
-assert(project_skill.include?("`teamharness-roomflow` owns task-room creation"), "project skill must leave room setup details to roomflow")
-assert(!project_skill.include?("roomBindingScope: \"sender\""), "project skill must not duplicate roomflow sender binding details")
-assert(normalized(project_skill).include?("Do not call `create_project` in the source session"), "Project creation belongs in the Task room")
-assert(project_skill.include?("Project Status Reports"), "project skill must include requester status report template")
-assert(project_skill.include?("owner or executor cells are descriptive text") && project_skill.include?("Do not prefix them with `@`"), "project report template must avoid display-only Matrix mentions")
-assert(normalized(project_skill).include?("Keep intermediate results in the Task room; they do not trigger a Manager report") && project_skill.include?("once at final completion"), "project skill must retain intermediate progress in the task room and deliver the final requester report")
-assert(project_skill.include?("publishArtifacts: true") && project_skill.include?("parentEventId"), "project skill must document explicit project artifact publish after requester report")
-assert(project_skill.include?("non-Matrix channel") && project_skill.include?("do not claim that a file was attached") && project_skill.include?("platform object-storage view"), "project requester report template must avoid fake external-channel file attachment claims")
-assert(project_skill.include?("Task room coordination") && project_skill.include?("do not count as the requester report"), "project skill must not count task-room coordination as requester reporting")
-assert(!project_skill.include?("Loop planning, pause/resume/complete"), "project skill must not mark Loop planning as future")
+assert(roomflow_skill.include?("TASK：<taskId>"), "roomflow skill must document project-id task-room name normalization")
+assert(normalized(roomflow_skill).include?("Different tasks from the same DingTalk group or same person still get different task rooms"), "roomflow skill must document project-scoped task-room reuse")
+assert(coordination_skill.include?("Use Persist"), "coordination skill must retain Loop mode")
+assert(coordination_skill.include?("Do not pre-expand repeated rounds"), "coordination skill must avoid flattening Loop into a large DAG")
 assert(communication_skill.include?("matrix:!roomid:domain"), "communication skill must support legacy Matrix requester routing")
 assert(communication_skill.include?("Matrix DM requester reports") && communication_skill.include?("targetSession"), "communication skill must document Matrix DM reply routes")
 assert(communication_skill.include?("requester report") && communication_skill.include?("mandatory"), "communication skill must require requester reports after accepted state changes")
-assert(communication_skill.include?("PROJECT_REQUESTED Self Trigger") && communication_skill.include?("matrix_self_trigger"), "communication skill must document PROJECT_REQUESTED trigger result")
-assert(communication_skill.include?("same-agent manual Project Work handoff"), "communication skill must own PROJECT_REQUESTED handoff details")
-assert(communication_skill.include?("same-agent") && communication_skill.include?("current runtime Matrix user id"), "communication skill must describe self-trigger identity as the runtime Matrix account")
-assert(normalized(communication_skill).include?("role names such as `leader`") && communication_skill.include?("workspace names such as"), "communication skill must reject role/workspace names for self-trigger identity")
 assert(normalized(communication_skill).include?("recorded requester route is exactly"), "communication skill must own requester route exclusion rules")
 assert(task_skill.include?("outputDirectory") && task_skill.include?("`action: submit`"), "Workers must submit from the prepared workspace")
 
@@ -296,7 +252,7 @@ server = manifest.fetch("mcp").fetch("servers").fetch(0)
 assert(server.fetch("id") == "teamharness", "MCP server id must be teamharness")
 assert(server.fetch("transport") == "stdio", "TeamHarness MCP must use stdio")
 assert(
-  server.fetch("tools") == %w[health message roomflow filesync artifact projectflow task],
+  server.fetch("tools") == %w[health message roomflow filesync artifact task],
   "unexpected MCP tools: #{server.fetch("tools").inspect}"
 )
 

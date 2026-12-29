@@ -87,7 +87,7 @@ func (f *fakeNotifier) SendNotification(ctx context.Context, roomID, body string
 
 func newTestRuntimeConfigHandler(t *testing.T, kubeMode string, ts *httptest.Server, fn loopNotifier, objs ...runtime.Object) *RuntimeConfigHandler {
 	t.Helper()
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(objs...).Build()
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithRuntimeObjects(objs...).Build()
 	h := NewRuntimeConfigHandler(k8s, "default", kubeMode, "agentteams-worker-", fn)
 	if ts != nil {
 		h.workerBaseURL = func(string, map[string]string) string { return ts.URL }

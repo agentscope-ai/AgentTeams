@@ -2,7 +2,7 @@
 
 Each skill has a full `SKILL.md` in `skills/<name>/`. The `description` field in each SKILL.md tells the system when to load it.
 
-Available skills: `task-management`, `task-coordination`, `git-delegation-management`, `worker-management`, `agentteams-find-worker`, `project-management`, `channel-management`, `matrix-server-management`, `mcp-server-management`, `model-switch`, `worker-model-switch`, `file-sync-management`
+Available skills: `task-management`, `task-coordination`, `git-delegation-management`, `worker-management`, `agentteams-find-worker`, `channel-management`, `matrix-server-management`, `mcp-server-management`, `model-switch`, `worker-model-switch`, `file-sync-management`
 
 ## Mandatory Routing
 
@@ -26,7 +26,6 @@ These workflows span multiple skills. Load them together when you hit these scen
 |----------|-------------|-----|
 | Worker sends `git-request:` | `git-delegation-management` → `task-coordination` → `file-sync` | Verify your assignment and use the scoped helper with a `.processing` marker. Never run Worker commands directly. |
 | Admin gives a task | `task-management` → `worker-management` (check status) → `file-sync` (push spec) | If Worker is stopped, wake it first; after writing spec, push to MinIO and notify |
-| Admin starts a multi-worker project | `project-management` → `task-management` → `worker-management` | Create project room, then assign tasks — check each Worker's status before assigning |
 | Switch a Worker's model | `worker-model-switch` → `worker-management` (recreate container) | Script updates config, but container must be recreated to apply |
 | Set up MCP server for Workers | `mcp-server-management` → `worker-management` (notify) | After server is live and verified, notify relevant Workers to file-sync |
 | Worker unresponsive, admin wants recovery | `matrix-server-management` (create new room) → `worker-management` | Create fresh 3-person room to give Worker clean context |

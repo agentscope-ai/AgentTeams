@@ -19,7 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Coordination delivers control events; the project/task documents remain the
+// Coordination delivers control events; the task documents remain the
 // only business state machine. Callers never supply an Agent network address.
 type CoordinationHandler struct {
 	deps              ServerDeps
@@ -29,7 +29,7 @@ type CoordinationHandler struct {
 	managerURL        func(string) string
 	projectEvent      func(context.Context, coordinationEvent, string, string, string, string, string) (string, error)
 	projectArtifact   func(context.Context, coordinationEvent, taskFinalArtifact, string, string) (string, error)
-	taskNotifications *ProjectHandler
+	taskNotifications *TaskHandler
 	assistant         *AssistantHandler
 	outboxDefer       outboxDeferral
 }
@@ -42,7 +42,6 @@ type coordinationEvent struct {
 	Actor             string              `json:"actor"`
 	Recipient         string              `json:"recipient"`
 	MainTaskID        string              `json:"main_task_id,omitempty"`
-	ProjectID         string              `json:"project_id,omitempty"`
 	TaskID            string              `json:"task_id,omitempty"`
 	DeliveryID        string              `json:"delivery_id,omitempty"`
 	SubmissionID      string              `json:"submission_id,omitempty"`
@@ -91,7 +90,7 @@ func NewCoordinationHandler(deps ServerDeps) *CoordinationHandler {
 	h.managerURL = func(name string) string {
 		return fmt.Sprintf("http://%s:18799", authpkg.ResourcePrefix(deps.ResourcePrefix).ManagerPodName(name))
 	}
-	h.projectEvent = h.project
+	h.projectEvent = h.publishRoomEvent
 	h.projectArtifact = h.projectTaskArtifact
 	return h
 }
@@ -321,7 +320,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		}
 		fence = e.OriginEventID + "\x00" + e.Recipient
 	} else {
-		if caller.Role == authpkg.RoleManager || (e.ProjectID == "" && e.MainTaskID == "") || (e.ProjectID != "" && !coordinationSafeID.MatchString(e.ProjectID)) || (e.MainTaskID != "" && !coordinationSafeID.MatchString(e.MainTaskID)) || (e.TaskID != "" && !coordinationSafeID.MatchString(e.TaskID)) {
+		if caller.Role == authpkg.RoleManager || !coordinationSafeID.MatchString(e.MainTaskID) || (e.TaskID != "" && !coordinationSafeID.MatchString(e.TaskID)) {
 			return reject()
 		}
 		actor, err := h.worker(ctx, caller.Username)
@@ -346,57 +345,48 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		if !coordinationStorageTeamSafe(e.StorageTeam) {
 			return reject()
 		}
-		project, err := h.readPlanDocument(ctx, e)
+		mainTask, err := h.readPlanDocument(ctx, e)
 		if err != nil {
 			return e, err
 		}
-		identityMatches := coordinationString(project, "project_id") == e.ProjectID
-		if e.MainTaskID != "" {
-			identityMatches = coordinationString(project, "task_id") == e.MainTaskID && coordinationString(project, "task_kind") == "main"
-			if e.ProjectID != "" && coordinationString(project, "project_id") != e.ProjectID {
-				return reject()
-			}
-			e.ProjectID = coordinationString(project, "project_id")
-		}
-		if !identityMatches || (coordinationString(project, "team_id") != tm.Name && coordinationString(project, "team_id") != e.StorageTeam) {
+		identityMatches := coordinationString(mainTask, "task_id") == e.MainTaskID && coordinationString(mainTask, "task_kind") == "main"
+		if !identityMatches || (coordinationString(mainTask, "team_id") != tm.Name && coordinationString(mainTask, "team_id") != e.StorageTeam) {
 			return reject()
 		}
-		if e.MainTaskID != "" && project["task_plan"] != nil {
+		if mainTask["task_plan"] != nil {
 			e.Protocol = "task/v1"
 		}
-		e.RoomID = coordinationString(project, "room_id")
-		e.PlanType = coordinationString(project, "plan_type")
-		e.DispatchMode = coordinationString(project, "dispatch_mode")
-		e.RequesterRoute = coordinationMap(project, "requester_reply_route")
+		e.RoomID = coordinationString(mainTask, "room_id")
+		e.PlanType = coordinationString(mainTask, "plan_type")
+		e.DispatchMode = coordinationString(mainTask, "dispatch_mode")
+		e.RequesterRoute = coordinationMap(mainTask, "requester_reply_route")
 		var task map[string]any
 		if e.TaskID != "" {
 			task, err = h.readTaskDocument(ctx, e.StorageTeam, e.TaskID)
 			if err != nil {
 				return e, err
 			}
-			if coordinationString(task, "task_id") != e.TaskID || coordinationString(task, "project_id") != e.ProjectID || coordinationString(task, "main_task_id") != e.MainTaskID {
+			if coordinationString(task, "task_id") != e.TaskID || coordinationString(task, "main_task_id") != e.MainTaskID {
 				return reject()
 			}
-			if e.MainTaskID != "" {
-				nodes, _ := project["tasks"].([]any)
-				member := false
-				for _, item := range nodes {
-					n, _ := item.(map[string]any)
-					if coordinationString(n, "task_id") == e.TaskID {
-						member = true
-						break
-					}
+			nodes, _ := mainTask["tasks"].([]any)
+			member := false
+			for _, item := range nodes {
+				n, _ := item.(map[string]any)
+				if coordinationString(n, "task_id") == e.TaskID {
+					member = true
+					break
 				}
-				if !member {
-					return reject()
-				}
+			}
+			if !member {
+				return reject()
 			}
 		}
 		switch e.Kind {
 		case "task_persist":
-			watch := coordinationMap(project, "persist")
-			owner := coordinationString(project, "assigned_to")
-			if caller.Role != authpkg.RoleTeamLeader || !persistRunnable(project) || e.MainTaskID == "" || e.TaskID != "" || e.DeliveryID == "" || watch["delivery"] != e.DeliveryID || !matchesTaskWorker(actor, owner) {
+			watch := coordinationMap(mainTask, "persist")
+			owner := coordinationString(mainTask, "assigned_to")
+			if caller.Role != authpkg.RoleTeamLeader || !persistRunnable(mainTask) || e.MainTaskID == "" || e.TaskID != "" || e.DeliveryID == "" || watch["delivery"] != e.DeliveryID || !matchesTaskWorker(actor, owner) {
 				return reject()
 			}
 			if err = h.targetWorker(&e, actor); err != nil {
@@ -472,20 +462,20 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 				}
 			}
 
-		case "project_ready", "main_task_ready":
+		case "main_task_ready":
 			e.Handoff = ""
 			var notices map[string]taskNotificationIntent
-			data, _ := json.Marshal(project["task_notifications"])
+			data, _ := json.Marshal(mainTask["task_notifications"])
 			_ = json.Unmarshal(data, &notices)
 			intent := notices["ready"]
 			if e.Protocol == "task/v1" {
 				e.Handoff = intent.Event.Handoff
 			}
-			round := coordinationString(project, "task_rework_id")
+			round := coordinationString(mainTask, "task_rework_id")
 			if e.Kind == "main_task_ready" && e.Protocol == "task/v1" && e.DeliveryID != round {
 				return reject()
 			}
-			if !coordinationReady(project) || (e.Kind == "main_task_ready") != (e.MainTaskID != "") {
+			if !coordinationReady(mainTask) {
 				return reject()
 			}
 			recipient := actor
@@ -493,7 +483,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 				if caller.Role != authpkg.RoleWorker || e.Protocol != "task/v1" || intent.ActorRole != caller.Role || intent.ActorName != actor.Name || intent.Event.Kind != e.Kind || intent.Event.MainTaskID != e.MainTaskID {
 					return reject()
 				}
-				recipient, err = h.worker(ctx, coordinationString(coordinationMap(project, "task_plan"), "actor_name"))
+				recipient, err = h.worker(ctx, coordinationString(coordinationMap(mainTask, "task_plan"), "actor_name"))
 				if err != nil {
 					return e, err
 				}
@@ -506,7 +496,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 				return e, err
 			}
 			context := []map[string]any{}
-			nodes, _ := project["tasks"].([]any)
+			nodes, _ := mainTask["tasks"].([]any)
 			parents := map[string]bool{}
 			for _, item := range nodes {
 				n, _ := item.(map[string]any)
@@ -527,26 +517,26 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 				}
 				context = append(context, map[string]any{"task_id": id, "title": node["title"], "assigned_to": node["assigned_to"], "status": node["status"], "spec": coordinationClip(coordinationString(node, "spec"), 2048), "summary": coordinationClip(coordinationString(result, "summary"), 1024), "deliverables": result["deliverables"]})
 			}
-			details, _ := json.Marshal(map[string]any{"main_task_id": e.MainTaskID, "project_id": e.ProjectID, "title": project["title"], "accepted_results": context})
+			details, _ := json.Marshal(map[string]any{"main_task_id": e.MainTaskID, "title": mainTask["title"], "accepted_results": context})
 			e.Text = string(details)
 			fence = coordinationScopeID(e)
 			if e.Kind == "main_task_ready" && e.Protocol == "task/v1" && round != "" {
 				fence += "\x00" + round
 			}
-		case "project_completed", "main_task_completed":
-			e.OriginEventID = coordinationString(coordinationMap(project, "task_origin"), "event_id")
-			if caller.Role != authpkg.RoleTeamLeader || coordinationString(project, "status") != "completed" || (e.Kind == "main_task_completed") != (e.MainTaskID != "") {
+		case "main_task_completed":
+			e.OriginEventID = coordinationString(coordinationMap(mainTask, "task_origin"), "event_id")
+			if caller.Role != authpkg.RoleTeamLeader || coordinationString(mainTask, "status") != "completed" {
 				return reject()
 			}
 			reportKey := coordinationPlanPath(e, "result.md")
 			var reportDigest string
-			if saved, exists := project["task_completion"]; exists {
+			if saved, exists := mainTask["task_completion"]; exists {
 				data, _ := json.Marshal(saved)
 				var completion taskCompletion
 				if json.Unmarshal(data, &completion) != nil || !validArtifactDigest(completion.ReportSHA256) {
 					return reject()
 				}
-				if e.Kind == "main_task_completed" && coordinationString(project, "task_correction_id") != "" && e.DeliveryID != completion.ID {
+				if e.Kind == "main_task_completed" && coordinationString(mainTask, "task_correction_id") != "" && e.DeliveryID != completion.ID {
 					return reject()
 				}
 				e.Artifacts = completion.Artifacts
@@ -565,9 +555,9 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 			}
 			e.FinalReport = strings.TrimSpace(string(report))
 
-			route := coordinationMap(project, "reply_route")
+			route := coordinationMap(mainTask, "reply_route")
 			target := coordinationString(route, "target_user")
-			origin := coordinationMap(project, "task_origin")
+			origin := coordinationMap(mainTask, "task_origin")
 			if e.Kind == "main_task_completed" && target == actor.Status.MatrixUserID &&
 				coordinationString(origin, "dispatch_agent") == actor.Name && coordinationString(origin, "dispatch_agent_role") == authpkg.RoleTeamLeader {
 				if err = h.targetWorker(&e, actor); err != nil {
@@ -621,16 +611,12 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 	return e, nil
 }
 
-func coordinationReady(project map[string]any) bool {
-	active := "active"
-	if coordinationString(project, "task_kind") == "main" {
-		active = "in_progress"
-	}
-	status := coordinationString(project, "status")
-	if (status != active && !(active == "in_progress" && status == "submitted")) || coordinationString(project, "plan_type") == "loop" {
+func coordinationReady(mainTask map[string]any) bool {
+	status := coordinationString(mainTask, "status")
+	if coordinationString(mainTask, "task_kind") != "main" || (status != "in_progress" && status != "submitted") {
 		return false
 	}
-	nodes, _ := project["tasks"].([]any)
+	nodes, _ := mainTask["tasks"].([]any)
 	parents := map[string]bool{}
 	for _, item := range nodes {
 		node, _ := item.(map[string]any)

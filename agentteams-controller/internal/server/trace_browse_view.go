@@ -272,7 +272,7 @@ func (config langfuseQuery) tracePage(ctx context.Context, id string, page int, 
 	return result, nil
 }
 
-func (h *ProjectHandler) getTraceBrowseView(w http.ResponseWriter, r *http.Request, id string) {
+func (h *TaskHandler) getTraceBrowseView(w http.ResponseWriter, r *http.Request, id string) {
 	caller := traceReader(w, r)
 	if caller == nil {
 		return

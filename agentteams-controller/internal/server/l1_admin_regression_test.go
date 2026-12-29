@@ -145,20 +145,6 @@ func TestL1AdminRegression(t *testing.T) {
 		json.Unmarshal(trash.Body.Bytes(), &listing)
 		request(t, s, "alice", "DELETE", "/api/v1/humans/bob/trash/"+listing.Items[0].ID, "", 200)
 	})
-	t.Run("cross-team project controls and audit attribution", func(t *testing.T) {
-		s, store := newRig(t)
-		putProject(store, "teams/team-b/shared/projects/p-b/meta.json", map[string]any{"project_id": "p-b", "team_id": "team-b", "title": "Regression", "status": "active", "plan_type": "dag", "tasks": []any{}})
-		request(t, s, "alice", "GET", "/api/v1/projects/p-b/workflow", "", 200)
-		request(t, s, "bob", "GET", "/api/v1/projects/p-b/workflow", "", 404)
-		request(t, s, "alice", "POST", "/api/v1/projects/p-b/pause", `{"reason":"admin regression"}`, 200)
-		data, _ := store.GetObject(context.Background(), "teams/team-b/shared/projects/p-b/meta.json")
-		if !bytes.Contains(data, []byte(`"actor":"alice"`)) {
-			t.Fatalf("canonical actor missing: %s", data)
-		}
-		request(t, s, "alice", "POST", "/api/v1/projects/p-b/resume", `{}`, 200)
-		request(t, s, "alice", "GET", "/api/v1/audit", "", 200)
-		request(t, s, "bob", "GET", "/api/v1/audit", "", 400)
-	})
 	t.Run("cross-team skill publishing and catalog", func(t *testing.T) {
 		s, store := newRig(t)
 		var body bytes.Buffer

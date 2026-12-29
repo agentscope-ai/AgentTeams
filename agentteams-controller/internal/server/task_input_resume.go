@@ -37,7 +37,7 @@ func inputResumeAllowed(task map[string]any) bool {
 
 // Only an explicit conditional Leader decision can schedule work. Never infer
 // authorization from a report, filename in chat, or the persist setting.
-func (h *ProjectHandler) resumeBlockedInput(ctx context.Context, key string, body []byte, child map[string]any, review taskReview) {
+func (h *TaskHandler) resumeBlockedInput(ctx context.Context, key string, body []byte, child map[string]any, review taskReview) {
 	id := coordinationString(child, "main_task_id")
 	strict, ok := h.oss.(conditionalWriter)
 	if !ok || !isSafeTaskID(id) || review.ResumeInput == "" || review.ReplacementSpec != "" ||

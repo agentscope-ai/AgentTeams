@@ -19,7 +19,7 @@ func TestLeaderRoomInputChecksRegisteredLeaderRoomAndHuman(t *testing.T) {
 	team := teamWithRoster("alpha")
 	team.Status.TeamRoomID = "!alpha:test"
 	team.Spec.WorkerMembers = []v1beta1.TeamWorkerRef{{Name: "lead", Role: "team_leader"}}
-	project := newProjectTestHandler(t, store, team, teamWithRoster("other"))
+	project := newTaskTestHandler(t, store, team, teamWithRoster("other"))
 	if err := project.client.Create(context.Background(), humanCR("luo", "@luo:test")); err != nil {
 		t.Fatal(err)
 	}

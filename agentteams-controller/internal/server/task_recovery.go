@@ -85,13 +85,13 @@ type taskCheckpoint struct {
 }
 
 type TaskRecoveryHandler struct {
-	project  *ProjectHandler
+	tasks  *TaskHandler
 	deps     ServerDeps
 	instance func(context.Context, *authpkg.CallerIdentity) (string, string, error)
 }
 
-func NewTaskRecoveryHandler(project *ProjectHandler, deps ServerDeps) *TaskRecoveryHandler {
-	h := &TaskRecoveryHandler{project: project, deps: deps}
+func NewTaskRecoveryHandler(tasks *TaskHandler, deps ServerDeps) *TaskRecoveryHandler {
+	h := &TaskRecoveryHandler{tasks: tasks, deps: deps}
 	return h
 }
 
@@ -350,7 +350,7 @@ func (h *TaskRecoveryHandler) leaderCheck(ctx context.Context, key string, task 
 	if json.Unmarshal(task["task_plan_id"], &planID) != nil || planID == "" || json.Unmarshal(task["room_id"], &room) != nil || room == "" {
 		return nil
 	}
-	main, plan, _, err := h.project.readTaskPlan(ctx, path.Join(path.Dir(path.Dir(key)), ev.MainTaskID, "meta.json"), planID)
+	main, plan, _, err := h.tasks.readTaskPlan(ctx, path.Join(path.Dir(path.Dir(key)), ev.MainTaskID, "meta.json"), planID)
 	if err != nil || main["status"] != "in_progress" || main["task_id"] != ev.MainTaskID || main["task_cancellation"] != nil || plan.RoomID != room ||
 		coordinationMap(coordinationMap(main, "task_attempts"), ev.TaskID) != nil {
 		return nil
@@ -363,7 +363,7 @@ func (h *TaskRecoveryHandler) leaderCheck(ctx context.Context, key string, task 
 	for _, owner := range owners {
 		if owner != "" && owner == main["assigned_to"] {
 			previous := run.Checkpoint.ReplyEvent
-			if !h.project.reviewEvidence(ctx, task, intents, run, room, plan.ActorName, 20*time.Second) {
+			if !h.tasks.reviewEvidence(ctx, task, intents, run, room, plan.ActorName, 20*time.Second) {
 				return nil
 			}
 			var amendment string
@@ -377,7 +377,7 @@ func (h *TaskRecoveryHandler) leaderCheck(ctx context.Context, key string, task 
 }
 
 func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg.CallerIdentity, checks *[]leaderTaskCheck) ([]taskRecoveryItem, error) {
-	prefixes, aliases, err := h.project.taskMetaPrefixes(ctx)
+	prefixes, aliases, err := h.tasks.taskMetaPrefixes(ctx)
 	if err != nil {
 		return nil, errors.New("task scopes unavailable")
 	}
@@ -391,7 +391,7 @@ func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg
 		if !callerMatchesStorageTeam(caller, team, aliases) {
 			continue
 		}
-		children, err := h.project.oss.ListObjects(ctx, prefix)
+		children, err := h.tasks.oss.ListObjects(ctx, prefix)
 		if err != nil {
 			return nil, errors.New("task discovery unavailable")
 		}
@@ -400,7 +400,7 @@ func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg
 			if !ok {
 				continue
 			}
-			data, err := h.project.oss.GetObject(ctx, key)
+			data, err := h.tasks.oss.GetObject(ctx, key)
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
@@ -421,7 +421,7 @@ func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg
 			if !recoveryStatus(task) || !taskAssignedTo(task, owners...) {
 				continue
 			}
-			superseded, err := h.project.checkTaskExecution(ctx, key, task, requiresActiveTask(task))
+			superseded, err := h.tasks.checkTaskExecution(ctx, key, task, requiresActiveTask(task))
 			if errors.Is(err, errMainPaused) {
 				continue
 			}
@@ -448,8 +448,8 @@ func unresolvedOperation(cp *taskCheckpoint) bool {
 
 func (h *TaskRecoveryHandler) validateCheckpoint(ctx context.Context, key string, old, cp *taskCheckpoint) error {
 	var store oss.StorageClient
-	if h.project != nil {
-		store = h.project.oss
+	if h.tasks != nil {
+		store = h.tasks.oss
 	}
 	return validateWorkCheckpoint(ctx, store, key, path.Dir(key)+"/", old, cp)
 }
@@ -482,11 +482,11 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		writeError(w, 400, "invalid execution request")
 		return
 	}
-	key, team, ok := h.project.resolveTaskMetaCommitKey(w, r, r.PathValue("id"))
+	key, team, ok := h.tasks.resolveTaskMetaCommitKey(w, r, r.PathValue("id"))
 	if !ok {
 		return
 	}
-	data, err := h.project.oss.GetObject(r.Context(), key)
+	data, err := h.tasks.oss.GetObject(r.Context(), key)
 	var task map[string]json.RawMessage
 	if err != nil || json.Unmarshal(data, &task) != nil {
 		writeError(w, 503, "task snapshot unavailable")
@@ -511,7 +511,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		return
 	}
 	starting := (input.Action == "claim" || input.Action == "resume_interrupted") && requiresActiveTask(task)
-	if superseded, err := h.project.checkTaskExecution(r.Context(), key, task, starting); errors.Is(err, errMainPaused) {
+	if superseded, err := h.tasks.checkTaskExecution(r.Context(), key, task, starting); errors.Is(err, errMainPaused) {
 		writeError(w, 409, err.Error())
 		return
 	} else if err != nil {
@@ -555,7 +555,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		name = worker.Spec.EffectiveWorkerName(worker.Name)
 	}
 	start := service.WorkerStart{InstanceID: instance, ProcessID: input.ProcessID, Runtime: runtime}
-	op, err := executionHandoff(r.Context(), h.project.oss, name, start)
+	op, err := executionHandoff(r.Context(), h.tasks.oss, name, start)
 	if err != nil {
 		writeHandoffAdmissionError(w, err)
 		return
@@ -587,7 +587,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		if execution.Guard.Preparation < failureLimit {
 			task["execution"], _ = json.Marshal(execution)
 			next, _ := json.Marshal(task)
-			strict, ok := h.project.oss.(conditionalWriter)
+			strict, ok := h.tasks.oss.(conditionalWriter)
 			if !ok || strict.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(data)) != nil {
 				writeMetaConflict(w)
 				return
@@ -596,17 +596,17 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 			return
 		}
 		child["execution"] = execution
-		h.project.reportExecutionBlocker(w, r, key, team, data, child, execution, authzActor(caller), "", false)
+		h.tasks.reportExecutionBlocker(w, r, key, team, data, child, execution, authzActor(caller), "", false)
 		return
 	}
-	spec, err := h.project.oss.GetObject(r.Context(), path.Dir(key)+"/spec.md")
+	spec, err := h.tasks.oss.GetObject(r.Context(), path.Dir(key)+"/spec.md")
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		writeError(w, 503, "task description unavailable")
 		return
 	}
 	var savedResult string
 	if cp := execution.Checkpoint; cp != nil && cp.Result != nil && cp.Delivery == "pending" {
-		result, err := h.project.oss.GetObject(r.Context(), cp.Result.Key)
+		result, err := h.tasks.oss.GetObject(r.Context(), cp.Result.Key)
 		sum := sha256.Sum256(result)
 		if err != nil || int64(len(result)) != cp.Result.Size || hex.EncodeToString(sum[:]) != cp.Result.SHA256 {
 			writeError(w, 409, "saved result is unavailable or changed")
@@ -683,7 +683,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 			if warn {
 				task["execution"], _ = json.Marshal(execution)
 				next, _ := json.Marshal(task)
-				strict, ok := h.project.oss.(conditionalWriter)
+				strict, ok := h.tasks.oss.(conditionalWriter)
 				if !ok || strict.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(data)) != nil {
 					writeMetaConflict(w)
 					return
@@ -696,7 +696,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 				writeError(w, 409, "execution changed")
 				return
 			}
-			h.project.reportExecutionBlocker(w, r, key, team, data, child, execution, authzActor(caller), "", true)
+			h.tasks.reportExecutionBlocker(w, r, key, team, data, child, execution, authzActor(caller), "", true)
 			return
 		}
 		if op == nil && (status == "assigned" || status == "in_progress") && execution.observeTurn(input.Checkpoint, input.Action == "release") {
@@ -705,7 +705,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 				execution.Checkpoint = input.Checkpoint
 				execution.State = "released"
 				child["execution"] = execution
-				h.project.reportExecutionBlocker(w, r, key, team, data, child, execution, authzActor(caller), "", false)
+				h.tasks.reportExecutionBlocker(w, r, key, team, data, child, execution, authzActor(caller), "", false)
 				return
 			}
 		}
@@ -766,7 +766,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 			return
 		}
 		resultKey := path.Dir(key) + "/" + strings.TrimPrefix(reportPath, prefix)
-		result, err := h.project.oss.GetObject(r.Context(), resultKey)
+		result, err := h.tasks.oss.GetObject(r.Context(), resultKey)
 		if err != nil || len(result) == 0 {
 			writeError(w, 409, "persisted submitted result is unavailable; verification required")
 			return
@@ -787,7 +787,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 			if summary := strings.TrimSpace(submission.Request.Summary); summary != report {
 				result = []byte(summary)
 				resultKey = path.Dir(key) + "/artifacts/" + fmt.Sprintf("%x", sha256.Sum256(result))
-				create, ok := h.project.oss.(createIfAbsentWriter)
+				create, ok := h.tasks.oss.(createIfAbsentWriter)
 				if !ok {
 					writeError(w, 503, "conditional task storage required")
 					return
@@ -837,7 +837,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	}
 	task["execution"], _ = json.Marshal(execution)
 	body, _ := json.Marshal(task)
-	strict, ok := h.project.oss.(conditionalWriter)
+	strict, ok := h.tasks.oss.(conditionalWriter)
 	if !ok {
 		writeError(w, 503, "strict conditional storage required")
 		return
@@ -853,17 +853,17 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	if releaseHandoff {
 		var child map[string]any
 		if json.Unmarshal(body, &child) == nil {
-			h.project.syncTaskHandoff(r.Context(), key, child)
+			h.tasks.syncTaskHandoff(r.Context(), key, child)
 		}
 	}
-	if admission == "claim" && !handoffClaimStillOpen(w, r, h.project.oss, name, start) {
+	if admission == "claim" && !handoffClaimStillOpen(w, r, h.tasks.oss, name, start) {
 		return
 	}
 	w.Header().Set("ETag", contentETag(body))
 	httputil.WriteJSON(w, 200, map[string]any{"task": task, "execution": execution, "etag": contentETag(body), "spec": string(spec), "saved_result": savedResult})
 }
 
-func (h *ProjectHandler) validateExecutionCommit(w http.ResponseWriter, r *http.Request, current, body []byte) bool {
+func (h *TaskHandler) validateExecutionCommit(w http.ResponseWriter, r *http.Request, current, body []byte) bool {
 	old, had := rawJSONField(current, "execution")
 	next, has := rawJSONField(body, "execution")
 	if had != has || (had && !sameJSONValue(old, next)) {
@@ -918,7 +918,7 @@ func (h *TaskRecoveryHandler) RequestSubmissionCheck(w http.ResponseWriter, r *h
 		writeError(w, 503, "leader unavailable")
 		return
 	}
-	key, _, ok := h.project.resolveTaskMetaCommitKey(w, r, expected.TaskID)
+	key, _, ok := h.tasks.resolveTaskMetaCommitKey(w, r, expected.TaskID)
 	if !ok {
 		return
 	}
@@ -927,7 +927,7 @@ func (h *TaskRecoveryHandler) RequestSubmissionCheck(w http.ResponseWriter, r *h
 		writeError(w, 503, "leader unavailable")
 		return
 	}
-	data, err := h.project.oss.GetObject(ctx, key)
+	data, err := h.tasks.oss.GetObject(ctx, key)
 	var task map[string]json.RawMessage
 	if err != nil || json.Unmarshal(data, &task) != nil {
 		writeError(w, 503, "task unavailable")
@@ -936,7 +936,7 @@ func (h *TaskRecoveryHandler) RequestSubmissionCheck(w http.ResponseWriter, r *h
 	if !taskAssignedTo(task, owners...) {
 		if current := h.leaderCheck(ctx, key, task, owners); current != nil && *current == expected {
 			var intents map[string]taskNotificationIntent
-			if json.Unmarshal(task["task_notifications"], &intents) != nil || !h.project.checkPendingSubmission(ctx, key, data, task, intents, current) {
+			if json.Unmarshal(task["task_notifications"], &intents) != nil || !h.tasks.checkPendingSubmission(ctx, key, data, task, intents, current) {
 				writeError(w, 409, "task changed or check unavailable")
 				return
 			}

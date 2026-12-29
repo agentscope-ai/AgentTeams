@@ -18,7 +18,7 @@ const executionQuietWindow = 10 * time.Minute
 // Inspect quiet executions independently of reminders. Ask for inspection
 // once per active generation. Never revoke a lease or infer completion here.
 // False keeps a changing or not-yet-due snapshot out of the settled cache.
-func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, body []byte, task map[string]json.RawMessage, intents map[string]taskNotificationIntent, now time.Time) bool {
+func (h *TaskHandler) checkStalledExecution(ctx context.Context, key string, body []byte, task map[string]json.RawMessage, intents map[string]taskNotificationIntent, now time.Time) bool {
 	preparing := string(task["status"]) == `"assigned"`
 	if string(task["task_kind"]) != `"execution"` || (!preparing && string(task["status"]) != `"in_progress"`) {
 		return true
@@ -273,7 +273,7 @@ func (p *taskRunProgress) failed() bool {
 	return last.Type == "error" && json.Unmarshal(last.Payload, &payload) == nil && payload.Kind == "failed"
 }
 
-func (h *ProjectHandler) observeRunFailure(e matrixEvent) {
+func (h *TaskHandler) observeRunFailure(e matrixEvent) {
 	var p taskRunProgress
 	if h.runFailures != nil && e.RoomID != "" && e.EventID != "" && json.Unmarshal(e.Content.Run, &p) == nil && p.failed() {
 		h.runFailures.Add(runFailureKey{e.RoomID, p.ID}, runFailureHint{e.EventID, time.Now().Add(executionQuietWindow)})

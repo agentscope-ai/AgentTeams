@@ -42,6 +42,13 @@ else
 fi
 update_builtin_section "${WORKSPACE}/TOOLS.md" "${AGENT_SRC}/TOOLS.md"
 
+# Retire only the shipped skill. Keep local additions outside skill discovery.
+legacy_skill="${WORKSPACE}/skills/project-management"
+if [ -f "${legacy_skill}/SKILL.md" ] && grep -q 'Use when admin asks to start a multi-worker project' "${legacy_skill}/SKILL.md"; then
+    archive="$(mktemp -d "${WORKSPACE}/.retired-skills.XXXXXXXX")" || exit 1
+    mv "${legacy_skill}" "${archive}/" || exit 1
+fi
+
 # SKILL.md upgrade strategy depends on runtime:
 #   - CoPaw: direct copy (YAML front matter must be at byte 0; markers would break parsing)
 #   - OpenClaw: marker-based merge (preserves user content after builtin-end marker)

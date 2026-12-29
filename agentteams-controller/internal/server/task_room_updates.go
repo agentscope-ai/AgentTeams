@@ -19,7 +19,7 @@ type taskRoomUpdate struct {
 	acknowledge func(plan map[string]any, event string) bool
 }
 
-func (h *ProjectHandler) publishTaskRoomUpdate(ctx context.Context, key string, main map[string]any, update taskRoomUpdate) bool {
+func (h *TaskHandler) publishTaskRoomUpdate(ctx context.Context, key string, main map[string]any, update taskRoomUpdate) bool {
 	strict, ok := h.oss.(conditionalWriter)
 	if !ok || h.coordination == nil || main["status"] == "cancelled" {
 		return false
@@ -60,7 +60,7 @@ func (h *ProjectHandler) publishTaskRoomUpdate(ctx context.Context, key string, 
 	return false
 }
 
-func (h *ProjectHandler) publishTaskOverview(ctx context.Context, key string, main map[string]any, plan taskPlan) {
+func (h *TaskHandler) publishTaskOverview(ctx context.Context, key string, main map[string]any, plan taskPlan) {
 	h.publishTaskRoomUpdate(ctx, key, main, taskRoomUpdate{
 		actor: plan.ActorName, txn: "task-plan-overview:" + plan.ID,
 		content: taskBusinessText(plan.Request.Overview, plan.RunID),
@@ -74,7 +74,7 @@ func (h *ProjectHandler) publishTaskOverview(ctx context.Context, key string, ma
 	})
 }
 
-func (h *ProjectHandler) publishTaskReview(ctx context.Context, key string, main, child map[string]any, review taskReview) {
+func (h *TaskHandler) publishTaskReview(ctx context.Context, key string, main, child map[string]any, review taskReview) {
 	id := coordinationString(child, "task_id")
 	pending := coordinationMap(coordinationMap(main, "task_plan"), "pending_reviews")
 	if pending[id] != review.ID {

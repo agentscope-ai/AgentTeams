@@ -31,7 +31,7 @@ type taskCompletion struct {
 	ReportSHA256      string              `json:"report_sha256"`
 }
 
-func (h *ProjectHandler) ownsMainTask(w http.ResponseWriter, r *http.Request, task map[string]any) bool {
+func (h *TaskHandler) ownsMainTask(w http.ResponseWriter, r *http.Request, task map[string]any) bool {
 	caller := authpkg.CallerFromContext(r.Context())
 	if caller == nil || caller.Role != authpkg.RoleTeamLeader || caller.Team == "" || (caller.ServiceAccountNamespace != "" && caller.ServiceAccountNamespace != h.namespace) {
 		writeError(w, 403, "assigned Team Leader required")
@@ -58,7 +58,7 @@ func (h *ProjectHandler) ownsMainTask(w http.ResponseWriter, r *http.Request, ta
 
 // CompleteTask saves the immutable final report and the original-conversation
 // notification intent in one Task CAS. Native Agents never send this reply.
-func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !isSafeTaskID(id) {
 		writeError(w, 400, "invalid task id")
@@ -175,7 +175,7 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 			data, err := h.oss.GetObject(r.Context(), childKey)
 			var child map[string]any
 			var childRaw map[string]json.RawMessage
-			if err != nil || json.Unmarshal(data, &child) != nil || json.Unmarshal(data, &childRaw) != nil || coordinationString(child, "task_id") != childID || coordinationString(child, "main_task_id") != id || coordinationString(child, "project_id") != coordinationString(task, "project_id") || coordinationString(child, "status") != "completed" || coordinationString(child, "assigned_to") != coordinationString(node, "assigned_to") {
+			if err != nil || json.Unmarshal(data, &child) != nil || json.Unmarshal(data, &childRaw) != nil || coordinationString(child, "task_id") != childID || coordinationString(child, "main_task_id") != id || coordinationString(child, "status") != "completed" || coordinationString(child, "assigned_to") != coordinationString(node, "assigned_to") {
 				if forced {
 					continue
 				}
@@ -292,7 +292,7 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 		task["deliverables"] = []string{"shared/tasks/" + id + "/artifacts/" + digest}
 		task["deliverable_refs"] = []string{artifactID}
 		task["completed_at"] = time.Now().UTC().Format(time.RFC3339)
-		event := coordinationEvent{Kind: "main_task_completed", MainTaskID: id, ProjectID: coordinationString(task, "project_id")}
+		event := coordinationEvent{Kind: "main_task_completed", MainTaskID: id}
 		if coordinationString(task, "task_correction_id") != "" {
 			event.DeliveryID = completionID
 		}
@@ -324,7 +324,7 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 	writeError(w, 409, "main task changed during completion; retry unchanged report")
 }
 
-func (h *ProjectHandler) writeTaskCompletion(w http.ResponseWriter, r *http.Request, key, id, team string, task map[string]any) {
+func (h *TaskHandler) writeTaskCompletion(w http.ResponseWriter, r *http.Request, key, id, team string, task map[string]any) {
 	if task["task_cancellation_applied"] == false {
 		// The committed main record fences new work. The notification scan
 		// retries unfinished child updates independently of report delivery.

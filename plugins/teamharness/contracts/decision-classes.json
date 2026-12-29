@@ -13,9 +13,10 @@
     {
       "id": "r1",
       "name": "task_result_acceptance",
-      "description": "The trusted Leader accepts or rejects a submitted task result (projectflow accept_task_result). Fenced by the task's submission identity: submissionId must match the current submission, and the persisted task result digest must match its structured result; a mismatched fence is refused. Result status must match what was submitted.",
+      "description": "The Leader accepts or rejects the current submission after reviewing the task result.",
       "decision_points": [
-        "projectflow.accept_task_result"
+        "task.accept",
+        "task.reject"
       ],
       "recommended_action": "require_review"
     },
@@ -40,21 +41,15 @@
     {
       "id": "r4",
       "name": "loop_review_verdict",
-      "description": "The per-iteration review verdict of a Loop project: the record_loop_iteration review variant (emitter 'record_loop_iteration:review', event SIG-VERDICT, origin critic_verdict) decides whether the loop continues with the next iteration or stops.",
-      "decision_points": [
-        "projectflow.record_loop_iteration"
-      ],
+      "description": "Reserved for historical loop review records.",
+      "decision_points": [],
       "recommended_action": "require_review"
     },
     {
       "id": "r5",
-      "name": "project_lifecycle",
-      "description": "Project-level control decisions: pause_project / resume_project / complete_project - the Go Controller intervention family (event SIG-DECISION, origin decision_lock). Mutating actions refuse to continue on stale local state after a failed authoritative pull so a Controller pause/resume/replan is never clobbered; complete_project is idempotent and withholds the PROJECT_COMPLETED notification when the shared-storage sync fails.",
-      "decision_points": [
-        "projectflow.pause_project",
-        "projectflow.resume_project",
-        "projectflow.complete_project"
-      ],
+      "name": "main_task_lifecycle",
+      "description": "The Leader completes or reopens the main task.",
+      "decision_points": ["task.complete", "task.rework"],
       "recommended_action": "require_lease"
     },
     {

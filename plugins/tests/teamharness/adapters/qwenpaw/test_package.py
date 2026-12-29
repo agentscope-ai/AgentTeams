@@ -65,13 +65,10 @@ def test_build_qwenpaw_native_plugin_package(tmp_path: Path) -> None:
         assert f"{root}/teamharness/mcp/roomflow_tool.py" in names
         assert not any(name.startswith(f"{root}/teamharness/hooks/") for name in names)
         communication_skill = archive.read(f"{root}/teamharness/skills/team/communication/SKILL.md").decode("utf-8")
-        project_skill = archive.read(f"{root}/teamharness/skills/team/project-management/SKILL.md").decode("utf-8")
+        assert not any("/skills/team/project-management/" in path for path in names)
         assert communication_skill.startswith("---\n")
         assert "name: teamharness-communication" in communication_skill
         assert "description:" in communication_skill
-        assert project_skill.startswith("---\n")
-        assert "name: teamharness-project-management" in project_skill
-        assert "payload` as a JSON object" in project_skill
 
         # The full Skill can be loaded after the shorter Manager system policy.
         # Its phase-ending rule must not contradict multi-request intake.

@@ -29,7 +29,7 @@ Select an Agent to inspect its runtime, model, status, and available session/lif
 
 Thinking and tool calls from the same turn are grouped together. During execution, the process preview shows a bounded amount of live content; after completion, it folds automatically. Expand it when you need the intermediate details.
 
-The task board and conversation task context expose progress and outstanding human attention. Open the relevant task to inspect the request and submit a decision. Sending an additional chat message does not necessarily resolve an existing structured attention request. Use task pause/resume actions when available; see [Project Workflow API](project-workflow-api.md) for lifecycle semantics.
+The task board and conversation task context expose progress and outstanding human attention. Open the relevant task to inspect the request and submit a decision. Sending an additional chat message does not necessarily resolve an existing structured attention request. Use task pause/resume actions when available; see [Task inspection](project-workflow-api.md) for the current endpoints.
 
 Voice input writes a transcription into the draft for review before sending. See the [Dashboard voice-input guide](https://github.com/agentteams-group/agentteams-dashboard/blob/main/docs/voice-input.md) for local recognition and optional service configuration.
 

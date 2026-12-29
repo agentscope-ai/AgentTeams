@@ -24,7 +24,7 @@ import (
 // (mimicking one worker's qwenpaw app).
 func newTestCheckpointHandler(t *testing.T, kubeMode string, ts *httptest.Server, objs ...runtime.Object) *CheckpointHandler {
 	t.Helper()
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(objs...).Build()
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithRuntimeObjects(objs...).Build()
 	h := NewCheckpointHandler(k8s, "default", kubeMode, "agentteams-worker-")
 	if ts != nil {
 		h.workerBaseURL = func(string, map[string]string) string { return ts.URL }
@@ -338,7 +338,7 @@ func (c *captureRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 func TestCheckpoint_EffectivePrefixAndPortReachUpstream(t *testing.T) {
 	objs := checkpointTeamWithWorkers("team-a", "daily-carol")
 	objs[1].(*v1beta1.Worker).Spec.Env = map[string]string{"AGENTTEAMS_CONSOLE_PORT": "9090"}
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(objs...).Build()
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithRuntimeObjects(objs...).Build()
 
 	h := NewCheckpointHandler(k8s, "default", "embedded", "acme-worker-")
 	rt := &captureRoundTripper{}

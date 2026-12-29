@@ -47,7 +47,7 @@ fail!("tools/list response id mismatch: #{tools_response.inspect}") unless tools
 
 tools = tools_response.dig("result", "tools") || []
 tool_names = tools.map { |tool| tool["name"] }
-expected = %w[health message roomflow filesync artifact projectflow build_review_context task]
+expected = %w[health message roomflow filesync artifact build_review_context task]
 fail!("unexpected tools: #{tool_names.inspect}") unless tool_names == expected
 
 tool_by_name = tools.to_h { |tool| [tool["name"], tool] }
@@ -57,7 +57,6 @@ expected_keywords = {
   "roomflow" => ["task rooms", "execution-channel", "not requester reply channels"],
   "filesync" => ["shared/", "global-shared", "not periodic workspace sync"],
   "artifact" => ["workspace file", "Matrix room", "image album"],
-  "projectflow" => ["Project Work", "DAG", "Loop", "ordinary direct replies"],
   "task" => ["Task"],
   "build_review_context" => ["review context", "signal refs", "artifact refs", "empty set"]
 }

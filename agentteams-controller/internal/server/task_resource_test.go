@@ -14,7 +14,7 @@ import (
 
 func TestMainTaskNotificationReceipts(t *testing.T) {
 	store := ossfake.NewMemory()
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	putTask(store, taskMetaKey, map[string]any{
 		"task_id": "t1", "task_kind": "main", "status": "completed", "assigned_to": "leader", "room_id": "!r:test",
 		"task_notifications": map[string]taskNotificationIntent{
@@ -94,7 +94,7 @@ func TestTaskResourceHidesStorageLayoutAndPreservesSubmissionIdentity(t *testing
 	if err := store.PutObject(t.Context(), taskMetaKey, []byte(meta)); err != nil {
 		t.Fatal(err)
 	}
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/t1?team=alpha-team", nil)
 	req.SetPathValue("id", "t1")
 	rec := httptest.NewRecorder()
@@ -143,7 +143,7 @@ func TestTaskResourceKeepsTeamAuthorizationAndRejectsInvalidID(t *testing.T) {
 			if err := store.PutObject(t.Context(), taskMetaKey, []byte(`{"task_id":"t1","status":"assigned"}`)); err != nil {
 				t.Fatal(err)
 			}
-			h := newProjectTestHandler(t, store, team("alpha-team"))
+			h := newTaskTestHandler(t, store, team("alpha-team"))
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/t1?team="+tc.team, nil)
 			req.SetPathValue("id", tc.id)
 			rec := httptest.NewRecorder()
@@ -162,7 +162,7 @@ func TestTaskResourceInfersWorkerTeamForRepeatedTaskIDs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h := newProjectTestHandler(t, store, team("alpha-team"), team("beta-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"), team("beta-team"))
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/t1", nil)
 	r.SetPathValue("id", "t1")
 	w := httptest.NewRecorder()
@@ -226,7 +226,7 @@ func TestMainTaskResourceIncludesAcceptedCandidateAndReviewForClosure(t *testing
 }
 
 func TestMainTaskResourceRejectsChangedAcceptedResult(t *testing.T) {
-	for _, scenario := range []string{"wrong-main", "wrong-project", "wrong-assignee", "not-accepted", "missing-review", "wrong-submission", "unsafe-node"} {
+	for _, scenario := range []string{"wrong-main", "wrong-assignee", "not-accepted", "missing-review", "wrong-submission", "unsafe-node"} {
 		t.Run(scenario, func(t *testing.T) {
 			h, store, caller, submission := taskReviewFixture(t)
 			if w := callTaskReview(h, caller, submission, "Verified evidence", true); w.Code != 200 {
@@ -250,8 +250,6 @@ func TestMainTaskResourceRejectsChangedAcceptedResult(t *testing.T) {
 			switch scenario {
 			case "wrong-main":
 				child["main_task_id"] = "other"
-			case "wrong-project":
-				child["project_id"] = "other"
 			case "wrong-assignee":
 				child["assigned_to"] = "other"
 			case "not-accepted":

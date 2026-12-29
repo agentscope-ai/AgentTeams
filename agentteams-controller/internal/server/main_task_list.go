@@ -24,22 +24,19 @@ func taskWorkbenchHints(record map[string]any) *[]string {
 	return &hints
 }
 
-// Main-task plans are authoritative Task records, not synthetic Projects.
+// Main-task plans are authoritative for dependencies.
 // Expand planned children too: they may not have execution records until ready.
-func (h *ProjectHandler) appendMainTasks(ctx context.Context, tasks []teamTask, prefixes []string, accessible map[string]bool, teamFilter string) ([]teamTask, error) {
-	positions := map[string]int{}
-	for i, t := range tasks {
-		positions[t.TeamID+"\x00"+t.TaskID] = i
-	}
+func (h *TaskHandler) listMainTasks(ctx context.Context, prefixes []string, accessible map[string]bool, teamFilter string) ([]teamTask, error) {
+	tasks := make([]teamTask, 0)
 	for _, prefix := range prefixes {
 		if accessible != nil && !accessible[prefix] {
 			continue
 		}
-		team := teamFromPrefix(prefix)
+		team := candidateTeam(prefix)
 		if teamFilter != "" && team != teamFilter {
 			continue
 		}
-		taskPrefix := strings.TrimSuffix(prefix, "projects/") + "tasks/"
+		taskPrefix := prefix
 		children, err := h.oss.ListObjects(ctx, taskPrefix)
 		if err != nil {
 			return nil, err
@@ -90,10 +87,9 @@ func (h *ProjectHandler) appendMainTasks(ctx context.Context, tasks []teamTask, 
 			if coordinationString(main, "task_kind") != "main" {
 				continue
 			}
-			project := coordinationString(main, "project_id")
 			add := func(record map[string]any, parent string) {
 				nodeBytes, _ := json.Marshal(record)
-				var node projectTaskMeta
+				var node taskIndexNode
 				_ = json.Unmarshal(nodeBytes, &node)
 				if label := taskDisplayTitle(record); label != "" {
 					node.Title = label
@@ -108,7 +104,7 @@ func (h *ProjectHandler) appendMainTasks(ctx context.Context, tasks []teamTask, 
 				if parent != "" {
 					node.ParentTaskID = parent
 				}
-				row := teamTask{Archived: main["task_archived"] == true && coordinationString(main, "room_id") == "", Deleted: record["deleted"] == true || coordinationString(record, "deleted_at") != "", projectTaskMeta: node, ProjectID: project, TeamID: team, MainTaskID: id, TaskKind: coordinationString(record, "task_kind"), RoomID: coordinationString(main, "room_id"), SourceRoomID: coordinationString(main, "source_room_id"), CreatedAt: coordinationString(record, "created_at")}
+				row := teamTask{Archived: main["task_archived"] == true && coordinationString(main, "room_id") == "", Deleted: record["deleted"] == true || coordinationString(record, "deleted_at") != "", taskIndexNode: node, TeamID: team, MainTaskID: id, TaskKind: coordinationString(record, "task_kind"), RoomID: coordinationString(main, "room_id"), SourceRoomID: coordinationString(main, "source_room_id"), CreatedAt: coordinationString(record, "created_at")}
 				if parent != "" && (node.Status == "assigned" || node.Status == "in_progress" || node.Status == "submitted" || node.Status == "blocked") {
 					var run taskExecution
 					data, _ := json.Marshal(record["execution"])
@@ -134,13 +130,7 @@ func (h *ProjectHandler) appendMainTasks(ctx context.Context, tasks []teamTask, 
 				if row.CreatedAt == "" {
 					row.CreatedAt = coordinationString(record, "assigned_at")
 				}
-				k := team + "\x00" + node.TaskID
-				if pos, ok := positions[k]; ok {
-					tasks[pos] = row
-				} else {
-					positions[k] = len(tasks)
-					tasks = append(tasks, row)
-				}
+				tasks = append(tasks, row)
 			}
 			add(main, "")
 			nodes, _ := main["tasks"].([]any)

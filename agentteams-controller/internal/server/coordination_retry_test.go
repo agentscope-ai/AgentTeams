@@ -17,12 +17,12 @@ import (
 func pendingReview(t *testing.T) (*CoordinationHandler, *ossfake.Memory, coordinationDelivery) {
 	t.Helper()
 	h, store := coordinationFixture(t)
-	putProject(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{
+	putTaskRecord(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{
 		"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": "in_progress",
 		"task_plan": map[string]any{"id": "plan"}, "room_id": "!task:test",
 		"tasks": []any{map[string]any{"task_id": "t1", "status": "submitted"}},
 	})
-	putProject(store, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{
+	putTaskRecord(store, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{
 		"task_id": "t1", "main_task_id": "main", "status": "submitted",
 		"assigned_to": "@worker:test", "submission_id": "submission-1",
 	})
@@ -167,7 +167,7 @@ func TestCoordinationRetryDoesNotReplayCommittedOrChangedCandidate(t *testing.T)
 	for _, state := range []string{"completed", "cancelled", "revision"} {
 		t.Run(state, func(t *testing.T) {
 			h, store, delivery := pendingReview(t)
-			putProject(store, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{
+			putTaskRecord(store, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{
 				"task_id": "t1", "main_task_id": "main", "status": state,
 				"assigned_to": "@worker:test", "submission_id": "submission-1",
 			})
@@ -195,7 +195,7 @@ func TestCoordinationSlowActiveTurnNeverRetriesWithoutCompletionCallback(t *test
 
 func TestCoordinationCompletionWithUnknownEffectEndsNativeAdmission(t *testing.T) {
 	h, store := coordinationFixture(t)
-	putProject(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{
+	putTaskRecord(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{
 		"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "room_id": "!task:test",
 		"task_plan": map[string]any{"id": "plan"},
 		"tasks":     []any{map[string]any{"task_id": "t1", "status": "completed"}},
@@ -211,7 +211,7 @@ func TestCoordinationCompletionWithUnknownEffectEndsNativeAdmission(t *testing.T
 		t.Fatal(err)
 	}
 	operationKey := "control/task-native/" + canonicalNativeHash([]string{"default", "worker", "lead-cr", "task", "alpha", "main"}) + ".json"
-	putProject(store, operationKey, map[string]any{
+	putTaskRecord(store, operationKey, map[string]any{
 		"id": "operation", "team": "alpha", "task_id": "main", "action": "complete", "state": "unknown",
 	})
 	delivery := coordinationDelivery{Event: event, Transport: "matrix", Status: "running",
@@ -248,7 +248,7 @@ func TestCoordinationHandoffWaitsForAllDurablePlans(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"main-a", "main-b"} {
-		putProject(store, "teams/alpha/shared/tasks/"+id+"/meta.json", map[string]any{
+		putTaskRecord(store, "teams/alpha/shared/tasks/"+id+"/meta.json", map[string]any{
 			"task_id": id, "task_kind": "main", "status": "planned",
 		})
 	}
@@ -257,7 +257,7 @@ func TestCoordinationHandoffWaitsForAllDurablePlans(t *testing.T) {
 	if delivery.Status == "completed" {
 		t.Fatal("Matrix delivery completed an unplanned handoff")
 	}
-	putProject(store, "teams/alpha/shared/tasks/main-a/meta.json", map[string]any{
+	putTaskRecord(store, "teams/alpha/shared/tasks/main-a/meta.json", map[string]any{
 		"task_id": "main-a", "task_kind": "main", "status": "in_progress", "task_plan": map[string]any{"id": "plan-a"},
 	})
 	ids, err := h.handoffPendingTaskIDs(t.Context(), event)
@@ -268,7 +268,7 @@ func TestCoordinationHandoffWaitsForAllDurablePlans(t *testing.T) {
 	if delivery.Status == "completed" {
 		t.Fatal("first durable plan completed a multi-task handoff")
 	}
-	putProject(store, "teams/alpha/shared/tasks/main-b/meta.json", map[string]any{
+	putTaskRecord(store, "teams/alpha/shared/tasks/main-b/meta.json", map[string]any{
 		"task_id": "main-b", "task_kind": "main", "status": "cancelled",
 	})
 	h.advance(t.Context(), &delivery, func() error { return nil })
@@ -302,7 +302,7 @@ func pendingHandoff(t *testing.T) (*CoordinationHandler, *ossfake.Memory, coordi
 	if err != nil {
 		t.Fatal(err)
 	}
-	putProject(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{
+	putTaskRecord(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{
 		"task_id": "main", "task_kind": "main", "status": "planned",
 	})
 	return h, store, coordinationDelivery{Event: event, Transport: "matrix", Status: "running", NativeID: "matrix:$first", MatrixEventID: "$first", HandoffCheckAt: time.Now().Add(-time.Second)}
@@ -331,7 +331,7 @@ func TestLostHandoffRetriesThroughOutbox(t *testing.T) {
 	if d.Status != "queued" || d.NativeID != "" || d.Replays != 1 || len(d.PreviousNativeIDs) != 1 || d.PreviousNativeIDs[0] != "matrix:$first" {
 		t.Fatalf("missed handoff remained %s, replays=%d, error=%s", d.Status, d.Replays, d.Error)
 	}
-	p := &ProjectHandler{coordination: h}
+	p := &TaskHandler{coordination: h}
 	taskCreateSourceServer(t, p, func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/send/org.agentteams.coordination/"+d.Event.ID+"-retry-1") {
 			t.Errorf("expected an internal wake with a stable retry ID: %s", r.URL.Path)
@@ -393,16 +393,16 @@ func TestLostHandoffRespectsReceiptAndRetryLimit(t *testing.T) {
 						intent = "context"
 						want = "queued"
 					}
-					putProject(store, key, map[string]any{"schema_version": 1, "kind": "WorkerMatrixEvent", "member_prefix": "agents/lead-runtime", "room_id": d.Event.RoomID, "event_id": d.MatrixEventID, "intent": intent})
+					putTaskRecord(store, key, map[string]any{"schema_version": 1, "kind": "WorkerMatrixEvent", "member_prefix": "agents/lead-runtime", "room_id": d.Event.RoomID, "event_id": d.MatrixEventID, "intent": intent})
 				} else {
-					putProject(store, key, map[string]any{"invalid": true})
+					putTaskRecord(store, key, map[string]any{"invalid": true})
 				}
 			case "plan", "plan-during-retry":
 				want = "completed"
 				if scenario == "plan-during-retry" {
 					d.NativeID, d.MatrixEventID, d.Status, d.Replays = "", "", "queued", 1
 				}
-				putProject(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{"task_id": "main", "task_plan": map[string]any{"id": "p"}})
+				putTaskRecord(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{"task_id": "main", "task_plan": map[string]any{"id": "p"}})
 			case "exhausted":
 				d.Replays = maxMatrixExecutionRetries
 				want = "failed"
@@ -428,7 +428,7 @@ func TestLeaderCompletionRecoveryAfterFinalReply(t *testing.T) {
 		"task_plan": map[string]any{"id": "plan"},
 		"tasks":     []any{map[string]any{"task_id": "t1", "status": "completed"}},
 	}
-	putProject(store, mainKey, main)
+	putTaskRecord(store, mainKey, main)
 	caller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}
 	event, err := h.resolve(ctx, coordinationEvent{Kind: "main_task_ready", MainTaskID: "main"}, caller)
 	if err != nil {
@@ -444,7 +444,7 @@ func TestLeaderCompletionRecoveryAfterFinalReply(t *testing.T) {
 	run := taskExecution{State: "active", Generation: 1, InstanceID: start.InstanceID, ProcessID: start.ProcessID, Runtime: start.Runtime, Checkpoint: cp}
 	write := func() {
 		key := service.WorkerMatrixEventKey(event.RoomID, "$ready")
-		putProject(store, "agents/lead-runtime/runtime/matrix/events/"+key+".json", map[string]any{
+		putTaskRecord(store, "agents/lead-runtime/runtime/matrix/events/"+key+".json", map[string]any{
 			"schema_version": 1, "kind": "WorkerMatrixEvent", "member_prefix": "agents/lead-runtime", "room_id": event.RoomID,
 			"event_id": "$ready", "execution": run,
 		})
@@ -474,12 +474,12 @@ func TestLeaderCompletionRecoveryAfterFinalReply(t *testing.T) {
 	cp.SavedAt = time.Now().Add(-2 * time.Minute).Format(time.RFC3339Nano)
 	write()
 	main["persist"] = map[string]any{"generation": "watch"}
-	putProject(store, mainKey, main)
+	putTaskRecord(store, mainKey, main)
 	if monitored := check(original); monitored.Status != "completed" || monitored.Replays != 0 {
 		t.Fatal("delivered acceptance question must not be replayed alongside a persist watch")
 	}
 	delete(main, "persist")
-	putProject(store, mainKey, main)
+	putTaskRecord(store, mainKey, main)
 	d := check(original)
 	if d.Status != "queued" || d.Replays != 1 || d.NativeID != "" || d.notificationEventType(event) != "org.agentteams.coordination" {
 		t.Fatalf("missing internal recovery: %+v", d)
@@ -490,19 +490,19 @@ func TestLeaderCompletionRecoveryAfterFinalReply(t *testing.T) {
 		t.Fatal("inspected a reply before the next check")
 	}
 	main["task_cancellation"] = map[string]any{"id": "cancel"}
-	putProject(store, mainKey, main)
+	putTaskRecord(store, mainKey, main)
 	if check(d).Status != "ignored" {
 		t.Fatal("cancellation must preempt a queued wake")
 	}
 	delete(main, "task_cancellation")
-	putProject(store, mainKey, main)
+	putTaskRecord(store, mainKey, main)
 	d.Status, d.NativeID, d.NativeStart = "running", "matrix:$ready", &start
 	if check(d).Replays != 1 {
 		t.Fatal("repeat wake for the same acceptance")
 	}
 	// A new attempt can itself finish without closing the same task.
 	d.NativeID, d.MatrixEventID = "matrix:$second", "$second"
-	putProject(store, "agents/lead-runtime/runtime/matrix/events/"+service.WorkerMatrixEventKey(event.RoomID, "$second")+".json", map[string]any{
+	putTaskRecord(store, "agents/lead-runtime/runtime/matrix/events/"+service.WorkerMatrixEventKey(event.RoomID, "$second")+".json", map[string]any{
 		"schema_version": 1, "kind": "WorkerMatrixEvent", "member_prefix": "agents/lead-runtime", "room_id": event.RoomID,
 		"event_id": "$second", "execution": run,
 	})
@@ -510,10 +510,10 @@ func TestLeaderCompletionRecoveryAfterFinalReply(t *testing.T) {
 		t.Fatalf("new attempt was not recovered: %+v", got)
 	}
 	operationKey := canonicalNativeLedgerKey([]string{"default", "worker", "lead-cr", "task", "alpha", "main"})
-	putProject(store, operationKey, map[string]any{"team": "alpha", "task_id": "main", "action": "complete", "state": "started"})
+	putTaskRecord(store, operationKey, map[string]any{"team": "alpha", "task_id": "main", "action": "complete", "state": "started"})
 	wait()
 	main["status"] = "completed"
-	putProject(store, mainKey, main)
+	putTaskRecord(store, mainKey, main)
 	if check(original).Status != "completed" {
 		t.Fatal("closure receipt must win")
 	}
@@ -533,7 +533,7 @@ func TestLeaderRecoveryAfterStartedPhase(t *testing.T) {
 			run := taskExecution{State: "active", Generation: 1, InstanceID: start.InstanceID, ProcessID: start.ProcessID, Runtime: start.Runtime, Checkpoint: cp}
 			check := func(before coordinationDelivery) coordinationDelivery {
 				key := service.WorkerMatrixEventKey(before.Event.RoomID, before.MatrixEventID)
-				putProject(store, "agents/lead-runtime/runtime/matrix/events/"+key+".json", map[string]any{"schema_version": 1, "kind": "WorkerMatrixEvent", "member_prefix": "agents/lead-runtime", "room_id": before.Event.RoomID, "event_id": before.MatrixEventID, "execution": run})
+				putTaskRecord(store, "agents/lead-runtime/runtime/matrix/events/"+key+".json", map[string]any{"schema_version": 1, "kind": "WorkerMatrixEvent", "member_prefix": "agents/lead-runtime", "room_id": before.Event.RoomID, "event_id": before.MatrixEventID, "execution": run})
 				h.advance(t.Context(), &before, func() error { return nil })
 				return before
 			}
@@ -560,7 +560,7 @@ func TestLeaderRecoveryAfterStartedPhase(t *testing.T) {
 					t.Fatal(err)
 				}
 				child["decision_class"], child["result_status"] = "r1", "SUCCESS"
-				putProject(store, "teams/alpha/shared/tasks/t1/meta.json", child)
+				putTaskRecord(store, "teams/alpha/shared/tasks/t1/meta.json", child)
 				if pending, err := h.coordinationPhasePending(t.Context(), d.Event); err != nil || !pending {
 					t.Fatal("first approval prompt must be admitted", err)
 				}
@@ -581,7 +581,7 @@ func TestLeaderPhaseReceiptGaps(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			h, store, d := pendingReview(t)
 			if kind == "main_task_ready" {
-				putProject(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{
+				putTaskRecord(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{
 					"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "room_id": "!task:test",
 					"task_plan": map[string]any{"id": "plan"}, "tasks": []any{map[string]any{"task_id": "t1", "status": "completed"}},
 				})
@@ -604,7 +604,7 @@ func TestLeaderPhaseReceiptGaps(t *testing.T) {
 			}
 			key := "agents/lead-runtime/runtime/matrix/events/" + service.WorkerMatrixEventKey(d.Event.RoomID, d.MatrixEventID) + ".json"
 			entry := map[string]any{"schema_version": 1, "kind": "WorkerMatrixEvent", "member_prefix": "agents/lead-runtime", "room_id": d.Event.RoomID, "event_id": d.MatrixEventID, "intent": "control"}
-			putProject(store, key, entry)
+			putTaskRecord(store, key, entry)
 			if got := check(d); got.Status != "running" || got.Replays != 0 {
 				t.Fatal("replayed queued work")
 			}
@@ -615,7 +615,7 @@ func TestLeaderPhaseReceiptGaps(t *testing.T) {
 			}
 			run := taskExecution{Generation: 1, State: "failed", RecoveryFailures: maxMatrixExecutionRetries + 1, InstanceID: start.InstanceID, ProcessID: start.ProcessID, Runtime: start.Runtime}
 			entry["execution"] = run
-			putProject(store, key, entry)
+			putTaskRecord(store, key, entry)
 			if got := check(d); got.Status != "failed" || got.Error == "" {
 				t.Errorf("exhausted inbox before begin: %s", got.Status)
 			}
@@ -625,7 +625,7 @@ func TestLeaderPhaseReceiptGaps(t *testing.T) {
 			}
 			run.State = "active"
 			entry["execution"] = run
-			putProject(store, key, entry)
+			putTaskRecord(store, key, entry)
 			if got := check(d); got.Status != "running" || got.Replays != 0 {
 				t.Fatal("replayed active turn")
 			}
@@ -641,7 +641,7 @@ func TestMissingReviewReceiptWaitsForDecisionWithoutAnotherTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	child["decision_class"], child["result_status"] = "r1", "SUCCESS"
-	putProject(store, key, child)
+	putTaskRecord(store, key, child)
 	d.HandoffCheckAt = time.Now().Add(-time.Minute)
 	h.advance(t.Context(), &d, func() error { return nil })
 	if d.Status != "completed" || d.Replays != 0 {

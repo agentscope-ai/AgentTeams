@@ -26,13 +26,12 @@ type teamTask struct {
 	CanDelete  bool            `json:"can_delete,omitempty"`
 	Archived   bool            `json:"archived"`
 	Deleted    bool            `json:"-"`
-	projectTaskMeta
+	taskIndexNode
 	MainTaskID   string `json:"main_task_id,omitempty"`
 	TaskKind     string `json:"task_kind,omitempty"`
 	RoomID       string `json:"room_id,omitempty"`
 	SourceRoomID string `json:"source_room_id,omitempty"`
 	CreatedAt    string `json:"created_at,omitempty"`
-	ProjectID    string `json:"project_id"`
 	TeamID       string `json:"team_id"`
 }
 
@@ -59,24 +58,15 @@ type traceLink struct {
 }
 
 type taskTraceBundle struct {
-	ProjectID         string            `json:"project_id,omitempty"`
 	TaskID            string            `json:"task_id"`
 	TeamID            string            `json:"team_id"`
 	QueriedAt         string            `json:"queried_at"`
 	RetrievalComplete bool              `json:"retrieval_complete"`
-	Tasks             []projectTaskMeta `json:"tasks"`
+	Tasks             []taskIndexNode `json:"tasks"`
 	Links             []traceLink       `json:"causal_links"`
 	Evidence          []traceEvidence   `json:"evidence"`
 	Gaps              []string          `json:"gaps"`
 	Traces            []taskTrace       `json:"traces"`
-}
-
-// projectTraceTasks reads the current DAG and Loop task nodes.
-func projectTraceTasks(meta *projectMeta) []projectTaskMeta {
-	if meta.PlanType == "loop" && meta.Loop != nil {
-		return meta.Loop.Tasks
-	}
-	return meta.Tasks
 }
 
 type langfuseQuery struct {
@@ -229,7 +219,7 @@ func traceIdentity(row map[string]any, label string) string {
 	return value
 }
 
-func relatedTaskIDs(tasks []projectTaskMeta, target string, related bool) map[string]bool {
+func relatedTaskIDs(tasks []taskIndexNode, target string, related bool) map[string]bool {
 	selected := map[string]bool{target: true}
 	if !related {
 		return selected
@@ -258,65 +248,8 @@ func relatedTaskIDs(tasks []projectTaskMeta, target string, related bool) map[st
 	return selected
 }
 
-// GetTaskTraces authorizes the project before making any backend request.
-func (h *ProjectHandler) GetTaskTraces(w http.ResponseWriter, r *http.Request) {
-	caller := authpkg.CallerFromContext(r.Context())
-	if caller == nil {
-		httputil.WriteError(w, 401, "authentication required")
-		return
-	}
-	if caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleAdmin && caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleHuman {
-		httputil.WriteError(w, 403, "role cannot read task traces")
-		return
-	}
-	projectID, taskID := r.PathValue("id"), r.PathValue("taskId")
-	if !isSafeTaskID(projectID) || !isSafeTaskID(taskID) {
-		httputil.WriteError(w, 400, "invalid project or task id")
-		return
-	}
-	related := r.URL.Query().Get("includeRelated")
-	if related != "" && related != "true" && related != "false" {
-		httputil.WriteError(w, 400, "includeRelated must be true or false")
-		return
-	}
-	prefixes, names, err := h.teamProjectPrefixes(r.Context())
-	if err != nil {
-		writeK8sError(w, "resolve trace project", err)
-		return
-	}
-	teamFilter := r.URL.Query().Get("team")
-	if effective := names[teamFilter]; effective != "" {
-		teamFilter = effective
-	}
-	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, names)
-	if err != nil {
-		writeK8sError(w, "resolve trace project", err)
-		return
-	}
-	meta, team, ok := h.resolveSingleProject(w, matches)
-	if !ok {
-		return
-	}
-	if h.checkProjectAccess(caller, team, names) != nil {
-		httputil.WriteError(w, 404, "project not found")
-		return
-	}
-	tasks := projectTraceTasks(meta)
-	found := false
-	for _, task := range tasks {
-		if task.TaskID == taskID {
-			found = true
-		}
-	}
-	if !found {
-		httputil.WriteError(w, 404, "task not found")
-		return
-	}
-	h.writeTaskTraces(w, r, projectID, taskID, team, names, tasks, related == "true", "project", projectID, "", "")
-}
-
 // GetMainTaskTraces uses the same authorized Task storage scope as Task reads.
-func (h *ProjectHandler) GetMainTaskTraces(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) GetMainTaskTraces(w http.ResponseWriter, r *http.Request) {
 	caller := traceReader(w, r)
 	if caller == nil {
 		return
@@ -332,13 +265,12 @@ func (h *ProjectHandler) GetMainTaskTraces(w http.ResponseWriter, r *http.Reques
 	}
 	body, err := h.oss.GetObject(r.Context(), key)
 	var record struct {
-		ID        string            `json:"task_id"`
-		Kind      string            `json:"task_kind"`
-		ProjectID string            `json:"project_id"`
-		Status    string            `json:"status"`
-		RoomID    string            `json:"room_id"`
-		Title     string            `json:"title"`
-		Tasks     []projectTaskMeta `json:"tasks"`
+		ID     string            `json:"task_id"`
+		Kind   string            `json:"task_kind"`
+		Status string            `json:"status"`
+		RoomID string            `json:"room_id"`
+		Title  string            `json:"title"`
+		Tasks  []taskIndexNode `json:"tasks"`
 	}
 	if err != nil || json.Unmarshal(body, &record) != nil || record.ID != id {
 		httputil.WriteError(w, 503, "task state unavailable")
@@ -348,16 +280,16 @@ func (h *ProjectHandler) GetMainTaskTraces(w http.ResponseWriter, r *http.Reques
 		httputil.WriteError(w, 400, "main task required")
 		return
 	}
-	_, names, err := h.teamProjectPrefixes(r.Context())
+	_, names, err := h.taskMetaPrefixes(r.Context())
 	if err != nil {
 		writeK8sError(w, "resolve trace team", err)
 		return
 	}
-	tasks := append([]projectTaskMeta{{TaskID: id, Title: record.Title, Status: record.Status}}, record.Tasks...)
-	h.writeTaskTraces(w, r, record.ProjectID, id, team, names, tasks, true, "main_task", id, record.RoomID, strings.TrimSuffix(key, id+"/meta.json"))
+	tasks := append([]taskIndexNode{{TaskID: id, Title: record.Title, Status: record.Status}}, record.Tasks...)
+	h.writeTaskTraces(w, r, id, team, names, tasks, true, "main_task", id, record.RoomID, strings.TrimSuffix(key, id+"/meta.json"))
 }
 
-func (h *ProjectHandler) writeTaskTraces(w http.ResponseWriter, r *http.Request, projectID, taskID, team string, names map[string]string, tasks []projectTaskMeta, related bool, scopeLabel, scopeID, scopeRoom, taskPrefix string) {
+func (h *TaskHandler) writeTaskTraces(w http.ResponseWriter, r *http.Request, taskID, team string, names map[string]string, tasks []taskIndexNode, related bool, scopeLabel, scopeID, scopeRoom, taskPrefix string) {
 	caller := authpkg.CallerFromContext(r.Context())
 	config, err := h.langfuseConfiguration(r.Context())
 	if err != nil {
@@ -408,7 +340,7 @@ func (h *ProjectHandler) writeTaskTraces(w http.ResponseWriter, r *http.Request,
 	for _, task := range tasks {
 		validTasks[task.TaskID] = true
 	}
-	bundle := taskTraceBundle{ProjectID: projectID, TaskID: taskID, TeamID: team, QueriedAt: queriedAt, Tasks: []projectTaskMeta{}, Traces: []taskTrace{}, Links: []traceLink{}, Evidence: []traceEvidence{}, Gaps: []string{}}
+	bundle := taskTraceBundle{TaskID: taskID, TeamID: team, QueriedAt: queriedAt, Tasks: []taskIndexNode{}, Traces: []taskTrace{}, Links: []traceLink{}, Evidence: []traceEvidence{}, Gaps: []string{}}
 	visible := map[string]map[string]any{}
 	selectedTraces := map[string]bool{}
 	checkedOwners := map[string]bool{}
@@ -428,10 +360,10 @@ func (h *ProjectHandler) writeTaskTraces(w http.ResponseWriter, r *http.Request,
 			checkedOwners[owner] = true
 			body, err := h.oss.GetObject(ctx, taskPrefix+owner+"/meta.json")
 			var child teamTask
-			if err == nil && json.Unmarshal(body, &child) == nil && child.TaskID == owner && child.TaskKind == "execution" && child.MainTaskID == scopeID && child.ProjectID == projectID && allowedTeams[child.TeamID] {
+			if err == nil && json.Unmarshal(body, &child) == nil && child.TaskID == owner && child.TaskKind == "execution" && child.MainTaskID == scopeID && allowedTeams[child.TeamID] {
 				validTasks[owner] = true
 				selected[owner] = true
-				tasks = append(tasks, child.projectTaskMeta)
+				tasks = append(tasks, child.taskIndexNode)
 			}
 		}
 		if owner != "" && !validTasks[owner] {

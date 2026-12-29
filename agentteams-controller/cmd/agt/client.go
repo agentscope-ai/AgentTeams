@@ -276,3 +276,21 @@ func (c *APIClient) ResourceExists(path string) (bool, error) {
 	}
 	return false, &APIError{StatusCode: resp.StatusCode, Message: "unexpected status checking resource"}
 }
+
+func requestAndPrint(method, path string, body map[string]any) error {
+	client := NewAPIClient()
+	var resp map[string]any
+	if err := client.DoJSON(method, path, body, &resp); err != nil {
+		return err
+	}
+	if resp == nil {
+		fmt.Println("ok")
+		return nil
+	}
+	out, err := json.MarshalIndent(resp, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(out))
+	return nil
+}

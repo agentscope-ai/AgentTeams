@@ -31,8 +31,8 @@ func TestWorkerMatrixPendingViewSettlesAbsentTask(t *testing.T) {
 		return &backend.WorkerResult{Status: backend.StatusRunning, InstanceID: "inst-live", Runtime: "qwenpaw"}, nil
 	}
 	deps := ServerDeps{Namespace: "default", OSS: storage,
-		Client:    fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(worker).Build(),
-		APIReader: fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(worker).Build(),
+		Client:    fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithObjects(worker).Build(),
+		APIReader: fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithObjects(worker).Build(),
 		Backend:   backend.NewRegistry([]backend.WorkerBackend{b})}
 	h := NewWorkerMatrixHandler(deps, NewTaskRecoveryHandler(nil, deps))
 	caller := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "pending-worker", WorkerName: "pending-worker"}

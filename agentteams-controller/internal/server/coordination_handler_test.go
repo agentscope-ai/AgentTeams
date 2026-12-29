@@ -5,18 +5,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"net/http"
-	"net/http/httptest"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"strings"
-	"testing"
-	"time"
 )
 
 func coordinationFixture(t *testing.T) (*CoordinationHandler, *ossfake.Memory) {
@@ -33,14 +34,14 @@ func coordinationFixtureWithStatus(t *testing.T, statusSubresource bool) (*Coord
 	worker.Status.MatrixUserID = "@worker:test"
 	tm := teamWithWorkers("alpha", v1beta1.TeamWorkerRef{Name: "lead-cr", Role: "team_leader"}, v1beta1.TeamWorkerRef{Name: "worker-cr", Role: "worker"})
 	manager := &v1beta1.Manager{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"}, Spec: v1beta1.ManagerSpec{Runtime: "qwenpaw"}, Status: v1beta1.ManagerStatus{MatrixUserID: "@manager:test"}}
-	builder := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(tm, leader, worker, manager)
+	builder := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithObjects(tm, leader, worker, manager)
 	if statusSubresource {
 		builder.WithStatusSubresource(worker)
 	}
 	k := builder.Build()
 	store := ossfake.NewMemory()
-	putProject(store, "teams/alpha/shared/projects/p1/meta.json", map[string]any{"project_id": "p1", "team_id": "alpha", "status": "active", "room_id": "!task:test", "reply_route": map[string]any{"target_user": "@manager:test"}, "requester_reply_route": map[string]any{"target_user": "@human:test", "target_session": "!source:test"}})
-	putProject(store, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{"task_id": "t1", "project_id": "p1", "status": "assigned", "assigned_to": "@worker:test", "notifyTxn": "delegate-1", "submission_id": "submission-1"})
+	putTaskRecord(store, "teams/alpha/shared/tasks/p1/meta.json", map[string]any{"task_id": "p1", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "room_id": "!task:test", "tasks": []any{map[string]any{"task_id": "t1"}}, "reply_route": map[string]any{"target_user": "@manager:test"}, "requester_reply_route": map[string]any{"target_user": "@human:test", "target_session": "!source:test"}})
+	putTaskRecord(store, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{"task_id": "t1", "main_task_id": "p1", "status": "assigned", "assigned_to": "@worker:test", "notifyTxn": "delegate-1", "submission_id": "submission-1"})
 	return NewCoordinationHandler(ServerDeps{Client: k, Namespace: "default", OSS: store, ContainerPrefix: "agentteams-worker-"}), store
 }
 
@@ -75,7 +76,7 @@ func TestMainTaskSessionUsesItsTeamScopedReceipt(t *testing.T) {
 }
 
 func TestMatrixAssignmentCarriesMentionsAndNextTask(t *testing.T) {
-	e := coordinationEvent{Kind: "task_assigned", TaskID: "dev", DeliveryID: "d1", Recipient: "@worker:test", Actor: "@lead:test", RoomID: "!task:test"}
+	e := coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "dev", DeliveryID: "d1", Recipient: "@worker:test", Actor: "@lead:test", RoomID: "!task:test"}
 	p := map[string]any{"tasks": []any{map[string]any{"task_id": "analysis", "title": "需求分析"}, map[string]any{"task_id": "dev", "title": "开发 <CSV>", "depends_on": []any{"analysis"}}}}
 	content := coordinationMatrixAssignment(e, p)
 	if strings.Contains(content["body"].(string), "需求分析") || !strings.Contains(content["body"].(string), "开发 <CSV>") || !strings.Contains(content["formatted_body"].(string), "&lt;CSV&gt;") {
@@ -98,16 +99,16 @@ func TestMatrixAssignmentCarriesMentionsAndNextTask(t *testing.T) {
 func TestMatrixReviewWaitsForDurableAcceptanceAndQueuesMatrixClosure(t *testing.T) {
 	t.Setenv("AGENTTEAMS_COORDINATION_TRANSPORT", "matrix")
 	h, store := coordinationFixture(t)
-	key := "teams/alpha/shared/projects/p1/meta.json"
+	key := "teams/alpha/shared/tasks/p1/meta.json"
 	b, _ := store.GetObject(context.Background(), key)
 	var p map[string]any
 	_ = json.Unmarshal(b, &p)
 	p["dispatch_mode"] = "automatic"
 	p["tasks"] = []any{map[string]any{"task_id": "t1", "status": "submitted"}}
-	putProject(store, key, p)
-	task := map[string]any{"task_id": "t1", "project_id": "p1", "status": "submitted", "assigned_to": "@worker:test", "submission_id": "submission-1"}
-	putProject(store, "teams/alpha/shared/tasks/t1/meta.json", task)
-	e, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_submitted", ProjectID: "p1", TaskID: "t1", SubmissionID: "submission-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "worker-cr", Team: "alpha"})
+	putTaskRecord(store, key, p)
+	task := map[string]any{"task_id": "t1", "main_task_id": "p1", "status": "submitted", "assigned_to": "@worker:test", "submission_id": "submission-1"}
+	putTaskRecord(store, "teams/alpha/shared/tasks/t1/meta.json", task)
+	e, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "task_submitted", TaskID: "t1", SubmissionID: "submission-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "worker-cr", Team: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,11 +118,11 @@ func TestMatrixReviewWaitsForDurableAcceptanceAndQueuesMatrixClosure(t *testing.
 		t.Fatal("message delivery was mistaken for acceptance")
 	}
 	task["status"] = "completed"
-	putProject(store, "teams/alpha/shared/tasks/t1/meta.json", task)
+	putTaskRecord(store, "teams/alpha/shared/tasks/t1/meta.json", task)
 	p["tasks"] = []any{map[string]any{"task_id": "t1", "status": "completed"}}
-	putProject(store, key, p)
+	putTaskRecord(store, key, p)
 	h.advance(context.Background(), &d, func() error { return nil })
-	ready, err := h.resolve(context.Background(), coordinationEvent{Kind: "project_ready", ProjectID: "p1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	ready, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "main_task_ready"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,14 +139,14 @@ func TestMatrixReviewWaitsForDurableAcceptanceAndQueuesMatrixClosure(t *testing.
 
 func TestMatrixFinalRelaysCanonicalReportWithoutManagerExecution(t *testing.T) {
 	h, store := coordinationFixture(t)
-	key := "teams/alpha/shared/projects/p1/meta.json"
+	key := "teams/alpha/shared/tasks/p1/meta.json"
 	b, _ := store.GetObject(context.Background(), key)
 	var p map[string]any
 	_ = json.Unmarshal(b, &p)
 	p["status"] = "completed"
-	putProject(store, key, p)
-	_ = store.PutObject(context.Background(), "teams/alpha/shared/projects/p1/result.md", []byte("Saved accepted report"))
-	e, err := h.resolve(context.Background(), coordinationEvent{Kind: "project_completed", ProjectID: "p1", Text: "untrusted report"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	putTaskRecord(store, key, p)
+	_ = store.PutObject(context.Background(), "teams/alpha/shared/tasks/p1/result.md", []byte("Saved accepted report"))
+	e, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "main_task_completed", Text: "untrusted report"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,13 +170,13 @@ func TestMatrixFinalRelaysCanonicalReportWithoutManagerExecution(t *testing.T) {
 
 func TestMatrixFinalCannotInventMissingReport(t *testing.T) {
 	h, store := coordinationFixture(t)
-	key := "teams/alpha/shared/projects/p1/meta.json"
+	key := "teams/alpha/shared/tasks/p1/meta.json"
 	b, _ := store.GetObject(context.Background(), key)
 	var p map[string]any
 	_ = json.Unmarshal(b, &p)
 	p["status"] = "completed"
-	putProject(store, key, p)
-	e, err := h.resolve(context.Background(), coordinationEvent{Kind: "project_completed", ProjectID: "p1", Text: "caller supplied report"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	putTaskRecord(store, key, p)
+	e, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "main_task_completed", Text: "caller supplied report"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +203,7 @@ func TestAssignmentWakesSleepingRecipientBeforeDelivery(t *testing.T) {
 	if err := h.deps.Client.Update(ctx, w); err != nil {
 		t.Fatal(err)
 	}
-	e, err := h.resolve(ctx, coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	e, err := h.resolve(ctx, coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +225,7 @@ func TestMatrixAssignmentTracksStateWithoutPostingAcceptanceChat(t *testing.T) {
 	}))
 	defer native.Close()
 	h.workerURL = func(string, map[string]string) string { return native.URL }
-	e, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	e, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,12 +239,12 @@ func TestMatrixAssignmentTracksStateWithoutPostingAcceptanceChat(t *testing.T) {
 	if acks != 0 || d.Status != "running" {
 		t.Fatal("send was mistaken for Worker ACK")
 	}
-	putProject(store, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{"task_id": "t1", "project_id": "p1", "status": "in_progress", "assigned_to": "@worker:test", "notifyTxn": "delegate-1"})
+	putTaskRecord(store, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{"task_id": "t1", "main_task_id": "p1", "status": "in_progress", "assigned_to": "@worker:test", "notifyTxn": "delegate-1"})
 	h.advance(context.Background(), &d, func() error { return nil })
 	if acks != 0 || d.Status != "running" || d.AckEventID != "" {
 		t.Fatal("internal execution tracking posted an acceptance chat")
 	}
-	putProject(store, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{"task_id": "t1", "project_id": "p1", "status": "submitted", "assigned_to": "@worker:test", "notifyTxn": "delegate-1"})
+	putTaskRecord(store, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{"task_id": "t1", "main_task_id": "p1", "status": "submitted", "assigned_to": "@worker:test", "notifyTxn": "delegate-1"})
 	h.advance(context.Background(), &d, func() error { return nil })
 	if acks != 0 || d.Status != "completed" {
 		t.Fatal("submission repeated ACK or did not finish tracking")
@@ -252,7 +253,7 @@ func TestMatrixAssignmentTracksStateWithoutPostingAcceptanceChat(t *testing.T) {
 
 func TestCoordinationReceiptIsReadableOnlyByActorOrActualRecipient(t *testing.T) {
 	h, store := coordinationFixture(t)
-	e, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	e, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +276,7 @@ func TestCoordinationReceiptIsReadableOnlyByActorOrActualRecipient(t *testing.T)
 
 func TestMatrixAssignmentKeepsApprovalResolutionsVisibleAfterAck(t *testing.T) {
 	h, store := coordinationFixture(t)
-	e, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	e, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +304,7 @@ func TestMatrixAssignmentKeepsApprovalResolutionsVisibleAfterAck(t *testing.T) {
 	}))
 	defer worker.Close()
 	h.workerURL = func(string, map[string]string) string { return worker.URL }
-	putProject(store, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{"task_id": "t1", "project_id": "p1", "status": "in_progress", "assigned_to": "@worker:test", "notifyTxn": "delegate-1"})
+	putTaskRecord(store, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{"task_id": "t1", "main_task_id": "p1", "status": "in_progress", "assigned_to": "@worker:test", "notifyTxn": "delegate-1"})
 	d := coordinationDelivery{Event: e, Transport: "matrix", Status: "running", NativeID: "matrix:$assignment", AckEventID: "$ack"}
 	h.advance(context.Background(), &d, func() error { return nil })
 	status = "approved"
@@ -316,7 +317,7 @@ func TestMatrixAssignmentKeepsApprovalResolutionsVisibleAfterAck(t *testing.T) {
 
 func TestCoordinationRoutesFromCanonicalTask(t *testing.T) {
 	h, _ := coordinationFixture(t)
-	e := coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1", Recipient: "http://untrusted", Text: "Execute the bounded spec."}
+	e := coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1", Recipient: "http://untrusted", Text: "Execute the bounded spec."}
 	got, err := h.resolve(context.Background(), e, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
 		t.Fatal(err)
@@ -338,7 +339,7 @@ func TestCoordinationActorUsesRegisteredCredentialName(t *testing.T) {
 	if e.ActorName != "default" {
 		t.Fatalf("credential lookup used alias %s", e.ActorName)
 	}
-	e, err = h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-runtime", Team: "alpha"})
+	e, err = h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-runtime", Team: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +380,7 @@ func TestCoordinationMissingNativeReceiptFailsWithoutReplay(t *testing.T) {
 	}))
 	defer native.Close()
 	h.workerURL = func(string, map[string]string) string { return native.URL }
-	e, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	e, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,10 +400,10 @@ func TestCoordinationRejectsUnsafeEvents(t *testing.T) {
 		event  coordinationEvent
 		caller *authpkg.CallerIdentity
 	}{
-		{"wrong worker", coordinationEvent{Kind: "task_submitted", ProjectID: "p1", TaskID: "t1", SubmissionID: "submission-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "other", Team: "alpha"}},
-		{"stale delegation", coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "old"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}},
-		{"human", coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "admin", Team: "alpha"}},
-		{"cross team", coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "beta"}},
+		{"wrong worker", coordinationEvent{MainTaskID: "p1", Kind: "task_submitted", TaskID: "t1", SubmissionID: "submission-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "other", Team: "alpha"}},
+		{"stale delegation", coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "old"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}},
+		{"human", coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "admin", Team: "alpha"}},
+		{"cross team", coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "beta"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _ := coordinationFixture(t)
@@ -415,14 +416,14 @@ func TestCoordinationRejectsUnsafeEvents(t *testing.T) {
 
 func TestCoordinationFinalUsesSavedRequester(t *testing.T) {
 	h, s := coordinationFixture(t)
-	key := "teams/alpha/shared/projects/p1/meta.json"
+	key := "teams/alpha/shared/tasks/p1/meta.json"
 	b, _ := s.GetObject(context.Background(), key)
 	var p map[string]any
 	_ = json.Unmarshal(b, &p)
 	p["status"] = "completed"
-	putProject(s, key, p)
-	s.PutObject(context.Background(), "teams/alpha/shared/projects/p1/result.md", []byte("Accepted canonical report"))
-	got, err := h.resolve(context.Background(), coordinationEvent{Kind: "project_completed", ProjectID: "p1", Text: "Caller report", Recipient: "@other:test", RoomID: "!wrong:test"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	putTaskRecord(s, key, p)
+	s.PutObject(context.Background(), "teams/alpha/shared/tasks/p1/result.md", []byte("Accepted canonical report"))
+	got, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "main_task_completed", Text: "Caller report", Recipient: "@other:test", RoomID: "!wrong:test"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,17 +444,17 @@ func TestCoordinationFinalUsesSavedRequester(t *testing.T) {
 
 func TestCoordinationClosureRequiresReadableExecutionEvidence(t *testing.T) {
 	h, store := coordinationFixture(t)
-	projectKey := "teams/alpha/shared/projects/p1/meta.json"
-	putProject(store, projectKey, map[string]any{"project_id": "p1", "team_id": "alpha", "status": "active", "tasks": []any{
+	projectKey := "teams/alpha/shared/tasks/p1/meta.json"
+	putTaskRecord(store, projectKey, map[string]any{"task_id": "p1", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "tasks": []any{
 		map[string]any{"task_id": "main", "status": "planned"},
 		map[string]any{"task_id": "missing-leaf", "parent_task_id": "main", "status": "completed"},
 	}})
 	caller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}
-	event := coordinationEvent{Kind: "project_ready", ProjectID: "p1"}
+	event := coordinationEvent{MainTaskID: "p1", Kind: "main_task_ready"}
 	if _, err := h.resolve(context.Background(), event, caller); err == nil {
 		t.Fatal("closure admitted without the accepted leaf's evidence")
 	}
-	putProject(store, "teams/alpha/shared/tasks/missing-leaf/meta.json", map[string]any{"summary": "accepted output"})
+	putTaskRecord(store, "teams/alpha/shared/tasks/missing-leaf/meta.json", map[string]any{"summary": "accepted output"})
 	if _, err := h.resolve(context.Background(), event, caller); err != nil {
 		t.Fatalf("coordinating parent need not have an execution record: %v", err)
 	}
@@ -465,7 +466,7 @@ func TestCoordinationDurableAdmissionRestartAndDuplicate(t *testing.T) {
 	native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
 			calls++
-			putProject(s, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{"task_id": "t1", "project_id": "p1", "status": "submitted", "assigned_to": "@worker:test", "notifyTxn": "delegate-1"})
+			putTaskRecord(s, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{"task_id": "t1", "main_task_id": "p1", "status": "submitted", "assigned_to": "@worker:test", "notifyTxn": "delegate-1"})
 			_, _ = w.Write([]byte(`{"task_id":"job-1"}`))
 			return
 		}
@@ -473,7 +474,7 @@ func TestCoordinationDurableAdmissionRestartAndDuplicate(t *testing.T) {
 	}))
 	defer native.Close()
 	h.workerURL = func(string, map[string]string) string { return native.URL }
-	event := coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1", Text: "Execute."}
+	event := coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1", Text: "Execute."}
 	caller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}
 	admit := func(event coordinationEvent) int {
 		data, _ := json.Marshal(event)
@@ -552,7 +553,7 @@ func TestCoordinationUnknownAdmissionNeverReplays(t *testing.T) {
 	h.projectEvent = func(context.Context, coordinationEvent, string, string, string, string, string) (string, error) {
 		return "$failure", nil
 	}
-	event, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	event, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,7 +574,7 @@ func TestCoordinationUnknownAdmissionNeverReplays(t *testing.T) {
 
 func TestCoordinationFailureProjectionRetriesWithoutExecutingAgent(t *testing.T) {
 	h, store := coordinationFixture(t)
-	event, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	event, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -617,9 +618,9 @@ func TestCoordinationReadyRequiresAllExecutionLeaves(t *testing.T) {
 	for _, status := range []string{"planned", "submitted", "completed"} {
 		t.Run(status, func(t *testing.T) {
 			h, s := coordinationFixture(t)
-			p := map[string]any{"project_id": "p1", "team_id": "alpha", "status": "active", "plan_type": "dag", "room_id": "!task:test", "tasks": []any{map[string]any{"task_id": "parent", "status": "planned"}, map[string]any{"task_id": "t1", "parent_task_id": "parent", "status": status}}}
-			putProject(s, "teams/alpha/shared/projects/p1/meta.json", p)
-			got, err := h.resolve(context.Background(), coordinationEvent{Kind: "project_ready", ProjectID: "p1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+			p := map[string]any{"task_id": "p1", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "plan_type": "dag", "room_id": "!task:test", "tasks": []any{map[string]any{"task_id": "parent", "status": "planned"}, map[string]any{"task_id": "t1", "parent_task_id": "parent", "status": status}}}
+			putTaskRecord(s, "teams/alpha/shared/tasks/p1/meta.json", p)
+			got, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "main_task_ready"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 			if status != "completed" {
 				if err == nil {
 					t.Fatal("unaccepted leaf allowed closure")
@@ -629,7 +630,7 @@ func TestCoordinationReadyRequiresAllExecutionLeaves(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.Recipient != "@lead:test" || coordinationSession(got) != "coordination-close:p1" {
+			if got.Recipient != "@lead:test" || coordinationSession(got) != "coordination-close-task:p1:"+got.ID {
 				t.Fatal("closure was not routed to the registered Leader")
 			}
 			if !strings.Contains(got.Text, "accepted_results") {
@@ -641,11 +642,11 @@ func TestCoordinationReadyRequiresAllExecutionLeaves(t *testing.T) {
 
 func TestCoordinationPausedDeliveryDoesNotExpireByWallClock(t *testing.T) {
 	h, store := coordinationFixture(t)
-	projectKey := "teams/alpha/shared/projects/p1/meta.json"
+	projectKey := "teams/alpha/shared/tasks/p1/meta.json"
 	p, _ := h.read(context.Background(), projectKey)
 	p["status"] = "paused"
-	putProject(store, projectKey, p)
-	event, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	putTaskRecord(store, projectKey, p)
+	event, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -669,21 +670,21 @@ func TestCoordinationPausedDeliveryDoesNotExpireByWallClock(t *testing.T) {
 }
 
 func TestCoordinationUsesRuntimeExecutionBudget(t *testing.T) {
-	if _, forced := coordinationPayload(coordinationEvent{Kind: "task_assigned"})["timeout"]; forced {
+	if _, forced := coordinationPayload(coordinationEvent{MainTaskID: "p1", Kind: "task_assigned"})["timeout"]; forced {
 		t.Fatal("transport imposed a short execution deadline instead of the runtime budget")
 	}
 }
 
 func TestCoordinationPlanHintsUseCanonicalState(t *testing.T) {
 	h, s := coordinationFixture(t)
-	key := "teams/alpha/shared/projects/p1/meta.json"
+	key := "teams/alpha/shared/tasks/p1/meta.json"
 	b, _ := s.GetObject(context.Background(), key)
 	var p map[string]any
 	_ = json.Unmarshal(b, &p)
 	p["plan_type"] = "loop"
 	p["dispatch_mode"] = "automatic"
-	putProject(s, key, p)
-	e, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1", PlanType: "dag", DispatchMode: "manual"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	putTaskRecord(s, key, p)
+	e, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1", PlanType: "dag", DispatchMode: "manual"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -701,18 +702,18 @@ func TestCoordinationPlanHintsUseCanonicalState(t *testing.T) {
 func TestMainTaskCoordinationDoesNotRequireProject(t *testing.T) {
 	h, store := coordinationFixture(t)
 	main := map[string]any{"task_id": "main1", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "room_id": "!main1:test", "dispatch_mode": "automatic", "plan_type": "dag", "tasks": []any{map[string]any{"task_id": "leaf1", "parent_task_id": "main1", "status": "completed"}}, "reply_route": map[string]any{"target_user": "@manager:test"}, "requester_reply_route": map[string]any{"target_session": "!human:test", "target_user": "@human:test"}}
-	putProject(store, "teams/alpha/shared/tasks/main1/meta.json", main)
-	putProject(store, "teams/alpha/shared/tasks/leaf1/meta.json", map[string]any{"task_id": "leaf1", "main_task_id": "main1", "parent_task_id": "main1", "assigned_to": "@worker:test", "status": "completed", "notifyTxn": "d1", "submission_id": "s1", "summary": "Accepted leaf"})
+	putTaskRecord(store, "teams/alpha/shared/tasks/main1/meta.json", main)
+	putTaskRecord(store, "teams/alpha/shared/tasks/leaf1/meta.json", map[string]any{"task_id": "leaf1", "main_task_id": "main1", "parent_task_id": "main1", "assigned_to": "@worker:test", "status": "completed", "notifyTxn": "d1", "submission_id": "s1", "summary": "Accepted leaf"})
 	caller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}
 	ready, err := h.resolve(context.Background(), coordinationEvent{Kind: "main_task_ready", MainTaskID: "main1"}, caller)
-	if err != nil || ready.RoomID != "!main1:test" || ready.ProjectID != "" {
+	if err != nil || ready.RoomID != "!main1:test" {
 		t.Fatalf("no-project main rejected: %+v %v", ready, err)
 	}
 	if coordinationSession(ready) != "coordination-close-task:main1:"+ready.ID {
 		t.Fatal("main task lost its independent closure session")
 	}
 	main["status"] = "completed"
-	putProject(store, "teams/alpha/shared/tasks/main1/meta.json", main)
+	putTaskRecord(store, "teams/alpha/shared/tasks/main1/meta.json", main)
 	_ = store.PutObject(context.Background(), "teams/alpha/shared/tasks/main1/result.md", []byte("Accepted final report"))
 	final, err := h.resolve(context.Background(), coordinationEvent{Kind: "main_task_completed", MainTaskID: "main1"}, caller)
 	if err != nil || final.FinalReport != "Accepted final report" || final.RequesterRoute["target_session"] != "!human:test" {
@@ -725,9 +726,9 @@ func TestMainTasksInOneProjectCloseIndependently(t *testing.T) {
 	caller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}
 	ids := []string{}
 	for _, id := range []string{"main-a", "main-b"} {
-		p := map[string]any{"task_id": id, "task_kind": "main", "team_id": "alpha", "project_id": "p1", "status": "in_progress", "room_id": "!" + id + ":test", "tasks": []any{map[string]any{"task_id": id + "-leaf", "status": "completed"}}}
-		putProject(store, "teams/alpha/shared/tasks/"+id+"/meta.json", p)
-		putProject(store, "teams/alpha/shared/tasks/"+id+"-leaf/meta.json", map[string]any{"task_id": id + "-leaf", "main_task_id": id, "status": "completed"})
+		p := map[string]any{"task_id": id, "task_kind": "main", "team_id": "alpha", "main_task_id": "p1", "status": "in_progress", "room_id": "!" + id + ":test", "tasks": []any{map[string]any{"task_id": id + "-leaf", "status": "completed"}}}
+		putTaskRecord(store, "teams/alpha/shared/tasks/"+id+"/meta.json", p)
+		putTaskRecord(store, "teams/alpha/shared/tasks/"+id+"-leaf/meta.json", map[string]any{"task_id": id + "-leaf", "main_task_id": id, "status": "completed"})
 		e, err := h.resolve(context.Background(), coordinationEvent{Kind: "main_task_ready", MainTaskID: id}, caller)
 		if err != nil {
 			t.Fatal(err)
@@ -741,7 +742,7 @@ func TestMainTasksInOneProjectCloseIndependently(t *testing.T) {
 
 func TestMainTaskRejectsCrossMainChildAndUnacceptedClosure(t *testing.T) {
 	h, store := coordinationFixture(t)
-	putProject(store, "teams/alpha/shared/tasks/main1/meta.json", map[string]any{"task_id": "main1", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "room_id": "!main:test", "tasks": []any{map[string]any{"task_id": "t1", "status": "submitted"}}})
+	putTaskRecord(store, "teams/alpha/shared/tasks/main1/meta.json", map[string]any{"task_id": "main1", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "room_id": "!main:test", "tasks": []any{map[string]any{"task_id": "t1", "status": "submitted"}}})
 	caller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}
 	for _, e := range []coordinationEvent{{Kind: "task_assigned", MainTaskID: "main1", TaskID: "t1", DeliveryID: "delegate-1"}, {Kind: "main_task_ready", MainTaskID: "main1"}} {
 		if _, err := h.resolve(context.Background(), e, caller); err == nil {

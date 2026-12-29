@@ -50,7 +50,7 @@ func taskReviewCanAcceptResult(status string) bool {
 
 // ReviewTask commits the Leader's business decision against an exact immutable
 // candidate. Parent projection is retriable from this durable child decision.
-func (h *ProjectHandler) ReviewTask(accepted bool) http.HandlerFunc {
+func (h *TaskHandler) ReviewTask(accepted bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if !isSafeTaskID(id) {
@@ -262,9 +262,6 @@ func (h *ProjectHandler) ReviewTask(accepted bool) http.HandlerFunc {
 }
 
 func taskReviewMembership(main, child map[string]any) bool {
-	if coordinationString(child, "project_id") != coordinationString(main, "project_id") {
-		return false
-	}
 	nodes, _ := main["tasks"].([]any)
 	for _, item := range nodes {
 		node, _ := item.(map[string]any)
@@ -342,7 +339,7 @@ func taskReviewApproval(raw map[string]json.RawMessage, assigneeAliases []string
 	return false
 }
 
-func (h *ProjectHandler) verifyTaskReviewCandidate(r *http.Request, key, id string, raw map[string]json.RawMessage) error {
+func (h *TaskHandler) verifyTaskReviewCandidate(r *http.Request, key, id string, raw map[string]json.RawMessage) error {
 	var submission taskSubmission
 	var identity string
 	_ = json.Unmarshal(raw["submission_id"], &identity)
@@ -392,7 +389,7 @@ type taskOutcome struct {
 	Review       *taskReview
 }
 
-func (h *ProjectHandler) projectTaskReview(ctx context.Context, key string, child map[string]any, review taskReview) (map[string]any, error) {
+func (h *TaskHandler) projectTaskReview(ctx context.Context, key string, child map[string]any, review taskReview) (map[string]any, error) {
 	main, err := h.projectTaskOutcome(ctx, key, child, taskOutcome{Status: review.Status, SubmissionID: review.SubmissionID, ReviewID: review.ID, Review: &review})
 	if err == nil {
 		h.publishTaskReview(ctx, path.Join(path.Dir(path.Dir(key)), coordinationString(child, "main_task_id"), "meta.json"), main, child, review)
@@ -400,7 +397,7 @@ func (h *ProjectHandler) projectTaskReview(ctx context.Context, key string, chil
 	return main, err
 }
 
-func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, child map[string]any, outcome taskOutcome) (map[string]any, error) {
+func (h *TaskHandler) projectTaskOutcome(ctx context.Context, key string, child map[string]any, outcome taskOutcome) (map[string]any, error) {
 	review := outcome.Review
 	mainID := coordinationString(child, "main_task_id")
 	if !isSafeTaskID(mainID) || coordinationString(child, "status") != outcome.Status || coordinationString(child, "submission_id") != outcome.SubmissionID {
@@ -516,9 +513,6 @@ func taskReviewContent(main, node map[string]any, review taskReview) map[string]
 		"type": "review.report", "round": round, "verdict": verdict,
 		"issues": []any{issue},
 	}
-	if project := coordinationString(main, "project_id"); project != "" {
-		report["project_id"] = project
-	}
 	run := coordinationMap(content, "org.agentteams.run")
 	if run == nil {
 		run = map[string]any{"version": "1"}
@@ -528,7 +522,7 @@ func taskReviewContent(main, node map[string]any, review taskReview) map[string]
 	return content
 }
 
-func (h *ProjectHandler) writeTaskReview(w http.ResponseWriter, r *http.Request, key, id, team string, child map[string]any, review taskReview) {
+func (h *TaskHandler) writeTaskReview(w http.ResponseWriter, r *http.Request, key, id, team string, child map[string]any, review taskReview) {
 	main, err := h.projectTaskReview(r.Context(), key, child, review)
 	projection := "applied"
 	if err != nil {
@@ -622,6 +616,6 @@ func recordReadyNotice(main, child map[string]any, review *taskReview) {
 		role, name = handoff.ActorRole, handoff.ActorName
 		handoffNote = handoff.Note
 	}
-	notices["ready"] = taskNotificationIntent{ReadyAt: time.Now().UTC().Format(time.RFC3339Nano), Event: coordinationEvent{Kind: "main_task_ready", MainTaskID: mainID, ProjectID: coordinationString(main, "project_id"), DeliveryID: coordinationString(main, "task_rework_id"), Handoff: handoffNote}, ActorRole: role, ActorName: name, Team: coordinationString(main, "team_id"), Status: "pending"}
+	notices["ready"] = taskNotificationIntent{ReadyAt: time.Now().UTC().Format(time.RFC3339Nano), Event: coordinationEvent{Kind: "main_task_ready", MainTaskID: mainID, DeliveryID: coordinationString(main, "task_rework_id"), Handoff: handoffNote}, ActorRole: role, ActorName: name, Team: coordinationString(main, "team_id"), Status: "pending"}
 	main["task_notifications"] = notices
 }

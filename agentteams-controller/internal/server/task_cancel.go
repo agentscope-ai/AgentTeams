@@ -28,7 +28,7 @@ type mainTaskCancellation struct {
 
 // CancelMainTask commits the main-task fence before cancelling unfinished
 // executions. Retrying, or the recovery scan, completes a partial projection.
-func (h *ProjectHandler) CancelMainTask(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) CancelMainTask(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !isSafeTaskID(id) {
 		writeError(w, 400, "invalid main task id")
@@ -130,7 +130,7 @@ func (h *ProjectHandler) CancelMainTask(w http.ResponseWriter, r *http.Request) 
 	writeError(w, 409, "main task changed during cancellation; retry unchanged reason")
 }
 
-func (h *ProjectHandler) reconcileTaskCancellation(ctx context.Context, key string) error {
+func (h *TaskHandler) reconcileTaskCancellation(ctx context.Context, key string) error {
 	strict, ok := h.oss.(conditionalWriter)
 	if !ok {
 		return fmt.Errorf("conditional task storage required")
@@ -176,7 +176,7 @@ func (h *ProjectHandler) reconcileTaskCancellation(ctx context.Context, key stri
 					break
 				}
 				var child map[string]any
-				if err != nil || json.Unmarshal(data, &child) != nil || child["task_id"] != id || child["main_task_id"] != main["task_id"] || child["task_kind"] != "execution" || coordinationString(child, "project_id") != coordinationString(main, "project_id") || child["assigned_to"] != node["assigned_to"] {
+				if err != nil || json.Unmarshal(data, &child) != nil || child["task_id"] != id || child["main_task_id"] != main["task_id"] || child["task_kind"] != "execution" || child["assigned_to"] != node["assigned_to"] {
 					return fmt.Errorf("cancellation child unavailable or changed")
 				}
 				if planID := coordinationString(coordinationMap(main, "task_plan"), "id"); planID != "" && child["task_plan_id"] != planID {

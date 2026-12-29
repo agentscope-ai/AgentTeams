@@ -31,12 +31,12 @@ func TestUnboundTaskArchiveLifecycle(t *testing.T) {
 	call("delete", admin, 409)
 	for _, action := range []string{"archive", "archive", "unarchive", "archive", "delete"} {
 		call(action, admin, 200)
-		rows, err := h.appendMainTasks(t.Context(), nil, []string{"teams/alpha/shared/projects/"}, nil, "alpha")
+		rows, err := h.listMainTasks(t.Context(), []string{"teams/alpha/shared/tasks/"}, nil, "alpha")
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, mode := range []string{"active", "archived"} {
-			got := (taskQuery{mode: mode, limit: 50}).page(rows, nil, 0)["total"]
+			got := (taskQuery{mode: mode, limit: 50}).page(rows, nil)["total"]
 			want := 0
 			if action != "delete" && ((mode == "archived") == (action == "archive")) {
 				want = 1

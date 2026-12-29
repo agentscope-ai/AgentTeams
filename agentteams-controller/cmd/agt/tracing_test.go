@@ -22,20 +22,17 @@ func TestTracingCommandsUseCallerToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	root = newRootCommand("agt")
-	root.SetArgs([]string{"tracing", "task", "p", "work", "--team", "alpha", "--related"})
+	root.SetArgs([]string{"tracing", "task", "work", "--team", "alpha"})
 	if err := root.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/api/v1/tasks", "/api/v1/projects/p/tasks/work/traces"} {
+	for _, path := range []string{"/api/v1/tasks", "/api/v1/tasks/work/traces"} {
 		r := <-requests
 		if r.URL.Path != path || r.URL.Query().Get("team") != "alpha" || r.Header.Get("Authorization") != "Bearer leader-token" {
 			t.Fatalf("request=%v", r)
 		}
 		if q := r.URL.Query(); path == "/api/v1/tasks" && (q.Get("from") != "10" || q.Get("limit") != "5" || q.Get("scope") != "archived") {
 			t.Fatal(q)
-		}
-		if path != "/api/v1/tasks" && r.URL.Query().Get("includeRelated") != "true" {
-			t.Fatal("missing related flag")
 		}
 	}
 }

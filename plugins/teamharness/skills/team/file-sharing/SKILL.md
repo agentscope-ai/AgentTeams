@@ -1,6 +1,6 @@
 ---
 name: teamharness-file-sharing
-description: "Use for TeamHarness shared workspace paths, filesync, artifact publication, and Matrix room file boundaries, including artifact publish_file and task/project deliverables. Do not use for message routing or project state changes."
+description: "Use for TeamHarness shared workspace paths, filesync, artifact publication, and Matrix room file boundaries, including artifact publish_file and task deliverables. Do not use for message routing or task state changes."
 ---
 
 # File Sharing
@@ -16,7 +16,7 @@ that the requested shared file was delivered. Do not create a Task for this.
 For verified `task/v1` assignments, use the prepared Task `submit` tool; its
 receipt handles publication and handoff without a second filesync cycle.
 
-Project files belong under `shared/projects/{project-id}/`. Use the prepared output directory for Task files.
+Use the prepared output directory for Task files.
 
 Do not expose object storage internals in human-facing messages. Use TeamHarness
 filesync tools for explicit shared file operations.
@@ -24,7 +24,7 @@ filesync tools for explicit shared file operations.
 ## Shared Files vs Room Files
 
 `shared/...` paths are durable collaboration state. They let Leaders, Workers,
-and recovery flows find the same project/task files.
+and recovery flows find the same task files.
 
 Matrix room files are UI-visible file events. The room Files panel is populated
 from Matrix attachment events such as `m.file`, `m.image`, and `m.video`, not
@@ -37,11 +37,9 @@ shared workspace or platform object-storage view. Do not tell the requester to
 open a chat file card unless the file was actually published to a Matrix room.
 
 For managed Tasks, submit output-relative files with `task submit`.
-For important project reports, as Leader write `shared/projects/{project-id}/result.md` from accepted
-project state before publishing it.
 
 Use `artifact publish_file` when an explicit extra workspace file must become a
-Matrix room file outside the task/project submit flow. The `path` can be any
+Matrix room file outside the task submit flow. The `path` can be any
 workspace-relative file path, not only `shared/...`, but it must not be absolute
 or escape the workspace. Always pass an explicit Matrix room `target` or
 `roomId`. When publishing files for a requester report that was just sent with
@@ -58,9 +56,6 @@ paths and text content by default, and reports the publish status in
 Use these paths in task specs and team messages:
 
 ```text
-shared/projects/{project-id}/meta.json
-shared/projects/{project-id}/plan.md
-shared/projects/{project-id}/result.md
 ```
 
 Use your prepared Task inputs read-only. Do not edit task state directly.
@@ -74,7 +69,7 @@ List a concrete shared directory:
 ```json
 {
   "action": "list",
-  "path": "shared/projects/demo-project-001"
+  "path": "shared/tasks/task-001"
 }
 ```
 
@@ -87,12 +82,12 @@ Pull before reading remote shared state:
 }
 ```
 
-Push after writing project-level files:
+Push after writing task files:
 
 ```json
 {
   "action": "push",
-  "path": "shared/projects/demo-project-001"
+  "path": "shared/tasks/task-001"
 }
 ```
 

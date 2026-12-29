@@ -339,7 +339,7 @@ def test_no_workspace_passes_through_unchanged(
     assert "fullReportPath" not in sent
 
 
-def test_self_trigger_type_keeps_exact_body(
+def test_retired_project_self_trigger_is_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _prepare(tmp_path, monkeypatch)
@@ -357,11 +357,8 @@ def test_self_trigger_type_keeps_exact_body(
         replyRoute={"channel": "matrix", "targetSession": ROOM, "targetUser": "@me:matrix.local"},
     )
 
-    assert sent["ok"] is True
-    assert sent["trigger"]["status"] == "requested"
-    # 8 lines, but the PROJECT_REQUESTED contract keeps the exact body.
-    assert sent["content"]["body"] == text
-    assert "fullReportPath" not in sent
+    assert sent["ok"] is False
+    assert "trigger" not in sent
 
 
 @pytest.mark.parametrize("prefix", ["", "agentteams/bucket/"])

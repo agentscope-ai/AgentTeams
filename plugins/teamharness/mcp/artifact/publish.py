@@ -536,7 +536,7 @@ def _resolve_artifact_mentions(
             return [sender]
     task_id = str(task_id or "").strip()
     if task_id:
-        from mcp.project.records import _load_task
+        from mcp.task_records import _load_task
 
         try:
             task = _load_task(arguments, task_id)
@@ -826,50 +826,3 @@ def _artifact(arguments: dict[str, Any], *,
         "artifact": artifact,
         "error": artifact.get("error") or "",
     }
-
-
-def _project_artifact_room(project: dict[str, Any], task: dict[str, Any]) -> str:
-    reply_route = project.get("reply_route") if isinstance(project.get("reply_route"), dict) else {}
-    if str(reply_route.get("channel") or "").strip().lower() == "matrix":
-        target_session = str(reply_route.get("target_session") or "").strip()
-        if target_session:
-            return target_session
-    room_id = str(task.get("room_id") or "").strip()
-    if room_id:
-        return room_id
-    source_room_id = str(project.get("source_room_id") or "").strip()
-    if MATRIX_ROOM_RE.fullmatch(_canonical_room_id(source_room_id)):
-        return source_room_id
-    return ""
-
-
-def _publish_project_artifacts(
-    arguments: dict[str, Any],
-    project: dict[str, Any],
-    project_id: str,
-    task_id: str,
-    parent_event_id: str = "",
-    completion_event_id: str = "",
-) -> list[dict[str, Any]]:
-    task = _read_json(_task_state_path(arguments, task_id)) if task_id else {}
-    source_path = f"shared/projects/{project_id}/result.md"
-    return [
-        _publish_workspace_artifact(
-            arguments,
-            room_id=_project_artifact_room(project, task),
-            source_path=source_path,
-            filename=f"{project_id}-project-result.md",
-            expected_prefix=f"shared/projects/{project_id}",
-            parent_event_id=parent_event_id,
-            # A completion notification already emitted for this action
-            # (its event id is recorded) names the result file and
-            # mentions the leader; a second @-summary would double-notify.
-            summary="" if completion_event_id else None,
-            task_id=task_id,
-        )
-    ]
-
-
-refs.define("_publish_project_artifacts", _publish_project_artifacts)
-
-

@@ -297,58 +297,6 @@ def test_task_leader_fallback_mention(matrix: _MatrixState, tmp_path: Path, monk
     assert content.get("m.mentions", {}).get("user_ids") == [LEADER]
 
 
-def _write_task_workspace(workspace: Path, task_id: str) -> dict[str, Any]:
-    task_dir = workspace / "shared" / "tasks" / task_id
-    task_dir.mkdir(parents=True, exist_ok=True)
-    (task_dir / "result.md").write_text("# Result\nDone.\n", encoding="utf-8")
-    (task_dir / "notes.md").write_text("Extra notes.\n", encoding="utf-8")
-    return {
-        "task_id": task_id,
-        "project_id": "mention-project",
-        "room_id": ROOM,
-        "status": "in_progress",
-    }
-
-
-def test_project_result_md_summary_skipped_when_completion_event(
-    matrix: _MatrixState,
-    tmp_path: Path,
-) -> None:
-    project_dir = tmp_path / "shared" / "projects" / "mention-project"
-    project_dir.mkdir(parents=True, exist_ok=True)
-    (project_dir / "result.md").write_text("# Project result\n", encoding="utf-8")
-    project = {
-        "project_id": "mention-project",
-        "reply_route": {"channel": "matrix", "target_session": ROOM},
-    }
-
-    # Completion notification already emitted for this action (event id
-    # recorded) → the project result.md must not double-notify.
-    results = server._publish_project_artifacts(
-        {"workspaceDir": str(tmp_path)},
-        project,
-        "mention-project",
-        "",
-        "",
-        completion_event_id="$project-completed",
-    )
-    assert results[0]["status"] == "published"
-    assert len(matrix.events) == 1
-    assert matrix.events[0]["content"]["msgtype"] == "m.file"
-
-    # No completion event yet → the standard summary goes out.
-    results = server._publish_project_artifacts(
-        {"workspaceDir": str(tmp_path)},
-        project,
-        "mention-project",
-        "",
-        "",
-    )
-    assert results[0]["status"] == "published"
-    file_event = _published_file(matrix)
-    assert file_event["content"]["body"] != file_event["content"]["filename"]
-
-
 def test_legacy_file_event_without_summary_unchanged(matrix: _MatrixState) -> None:
     """Requirement 4: callers that do not pass a summary keep the legacy
     single-event behavior with the random transaction id."""

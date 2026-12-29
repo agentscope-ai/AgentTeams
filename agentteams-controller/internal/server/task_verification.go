@@ -46,7 +46,7 @@ func (e *taskExecution) admitVerification(now time.Time, caller *authpkg.CallerI
 
 // Return true while a verification needs another scan, including transient
 // storage failures. Never mark its object version as settled during the wait.
-func (h *ProjectHandler) reconcileVerification(ctx context.Context, key string, body []byte, raw map[string]json.RawMessage, now time.Time) bool {
+func (h *TaskHandler) reconcileVerification(ctx context.Context, key string, body []byte, raw map[string]json.RawMessage, now time.Time) bool {
 	if string(raw["status"]) != `"in_progress"` || len(raw["task_submission"]) > 0 || len(raw["task_cancellation"]) > 0 {
 		return false
 	}
@@ -102,7 +102,7 @@ func (h *ProjectHandler) reconcileVerification(ctx context.Context, key string, 
 
 // Preserve the original execution and its evidence. The submission uses the
 // existing review outbox and never dispatches a replacement on its own.
-func (h *ProjectHandler) submitRecoveryBlocker(ctx context.Context, key string, body []byte, task map[string]any, run taskExecution, team string, caller *authpkg.CallerIdentity, summary string) bool {
+func (h *TaskHandler) submitRecoveryBlocker(ctx context.Context, key string, body []byte, task map[string]any, run taskExecution, team string, caller *authpkg.CallerIdentity, summary string) bool {
 	id := path.Base(path.Dir(key))
 	strict, ok := h.oss.(conditionalWriter)
 	create, canCreate := h.oss.(createIfAbsentWriter)

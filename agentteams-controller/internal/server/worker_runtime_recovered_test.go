@@ -12,6 +12,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
@@ -43,7 +44,7 @@ func TestRuntimeHandoffReadyWithUnfinishedTaskAndMessage(t *testing.T) {
 	f := newMatrixExecutionFixture(t, nil)
 	f.expect("claim", nil, 200)
 	// No new progress was saved before the old process stopped.
-	f.h.recovery.project = newProjectTestHandler(t, f.storage, teamWithRoster("alpha-team"))
+	f.h.recovery.tasks = newTaskTestHandler(t, f.storage, teamWithRoster("alpha-team"))
 	putTask(f.storage, taskMetaKey, taskMeta(map[string]any{
 		"assigned_to": "alice", "status": "in_progress",
 		"execution": taskExecution{Generation: 1, InstanceID: f.start.InstanceID, ProcessID: f.start.ProcessID, Runtime: f.start.Runtime, State: "needs_verification",
@@ -118,8 +119,8 @@ func TestRuntimeHandoffAcceptedTaskWithSavedReplyPermitsDeliveryOnly(t *testing.
 	cp := taskCheckpoint{Version: 1, CompletedSteps: []string{"one"}, Result: &result, Delivery: "pending", ReplyTxn: "fixed"}
 	execution := taskExecution{Generation: 1, InstanceID: f.start.InstanceID, ProcessID: f.start.ProcessID, Runtime: f.start.Runtime, State: "active", Checkpoint: &cp}
 	putTask(store, taskMetaKey, taskMeta(map[string]any{"assigned_to": "alice", "status": "completed", "execution": execution}))
-	project := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
-	f.h.recovery.project = project
+	project := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
+	f.h.recovery.tasks = project
 	caller := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alice", Team: "alpha-team"}
 	f.replace()
 	call := func(action string, next *taskCheckpoint, want int) {

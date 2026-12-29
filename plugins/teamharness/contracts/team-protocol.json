@@ -9,7 +9,6 @@
     "roomflow",
     "filesync",
     "artifact",
-    "projectflow",
     "build_review_context",
     "task"
   ],
@@ -23,7 +22,6 @@
         "roomflow",
         "filesync",
         "artifact",
-        "projectflow",
         "build_review_context",
         "task"
       ]
@@ -47,7 +45,6 @@
         "roomflow",
         "filesync",
         "artifact",
-        "projectflow",
         "build_review_context",
         "task"
       ]
@@ -61,7 +58,6 @@
         "roomflow",
         "filesync",
         "artifact",
-        "projectflow",
         "build_review_context",
         "task"
       ]
@@ -75,7 +71,6 @@
         "roomflow",
         "filesync",
         "artifact",
-        "projectflow",
         "build_review_context",
         "task"
       ]
@@ -109,14 +104,5 @@
     ],
     "error": "message tool is not available to worker roles"
   },
-  "action_gates": [
-    {
-      "tool": "projectflow",
-      "action": "accept_task_result",
-      "roles": [
-        "leader"
-      ],
-      "error": "accept_task_result requires leader role"
-    }
-  ]
+  "action_gates": []
 }

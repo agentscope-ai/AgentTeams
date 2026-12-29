@@ -19,7 +19,7 @@ func TestTaskFilesResolveDeclaredOutputWithoutCallerPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	caller := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "dev", Team: "alpha-team"}
 	request := func(query string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/t1/files?team=alpha-team"+query, nil)
@@ -73,7 +73,7 @@ func TestTaskFilesRejectForeignArtifactEvenWhenDeclared(t *testing.T) {
 	if err := store.PutObject(t.Context(), taskMetaKey, []byte(`{"task_id":"t1","status":"submitted","deliverables":["shared/tasks/other/workspace/private.md"]}`)); err != nil {
 		t.Fatal(err)
 	}
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/t1/files?name=private.md", nil)
 	req.SetPathValue("id", "t1")
 	rec := httptest.NewRecorder()
@@ -92,7 +92,7 @@ func TestTaskFileTextReadsKeepUnicodeAndVersionAcrossChunks(t *testing.T) {
 	if err := store.PutObject(t.Context(), key, []byte("中文文本")); err != nil {
 		t.Fatal(err)
 	}
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	read := func(query string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/t1/files?name=report.md&view=text"+query, nil)
 		req.SetPathValue("id", "t1")

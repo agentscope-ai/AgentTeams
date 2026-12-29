@@ -33,16 +33,3 @@ def test_report_cannot_follow_a_link_into_another_task(tmp_path):
     (own / "reports").symlink_to(peer, target_is_directory=True)
     with pytest.raises(ValueError):
         _task_result_path({"workspaceDir": str(tmp_path)}, "qa", "shared/tasks/qa/reports/result.md")
-
-
-def test_completion_uses_the_submitted_report_not_an_old_default_copy(tmp_path, monkeypatch):
-    from mcp.project import flow
-    from mcp.project.flow import _completion_artifact_registered
-    args = {"workspaceDir": str(tmp_path)}
-    directory = tmp_path / "shared/tasks/qa"; directory.mkdir(parents=True)
-    (directory / "result.md").write_text("Stale draft")
-    monkeypatch.setattr(flow, "_load_authoritative_task_optional", lambda *args:
-        {"task_id":"qa", "result_path":"shared/tasks/qa/qa-report.md"})
-    assert not _completion_artifact_registered(args, "qa")
-    (directory / "qa-report.md").write_text("Actual reviewed evidence")
-    assert _completion_artifact_registered(args, "qa")

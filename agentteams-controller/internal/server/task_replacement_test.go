@@ -11,7 +11,7 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 )
 
-func rejectWithReplacement(h *ProjectHandler, caller *authpkg.CallerIdentity, id, submission, correction string) *httptest.ResponseRecorder {
+func rejectWithReplacement(h *TaskHandler, caller *authpkg.CallerIdentity, id, submission, correction string) *httptest.ResponseRecorder {
 	body, _ := json.Marshal(taskReviewRequest{SubmissionID: submission, Note: "Independent QA found incorrect rounding", ReplacementSpec: correction})
 	r := httptest.NewRequest(http.MethodPost, "/reject", strings.NewReader(string(body)))
 	r.SetPathValue("id", id)

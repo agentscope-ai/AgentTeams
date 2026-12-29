@@ -29,7 +29,7 @@ type taskAmendRequest struct {
 
 // AmendTask changes the requirements of an unfinished execution, retaining its
 // assignment, execution generation, outputs and history.
-func (h *ProjectHandler) AmendTask(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) AmendTask(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var input taskAmendRequest
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
@@ -222,7 +222,7 @@ func (h *ProjectHandler) AmendTask(w http.ResponseWriter, r *http.Request) {
 					intents = map[string]taskNotificationIntent{}
 				}
 				intents[kind] = taskNotificationIntent{Status: "pending", ActorRole: caller.Role, ActorName: caller.Username, Team: caller.Team,
-					Event: coordinationEvent{Kind: "task_assigned", TaskID: id, MainTaskID: mainID, ProjectID: coordinationString(task, "project_id"), DeliveryID: coordinationString(task, "notifyTxn"), Text: input.Note}}
+					Event: coordinationEvent{Kind: "task_assigned", TaskID: id, MainTaskID: mainID, DeliveryID: coordinationString(task, "notifyTxn"), Text: input.Note}}
 				task["task_notifications"] = intents
 				task["amend_notification"] = kind
 			}

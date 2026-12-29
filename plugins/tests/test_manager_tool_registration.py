@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 def test_manager_plugin_exposes_only_current_tools():
     plugin = Path(__file__).resolve().parents[1] / "agentteams-manager-tools/plugin.py"
-    names = {"projectflow", "message", "filesync"}
+    names = {"message", "filesync"}
     modules = {}
     for name in names:
         path = f"agentteams_manager.tools.{name}"

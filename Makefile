@@ -161,7 +161,7 @@ stage-agent-assets: ## Assemble shared role prompts and skills for Controller im
 	@mkdir -p ./agentteams-controller/agent/team-leader-agent/skills
 	@cp ./plugins/teamharness/prompts/agent/leader.md ./agentteams-controller/agent/team-leader-agent/AGENTS.md
 	@cp ./plugins/teamharness/prompts/agent/leader-heartbeat.md ./agentteams-controller/agent/team-leader-agent/HEARTBEAT.md
-	@for skill in communication file-sharing roomflow team-coordination project-management task-management organization; do cp -r ./plugins/teamharness/skills/team/$$skill ./agentteams-controller/agent/team-leader-agent/skills/; done
+	@for skill in communication file-sharing roomflow team-coordination task-management organization; do cp -r ./plugins/teamharness/skills/team/$$skill ./agentteams-controller/agent/team-leader-agent/skills/; done
 	@for skill in task-diagnosis mcporter find-skills; do cp -r ./plugins/teamharness/skills/agent/$$skill ./agentteams-controller/agent/team-leader-agent/skills/; done
 	@for template in team-leader-agent worker-agent hermes-worker-agent copaw-worker-agent openhuman-worker-agent; do \
 		cp -r ./plugins/teamharness/skills/team/repository-changes ./agentteams-controller/agent/$$template/skills/; \

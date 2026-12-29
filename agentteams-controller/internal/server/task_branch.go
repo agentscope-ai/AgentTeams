@@ -22,7 +22,7 @@ type branchRecord struct {
 
 // ReportTaskBranch derives the destination and identity from the active
 // execution. Preserve other repositories and publisher-owned fields verbatim.
-func (h *ProjectHandler) ReportTaskBranch(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) ReportTaskBranch(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !isSafeTaskID(id) {
 		writeError(w, 400, "invalid task")
@@ -74,7 +74,7 @@ func (h *ProjectHandler) ReportTaskBranch(w http.ResponseWriter, r *http.Request
 		ID     string            `json:"task_id"`
 		Kind   string            `json:"task_kind"`
 		Status string            `json:"status"`
-		Tasks  []projectTaskMeta `json:"tasks"`
+		Tasks  []taskIndexNode `json:"tasks"`
 	}
 	if e != nil || json.Unmarshal(parent, &plan) != nil || plan.ID != main || plan.Kind != "main" || (plan.Status != "in_progress" && plan.Status != "assigned") {
 		writeError(w, 409, "inactive main task")

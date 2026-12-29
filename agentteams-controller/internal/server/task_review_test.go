@@ -14,7 +14,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 )
 
-func taskReviewFixture(t *testing.T) (*ProjectHandler, *ossfake.Memory, *authpkg.CallerIdentity, string) {
+func taskReviewFixture(t *testing.T) (*TaskHandler, *ossfake.Memory, *authpkg.CallerIdentity, string) {
 	t.Helper()
 	h, store, worker, artifact := taskSubmitFixture(t)
 	body, _ := json.Marshal(map[string]any{"summary": "Verified candidate", "artifacts": []string{artifact}})
@@ -41,7 +41,7 @@ func taskReviewFixture(t *testing.T) (*ProjectHandler, *ossfake.Memory, *authpkg
 	return h, store, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}, submitted.Task.SubmissionID
 }
 
-func callTaskReview(h *ProjectHandler, caller *authpkg.CallerIdentity, submission, note string, accepted bool) *httptest.ResponseRecorder {
+func callTaskReview(h *TaskHandler, caller *authpkg.CallerIdentity, submission, note string, accepted bool) *httptest.ResponseRecorder {
 	body, _ := json.Marshal(taskReviewRequest{SubmissionID: submission, Note: note})
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/t1/review", strings.NewReader(string(body)))
 	r.SetPathValue("id", "t1")
@@ -369,7 +369,7 @@ func TestTaskReviewCardFollowsOnlyItsOwnRevisionChain(t *testing.T) {
 	run := coordinationMap(content, "org.agentteams.run")
 	report := run["blocks"].([]any)[0].(map[string]any)
 	issue := report["issues"].([]any)[0].(map[string]any)
-	if report["round"] != 3 || report["verdict"] != "blocked" || report["project_id"] != "project" ||
+	if report["round"] != 3 || report["verdict"] != "blocked" || report["project_id"] != nil ||
 		issue["owner_node"] != "c" || issue["id"] != review.ID || issue["anchor"] != review.Note {
 		t.Fatalf("incorrect blocked review: %v", report)
 	}

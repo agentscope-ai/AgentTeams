@@ -25,7 +25,7 @@ const repeatedTaskRequestMessage = "A distinct input repeats the original reques
 
 // CreateTask preserves the incoming request before Leader planning. Source
 // identity is supplied by native tool context, never an Agent-facing parameter.
-func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	caller := authpkg.CallerFromContext(r.Context())
 	if caller == nil || (caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleTeamLeader) || (caller.ServiceAccountNamespace != "" && caller.ServiceAccountNamespace != h.namespace) {
 		writeError(w, 403, "registered Manager or owning Leader required to create a main task")
@@ -249,7 +249,7 @@ func sourceMainTaskID(actor, team, leader, source string) string {
 }
 
 // Resolve the same registered handoff route for creation and its native guard.
-func (h *ProjectHandler) resolveTaskHandoff(ctx context.Context, caller *authpkg.CallerIdentity, leaderName, source, room, user, spec string) (coordinationEvent, int, string) {
+func (h *TaskHandler) resolveTaskHandoff(ctx context.Context, caller *authpkg.CallerIdentity, leaderName, source, room, user, spec string) (coordinationEvent, int, string) {
 	leader, err := h.coordination.worker(ctx, leaderName)
 	if err != nil {
 		return coordinationEvent{}, 403, "registered Team Leader required"

@@ -66,9 +66,8 @@ on:
       - 'tests/check-test29-readiness.sh'
       - 'tests/lib/test29-readiness.sh'
       - 'hack/local-k8s-up.sh'
-      - 'tests/check-create-project-grant-admin.sh'
-      - 'tests/check-create-project-team.sh'
-      - 'manager/agent/skills/project-management/**'
+      - 'plugins/tests/teamharness/mcp/test_task_protocol_surface.py'
+      - 'plugins/teamharness/mcp/server.py'
       - 'manager/agent/skills/coding-cli-management/**'
       - 'manager/agent/worker-skills/coding-cli/**'
       - 'manager/agent/skills/task-coordination/**'
@@ -186,7 +185,7 @@ jobs:
 
       - name: Check image build and release workflows
         run: |
-          python3 -m pip install PyYAML==6.0.3
+          python3 -m pip install PyYAML==6.0.3 pytest
           git submodule update --init -- qwenpaw
           python3 tests/test-build-workflows.py
 
@@ -206,11 +205,8 @@ jobs:
       - name: Check MCP setup script domain parsing
         run: bash tests/check-mcp-setup-domain-parsing.sh
 
-      - name: Check create-project grant-admin wiring
-        run: bash tests/check-create-project-grant-admin.sh
-
-      - name: Check create-project --team roster and join reporting
-        run: bash tests/check-create-project-team.sh
+      - name: Verify retired project tools stay unavailable
+        run: python3 -m pytest -q plugins/tests/teamharness/mcp/test_task_protocol_surface.py
 
       - name: Check coding-cli Qoder PAT and .processing guard
         run: bash tests/check-coding-cli-qoder-pat-processing.sh

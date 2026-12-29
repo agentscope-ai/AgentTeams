@@ -44,7 +44,7 @@ func (c taskReviewCard) content(task map[string]any, status string) map[string]a
 	return map[string]any{"msgtype": "m.text", "body": body, "org.agentteams.approval": data, "m.mentions": map[string]any{"user_ids": []string{c.Requester}}}
 }
 
-func (h *ProjectHandler) reviewRequester(ctx context.Context, team *v1beta1.Team, mxid string) string {
+func (h *TaskHandler) reviewRequester(ctx context.Context, team *v1beta1.Team, mxid string) string {
 	var humans v1beta1.HumanList
 	if !strings.HasPrefix(mxid, "@") || h.configReader.List(ctx, &humans, client.InNamespace(h.namespace)) != nil {
 		return ""
@@ -63,7 +63,7 @@ func (h *ProjectHandler) reviewRequester(ctx context.Context, team *v1beta1.Team
 	return name
 }
 
-func (h *ProjectHandler) recordReviewDecision(ctx context.Context, task map[string]any, actor, mxid, decision string) error {
+func (h *TaskHandler) recordReviewDecision(ctx context.Context, task map[string]any, actor, mxid, decision string) error {
 	assignee, err := h.coordination.worker(ctx, coordinationString(task, "assigned_to"))
 	if err != nil {
 		return err
@@ -95,7 +95,7 @@ func queueReviewRound(task map[string]any, action, actor, trigger string) {
 
 // A delivered pending card needs no polling. The decision write changes the
 // node ETag and schedules the terminal receipt. Keep retrying failed sends.
-func (h *ProjectHandler) reconcileReviewCard(ctx context.Context, key string, body []byte, intent taskNotificationIntent) bool {
+func (h *TaskHandler) reconcileReviewCard(ctx context.Context, key string, body []byte, intent taskNotificationIntent) bool {
 	c := intent.ReviewCard
 	if c != nil && c.Receipt != "" {
 		return true

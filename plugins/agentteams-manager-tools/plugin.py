@@ -1,6 +1,6 @@
 """Register AgentTeams Manager tools as a QwenPaw 2.0 plugin.
 
-The tools (projectflow, message, filesync) were previously
+The tools (message, filesync) were previously
 injected via ``install_tool_hooks()`` which monkey-patched
 ``CoPawAgent._create_toolkit``.  QwenPaw 2.0's ``QwenPawAgent`` does not
 have that method, so the tools are now registered through the plugin API's
@@ -19,17 +19,9 @@ of importing ``copaw.config.config``.
 
 class AgentTeamsManagerToolsPlugin:
     def register(self, api):
-        from agentteams_manager.tools.projectflow import projectflow
         from agentteams_manager.tools.message import message
         from agentteams_manager.tools.filesync import filesync
 
-        api.register_tool(
-            tool_name="projectflow",
-            tool_func=projectflow,
-            description="AgentTeams project/DAG lifecycle management",
-            tool_type="internal",
-            enabled=True,
-        )
         api.register_tool(
             tool_name="message",
             tool_func=message,

@@ -156,7 +156,6 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	timezones := mw.Authenticate(&timezoneHandler{deps: deps, actorToken: archives.actorToken})
 	mux.Handle("GET /api/v1/chat/timezone", timezones)
 	mux.Handle("PUT /api/v1/chat/timezone", timezones)
-	mux.Handle("POST /api/v1/projects/rooms/{roomId}/join-admin", mw.Authenticate(joinProjectAdmin(deps, archives)))
 	mux.Handle("GET /api/v1/task-rooms/archived", mw.Authenticate(http.HandlerFunc(archives.List)))
 	mux.Handle("GET /api/v1/task-rooms/{roomId}/archive", mw.Authenticate(http.HandlerFunc(archives.Status)))
 	for _, action := range []string{"archive", "unarchive", "delete"} {
@@ -408,16 +407,6 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/managers/{name}/plugins", mw.RequireAuthz(authpkg.ActionGet, "manager", nameFn)(http.HandlerFunc(rh.GetManagerPlugins(deps.KubeMode, deps.ResourcePrefix))))
 	mux.Handle("POST /api/v1/managers/{name}/plugins/install", mw.RequireAuthz(authpkg.ActionUpdate, "manager", nameFn)(http.HandlerFunc(rh.InstallManagerPlugin(deps.KubeMode, deps.ResourcePrefix))))
 
-	// --- Loop control plane (#1402: pause state lives in the project meta) ---
-	// Pause/resume project the source into the project's loop.pause_sources;
-	// the Loop CRD is only read to resolve team/project and never patched.
-	// The middleware cannot resolve loop -> team, so the handler is the real
-	// team-scope boundary (same pattern as the project endpoints).
-	looph := NewLoopHandler(deps.Client, deps.Namespace, deps.OSS)
-	loopNameFn := func(r *http.Request) string { return r.PathValue("name") }
-	mux.Handle("POST /api/v1/loops/{name}/pause", mw.RequireAuthz(authpkg.ActionUpdate, "loop", loopNameFn)(http.HandlerFunc(looph.PauseLoop)))
-	mux.Handle("POST /api/v1/loops/{name}/resume", mw.RequireAuthz(authpkg.ActionUpdate, "loop", loopNameFn)(http.HandlerFunc(looph.ResumeLoop)))
-
 	// --- Audit (read-only view of the durable audit store, #1220 §8) ---
 	audh := NewAuditHandler(deps.OSS)
 	mux.Handle("GET /api/v1/audit", mw.RequireAuthz(authpkg.ActionGet, "audit", nil)(http.HandlerFunc(audh.List)))
@@ -438,16 +427,16 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/workers/{name}/skill-warnings", mw.RequireAuthz(authpkg.ActionReady, "worker", nameFn)(http.HandlerFunc(lh.ReportSkillWarnings)))
 	mux.Handle("GET /api/v1/workers/{name}/status", mw.RequireAuthz(authpkg.ActionStatus, "worker", nameFn)(http.HandlerFunc(lh.GetWorkerRuntimeStatus)))
 
-	// --- Projects (workflow inspection; read from object storage) ---
-	projh := NewProjectHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixClient)
-	projh.archives = archives
-	projh.coordination = s.coordination
-	s.coordination.taskNotifications = projh
-	recovery := NewTaskRecoveryHandler(projh, deps)
-	projh.recovery = recovery
+	// --- Tasks ---
+	taskHandler := NewTaskHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixClient)
+	taskHandler.archives = archives
+	taskHandler.coordination = s.coordination
+	s.coordination.taskNotifications = taskHandler
+	recovery := NewTaskRecoveryHandler(taskHandler, deps)
+	taskHandler.recovery = recovery
 	mux.Handle("GET /api/v1/task-deliveries", mw.Authenticate(http.HandlerFunc(s.coordination.ListTaskDeliveries)))
-	mux.Handle("POST /api/v1/tasks/native-operations", mw.Authenticate(http.HandlerFunc(projh.NativeTaskOperation)))
-	mux.Handle("POST /api/v1/tasks", mw.Authenticate(http.HandlerFunc(projh.CreateTask)))
+	mux.Handle("POST /api/v1/tasks/native-operations", mw.Authenticate(http.HandlerFunc(taskHandler.NativeTaskOperation)))
+	mux.Handle("POST /api/v1/tasks", mw.Authenticate(http.HandlerFunc(taskHandler.CreateTask)))
 	mux.Handle("POST /api/v1/tasks/submission-check", mw.Authenticate(http.HandlerFunc(recovery.RequestSubmissionCheck)))
 	mux.Handle("GET /api/v1/tasks/recoverable", mw.Authenticate(http.HandlerFunc(recovery.ListRecoverableTasks)))
 	mux.Handle("GET /api/v1/tasks/room-context", mw.Authenticate(http.HandlerFunc(recovery.GetRoomContext)))
@@ -471,40 +460,21 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/runtime/matrix/events/{key}/group-control", mw.Authenticate(http.HandlerFunc(workerMatrix.UpdateGroupControl)))
 	mux.Handle("GET /api/v1/runtime/matrix/group-runs/{run}", mw.Authenticate(http.HandlerFunc(workerMatrix.GetGroupRun)))
 	mux.Handle("POST /api/v1/runtime/matrix/group-runs/{run}", mw.Authenticate(http.HandlerFunc(workerMatrix.UpdateGroupRun)))
-	projh.taskAssigned = s.coordination.wakeRunner
+	taskHandler.taskAssigned = s.coordination.wakeRunner
 	if deps.APIReader != nil {
-		projh.configReader = deps.APIReader
+		taskHandler.configReader = deps.APIReader
 	}
-	mux.Handle("GET /api/v1/observability/config", mw.Authenticate(http.HandlerFunc(projh.GetObservabilityConfig)))
-	mux.Handle("PUT /api/v1/observability/config", mw.Authenticate(http.HandlerFunc(projh.PutObservabilityConfig)))
-	mux.Handle("POST /api/v1/observability/test", mw.Authenticate(http.HandlerFunc(projh.TestObservabilityConfig)))
-	mux.Handle("POST /api/v1/observability/apply", mw.Authenticate(http.HandlerFunc(projh.ApplyObservabilityConfig)))
-	mux.Handle("GET /api/v1/traces", mw.Authenticate(http.HandlerFunc(projh.ListTraces)))
-	mux.Handle("GET /api/v1/traces/{traceId}", mw.Authenticate(http.HandlerFunc(projh.GetTrace)))
-	projectNameFn := func(r *http.Request) string { return r.PathValue("id") }
-	projectTaskNameFn := func(r *http.Request) string { return r.PathValue("id") + "/" + r.PathValue("taskId") }
-	mux.Handle("GET /api/v1/projects", mw.RequireAuthz(authpkg.ActionList, "project", nil)(http.HandlerFunc(projh.ListProjects)))
+	mux.Handle("GET /api/v1/observability/config", mw.Authenticate(http.HandlerFunc(taskHandler.GetObservabilityConfig)))
+	mux.Handle("PUT /api/v1/observability/config", mw.Authenticate(http.HandlerFunc(taskHandler.PutObservabilityConfig)))
+	mux.Handle("POST /api/v1/observability/test", mw.Authenticate(http.HandlerFunc(taskHandler.TestObservabilityConfig)))
+	mux.Handle("POST /api/v1/observability/apply", mw.Authenticate(http.HandlerFunc(taskHandler.ApplyObservabilityConfig)))
+	mux.Handle("GET /api/v1/traces", mw.Authenticate(http.HandlerFunc(taskHandler.ListTraces)))
+	mux.Handle("GET /api/v1/traces/{traceId}", mw.Authenticate(http.HandlerFunc(taskHandler.GetTrace)))
 	for _, action := range []string{"archive", "unarchive", "delete"} {
-		mux.Handle("POST /api/v1/tasks/{id}/"+action, mw.Authenticate(projh.unboundTaskAction(action)))
+		mux.Handle("POST /api/v1/tasks/{id}/"+action, mw.Authenticate(taskHandler.unboundTaskAction(action)))
 	}
-	mux.Handle("GET /api/v1/tasks", mw.RequireAuthz(authpkg.ActionList, "project", nil)(http.HandlerFunc(projh.ListTasks)))
-	mux.Handle("GET /api/v1/projects/{id}/workflow", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectWorkflow)))
-	mux.Handle("GET /api/v1/projects/{id}/tasks/{taskId}", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetTaskInspection)))
-	mux.Handle("GET /api/v1/projects/{id}/tasks/{taskId}/traces", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetTaskTraces)))
-	mux.Handle("GET /api/v1/projects/{id}/tasks/{taskId}/artifact", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetTaskArtifact)))
-	mux.Handle("GET /api/v1/projects/{id}/spawns", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectSpawns)))
-	mux.Handle("GET /api/v1/projects/{id}/spawns/{sessionId}/messages", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectSpawnMessages)))
-	mux.Handle("GET /api/v1/projects/{id}/history", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectHistory)))
-	// Project event stream (transition engine history feed; read-only, L2 self-scope).
-	mux.Handle("GET /api/v1/projects/{id}/events", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectEvents)))
-	// S2 signal-event read surface (#1405 writes only; browsers need a read).
-	mux.Handle("GET /api/v1/projects/{id}/signal-events", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectSignalEvents)))
-	// Attention read surface (workbench decision modal; answers go to the room).
-	mux.Handle("GET /api/v1/projects/{id}/attention", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectAttention)))
-	// Team-level attention inbox (#1394 S1): one read for the whole
-	// team, so the dashboard inbox does not fan out one request per project.
-	mux.Handle("GET /api/v1/teams/{name}/attention", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(http.HandlerFunc(projh.GetTeamAttention)))
-	mux.Handle("GET /api/v1/projects/{id}/history/{timestamp}", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectHistorySnapshot)))
+	mux.Handle("GET /api/v1/tasks", mw.RequireAuthz(authpkg.ActionList, "task", nil)(http.HandlerFunc(taskHandler.ListTasks)))
+	mux.Handle("GET /api/v1/teams/{name}/attention", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(http.HandlerFunc(taskHandler.GetTeamAttention)))
 
 	// --- Coding runs (read-only coding-CLI transcript visibility, D12 路 A;
 	// read from object storage, embedded + K8s both) ---
@@ -666,56 +636,30 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("PUT /api/members/{name}/config", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(mch.putConfig)))
 	mux.Handle("POST /api/members/{name}/config/rollback", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(mch.rollbackConfig)))
 
-	// W-PR-2: human intervention + lifecycle (write endpoints). All writes go
-	// through RequireAuthz ActionUpdate + "project" so the authorizer's
-	// requireSameTeam (TeamLeader / L2) rejects cross-team writes at the code
-	// level before the handler runs. The handler additionally calls
-	// checkProjectAccess after resolving the owning team (middleware cannot
-	// resolve project -> team, so requireSameTeam would otherwise short-circuit
-	// on an empty ResourceTeam).
-	mux.Handle("POST /api/v1/projects", mw.RequireAuthz(authpkg.ActionCreate, "project", nil)(http.HandlerFunc(projh.CreateProject)))
-	mux.Handle("POST /api/v1/projects/{id}/pause", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.PauseProject)))
-	mux.Handle("POST /api/v1/projects/{id}/resume", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.ResumeProject)))
-	mux.Handle("POST /api/v1/projects/{id}/replan", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.ReplanProject)))
-	mux.Handle("POST /api/v1/projects/{id}/tasks/{taskId}/cancel", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectTaskNameFn)(http.HandlerFunc(projh.CancelTask)))
-	mux.Handle("POST /api/v1/projects/{id}/complete", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.CompleteProject)))
-	// Conditional project meta commit (#1402): the worker sync path commits
-	// the full meta.json against a strict If-Match CAS. The resource kind is
-	// the dedicated "project-meta" — NOT "project" — so the authorizer can
-	// grant workers exactly this one write without opening
-	// pause/resume/replan/complete/cancel (see authorizeWorker).
-	mux.Handle("GET /api/v1/projects/{id}/meta", mw.RequireAuthz(authpkg.ActionGet, "project-meta", projectNameFn)(http.HandlerFunc(projh.GetProjectMeta)))
-	mux.Handle("PUT /api/v1/projects/{id}/meta", mw.RequireAuthz(authpkg.ActionUpdate, "project-meta", projectNameFn)(http.HandlerFunc(projh.PutProjectMeta)))
-
-	// Task meta conditional commit (#1471, follow-up to #1402): the task-level
-	// counterpart of the project commit. Workers own the task record they are
-	// executing, so this is the second write opened to them — the handler
-	// enforces the team boundary (the middleware cannot resolve task -> team)
-	// and refuses to release the Controller's cancellation.
 	taskNameFn := func(r *http.Request) string { return r.PathValue("id") }
-	mux.Handle("GET /api/v1/tasks/{id}", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(projh.GetTaskResource)))
-	mux.Handle("GET /api/v1/tasks/{id}/files", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(projh.GetTaskFiles)))
-	mux.Handle("GET /api/v1/tasks/{id}/traces", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(projh.GetMainTaskTraces)))
-	mux.Handle("POST /api/v1/tasks/{id}/files", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.PublishTaskFile)))
-	mux.Handle("POST /api/v1/tasks/{id}/complete", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.CompleteTask)))
-	mux.Handle("GET /api/v1/tasks/persist/active", mw.RequireAuthz(authpkg.ActionList, "project", nil)(http.HandlerFunc(projh.ActivePersist)))
-	mux.Handle("POST /api/v1/tasks/{id}/persist", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.SetPersist)))
-	mux.Handle("POST /api/v1/tasks/{id}/cancel", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.CancelMainTask)))
-	mux.Handle("POST /api/v1/tasks/{id}/recover-review", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(projh.ReviewIntervention("recover-review")))
-	mux.Handle("POST /api/v1/tasks/{id}/approve", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(projh.ReviewIntervention("approve")))
-	mux.Handle("POST /api/v1/tasks/{id}/review-decision", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(projh.ReviewIntervention("review-decision")))
-	mux.Handle("POST /api/v1/tasks/{id}/accept", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(projh.ReviewTask(true)))
-	mux.Handle("POST /api/v1/tasks/{id}/retry-handoff", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.RetryTaskHandoff)))
-	mux.Handle("POST /api/v1/tasks/{id}/retry-execution", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.RetryTaskExecution)))
-	mux.Handle("POST /api/v1/tasks/{id}/plan", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.PlanTask)))
-	mux.Handle("POST /api/v1/tasks/{id}/reject", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(projh.ReviewTask(false)))
-	mux.Handle("POST /api/v1/tasks/{id}/submit", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.SubmitTask)))
-	mux.Handle("POST /api/v1/tasks/{id}/begin", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.BeginTask)))
-	mux.Handle("POST /api/v1/tasks/{id}/branch", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.ReportTaskBranch)))
-	mux.Handle("POST /api/v1/tasks/{id}/amend", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.AmendTask)))
-	mux.Handle("POST /api/v1/tasks/{id}/rework", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.ReworkTask)))
-	mux.Handle("GET /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(projh.GetTaskMeta)))
-	mux.Handle("PUT /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.PutTaskMeta)))
+	mux.Handle("GET /api/v1/tasks/{id}", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetTaskResource)))
+	mux.Handle("GET /api/v1/tasks/{id}/files", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetTaskFiles)))
+	mux.Handle("GET /api/v1/tasks/{id}/traces", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetMainTaskTraces)))
+	mux.Handle("POST /api/v1/tasks/{id}/files", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.PublishTaskFile)))
+	mux.Handle("POST /api/v1/tasks/{id}/complete", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.CompleteTask)))
+	mux.Handle("GET /api/v1/tasks/persist/active", mw.RequireAuthz(authpkg.ActionList, "task", nil)(http.HandlerFunc(taskHandler.ActivePersist)))
+	mux.Handle("POST /api/v1/tasks/{id}/persist", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.SetPersist)))
+	mux.Handle("POST /api/v1/tasks/{id}/cancel", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.CancelMainTask)))
+	mux.Handle("POST /api/v1/tasks/{id}/recover-review", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewIntervention("recover-review")))
+	mux.Handle("POST /api/v1/tasks/{id}/approve", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewIntervention("approve")))
+	mux.Handle("POST /api/v1/tasks/{id}/review-decision", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewIntervention("review-decision")))
+	mux.Handle("POST /api/v1/tasks/{id}/accept", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewTask(true)))
+	mux.Handle("POST /api/v1/tasks/{id}/retry-handoff", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.RetryTaskHandoff)))
+	mux.Handle("POST /api/v1/tasks/{id}/retry-execution", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.RetryTaskExecution)))
+	mux.Handle("POST /api/v1/tasks/{id}/plan", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.PlanTask)))
+	mux.Handle("POST /api/v1/tasks/{id}/reject", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewTask(false)))
+	mux.Handle("POST /api/v1/tasks/{id}/submit", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.SubmitTask)))
+	mux.Handle("POST /api/v1/tasks/{id}/begin", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.BeginTask)))
+	mux.Handle("POST /api/v1/tasks/{id}/branch", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.ReportTaskBranch)))
+	mux.Handle("POST /api/v1/tasks/{id}/amend", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.AmendTask)))
+	mux.Handle("POST /api/v1/tasks/{id}/rework", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.ReworkTask)))
+	mux.Handle("GET /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetTaskMeta)))
+	mux.Handle("PUT /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.PutTaskMeta)))
 
 	// --- Gateway ---
 	mux.Handle("GET /api/v1/gateway/model-probe-policy", mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(http.HandlerFunc(rh.GetModelProbePolicy)))
@@ -768,7 +712,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	if deps.MatrixConfig.AppServiceEnabled && deps.MatrixConfig.AppServiceHSToken != "" {
 		router := service.NewMessageWakeRouter(deps.Client, deps.Namespace, rooms, deps.OSS)
 		asEvents := NewAppserviceHandler(deps.MatrixConfig.AppServiceHSToken, router)
-		asEvents.onRunFailure = projh.observeRunFailure
+		asEvents.onRunFailure = taskHandler.observeRunFailure
 		mux.Handle("PUT /_matrix/app/v1/transactions/{txnId}", http.HandlerFunc(asEvents.HandleTransactions))
 		mux.Handle("GET /_matrix/app/v1/users/{userId}", http.HandlerFunc(asEvents.HandleUserQuery))
 		mux.Handle("GET /_matrix/app/v1/rooms/{roomAlias}", http.HandlerFunc(asEvents.HandleRoomQuery))

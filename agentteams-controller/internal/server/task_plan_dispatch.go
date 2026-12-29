@@ -14,7 +14,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
-func (h *ProjectHandler) readTaskPlan(ctx context.Context, key, planID string) (map[string]any, taskPlan, []byte, error) {
+func (h *TaskHandler) readTaskPlan(ctx context.Context, key, planID string) (map[string]any, taskPlan, []byte, error) {
 	body, err := h.oss.GetObject(ctx, key)
 	var main map[string]any
 	var plan taskPlan
@@ -31,7 +31,7 @@ func (h *ProjectHandler) readTaskPlan(ctx context.Context, key, planID string) (
 	return main, plan, body, nil
 }
 
-func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) error {
+func (h *TaskHandler) reconcileTaskPlan(ctx context.Context, key string) error {
 	strict, supported := h.oss.(conditionalWriter)
 	if !supported || h.coordination == nil {
 		return fmt.Errorf("task plan coordination unavailable")
@@ -105,7 +105,7 @@ func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) erro
 	return errors.Join(failures...)
 }
 
-func (h *ProjectHandler) reconcileTaskPlanNode(ctx context.Context, key string, main map[string]any, plan taskPlan, node map[string]any, states map[string]string) error {
+func (h *TaskHandler) reconcileTaskPlanNode(ctx context.Context, key string, main map[string]any, plan taskPlan, node map[string]any, states map[string]string) error {
 	create, ok := h.oss.(createIfAbsentWriter)
 	if !ok {
 		return oss.ErrConditionalUnsupported
@@ -118,7 +118,7 @@ func (h *ProjectHandler) reconcileTaskPlanNode(ctx context.Context, key string, 
 	}
 	planned := maps.Clone(node)
 	planned["task_plan_id"], planned["main_task_id"] = plan.ID, main["task_id"]
-	planned["team_id"], planned["project_id"], planned["room_id"] = main["team_id"], coordinationString(main, "project_id"), main["room_id"]
+	planned["team_id"], planned["room_id"] = main["team_id"], main["room_id"]
 	planned["notifyTxn"] = "assign-" + plan.ID[:16] + "-" + id
 	planned["spec_path"] = "shared/tasks/" + id + "/spec.md"
 	data, _ := json.Marshal(planned)
@@ -141,7 +141,7 @@ func (h *ProjectHandler) reconcileTaskPlanNode(ctx context.Context, key string, 
 	return h.dispatchTaskPlanNode(ctx, key, plan, planned, dependencies, create)
 }
 
-func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey string, plan taskPlan, node map[string]any, dependencies []string, create createIfAbsentWriter) error {
+func (h *TaskHandler) dispatchTaskPlanNode(ctx context.Context, mainKey string, plan taskPlan, node map[string]any, dependencies []string, create createIfAbsentWriter) error {
 	main, _, _, err := h.readTaskPlan(ctx, mainKey, plan.ID)
 	if err != nil {
 		return err
@@ -211,7 +211,7 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 	}
 	delivery := coordinationString(node, "notifyTxn")
 	assignment := taskNotificationIntent{
-		Event:     coordinationEvent{Kind: "task_assigned", TaskID: id, MainTaskID: mainID, ProjectID: coordinationString(main, "project_id"), DeliveryID: delivery, Handoff: handoffNote},
+		Event:     coordinationEvent{Kind: "task_assigned", TaskID: id, MainTaskID: mainID, DeliveryID: delivery, Handoff: handoffNote},
 		ActorRole: actorRole, ActorName: actorName, Team: coordinationString(main, "team_id"), Status: "pending",
 	}
 	// The planned record already exists. Promote that exact revision with CAS
@@ -285,7 +285,7 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 	return oss.ErrPreconditionFailed
 }
 
-func (h *ProjectHandler) assignTaskPlanNode(ctx context.Context, key, planID, id string) error {
+func (h *TaskHandler) assignTaskPlanNode(ctx context.Context, key, planID, id string) error {
 	strict := h.oss.(conditionalWriter)
 	for attempt := 0; attempt < 3; attempt++ {
 		main, _, body, err := h.readTaskPlan(ctx, key, planID)

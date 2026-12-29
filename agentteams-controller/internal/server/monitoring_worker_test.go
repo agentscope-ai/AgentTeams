@@ -37,7 +37,7 @@ func (c *podReads) Get(ctx context.Context, key client.ObjectKey, obj client.Obj
 }
 
 func TestMonitoringWorkerExit(t *testing.T) {
-	scheme := newProjectTestScheme(t)
+	scheme := newTaskTestScheme(t)
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}

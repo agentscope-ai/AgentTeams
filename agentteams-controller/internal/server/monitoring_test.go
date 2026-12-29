@@ -41,7 +41,7 @@ func (f *fakeMonitoringReader) ReadContainerLogs(_ context.Context, name string,
 }
 func monitoringTestHandler(t *testing.T) *monitoringHandler {
 	t.Helper()
-	c := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(
+	c := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithObjects(
 		&v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "default"}},
 		&v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "missing", Namespace: "default"}},
 		&v1beta1.Manager{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"}},

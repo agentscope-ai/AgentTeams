@@ -15,40 +15,40 @@ import (
 // taskResource is the public task view. Storage records and notification routes
 // stay behind the API; callers use task/submission identities rather than keys.
 type taskResource struct {
-	Workbenches            *[]string                         `json:"workbenches,omitempty"`
-	Recovery               *executionRecoveryView            `json:"recovery,omitempty"`
-	Persist                map[string]any                    `json:"persist,omitempty"`
-	ExecutionGeneration    uint64                            `json:"executionGeneration,omitempty"`
-	HumanApproval          string                            `json:"humanApproval,omitempty"`
-	Cancellation           *mainTaskCancellation             `json:"cancellation,omitempty"`
-	CancellationProjection string                            `json:"cancellationProjection,omitempty"`
-	AcceptedResults        []taskResource                    `json:"acceptedResults,omitempty"`
-	RevisionOf             string                            `json:"revisionOf,omitempty"`
-	PlanID                 string                            `json:"planId,omitempty"`
-	Nodes                  []taskPlanNodeResource            `json:"nodes,omitempty"`
-	ID                     string                            `json:"id"`
-	RoomID                 string                            `json:"roomId,omitempty"`
-	Team                   string                            `json:"team"`
-	Kind                   string                            `json:"kind,omitempty"`
-	Title                  string                            `json:"title,omitempty"`
-	Status                 string                            `json:"status"`
-	AssignedTo             string                            `json:"assignedTo,omitempty"`
-	AssignmentID           string                            `json:"assignmentId,omitempty"`
-	ParentTaskID           string                            `json:"parentTaskId,omitempty"`
-	MainTaskID             string                            `json:"mainTaskId,omitempty"`
-	ProjectID              string                            `json:"projectId,omitempty"`
-	Spec                   string                            `json:"spec,omitempty"`
-	Summary                string                            `json:"summary,omitempty"`
-	SubmissionID           string                            `json:"submissionId,omitempty"`
-	Candidate              *taskCandidateResource            `json:"candidate,omitempty"`
-	ForceFinishReason      string                            `json:"forceFinishReason,omitempty"`
-	CompletionID           string                            `json:"completionId,omitempty"`
-	Review                 *taskReview                       `json:"review,omitempty"`
-	Handoff                *taskHandoff                      `json:"handoff,omitempty"`
-	ResultStatus           string                            `json:"resultStatus,omitempty"`
-	Artifacts              []taskFinalArtifact               `json:"artifacts,omitempty"`
-	OriginEventID          string                            `json:"originEventId,omitempty"`
-	Notifications          map[string]taskNotificationStatus `json:"notifications,omitempty"`
+	Workbenches            *[]string              `json:"workbenches,omitempty"`
+	Recovery               *executionRecoveryView `json:"recovery,omitempty"`
+	Persist                map[string]any         `json:"persist,omitempty"`
+	ExecutionGeneration    uint64                 `json:"executionGeneration,omitempty"`
+	HumanApproval          string                 `json:"humanApproval,omitempty"`
+	Cancellation           *mainTaskCancellation  `json:"cancellation,omitempty"`
+	CancellationProjection string                 `json:"cancellationProjection,omitempty"`
+	AcceptedResults        []taskResource         `json:"acceptedResults,omitempty"`
+	RevisionOf             string                 `json:"revisionOf,omitempty"`
+	PlanID                 string                 `json:"planId,omitempty"`
+	Nodes                  []taskPlanNodeResource `json:"nodes,omitempty"`
+	ID                     string                 `json:"id"`
+	RoomID                 string                 `json:"roomId,omitempty"`
+	Team                   string                 `json:"team"`
+	Kind                   string                 `json:"kind,omitempty"`
+	Title                  string                 `json:"title,omitempty"`
+	Status                 string                 `json:"status"`
+	AssignedTo             string                 `json:"assignedTo,omitempty"`
+	AssignmentID           string                 `json:"assignmentId,omitempty"`
+	ParentTaskID           string                 `json:"parentTaskId,omitempty"`
+	MainTaskID             string                 `json:"mainTaskId,omitempty"`
+
+	Spec              string                            `json:"spec,omitempty"`
+	Summary           string                            `json:"summary,omitempty"`
+	SubmissionID      string                            `json:"submissionId,omitempty"`
+	Candidate         *taskCandidateResource            `json:"candidate,omitempty"`
+	ForceFinishReason string                            `json:"forceFinishReason,omitempty"`
+	CompletionID      string                            `json:"completionId,omitempty"`
+	Review            *taskReview                       `json:"review,omitempty"`
+	Handoff           *taskHandoff                      `json:"handoff,omitempty"`
+	ResultStatus      string                            `json:"resultStatus,omitempty"`
+	Artifacts         []taskFinalArtifact               `json:"artifacts,omitempty"`
+	OriginEventID     string                            `json:"originEventId,omitempty"`
+	Notifications     map[string]taskNotificationStatus `json:"notifications,omitempty"`
 }
 
 type taskCandidateResource struct {
@@ -106,7 +106,7 @@ type taskPlanNodeResource struct {
 
 // GetTaskResource returns the storage-independent view used by `agt task get`.
 // The legacy /meta endpoint remains available to existing conditional writers.
-func (h *ProjectHandler) GetTaskResource(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) GetTaskResource(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !isSafeTaskID(id) {
 		writeError(w, http.StatusBadRequest, "invalid task id")
@@ -216,7 +216,7 @@ func (h *ProjectHandler) GetTaskResource(w http.ResponseWriter, r *http.Request)
 			}
 			data, err := h.oss.GetObject(r.Context(), path.Join(path.Dir(path.Dir(key)), node.TaskID, "meta.json"))
 			var child map[string]any
-			if err != nil || json.Unmarshal(data, &child) != nil || coordinationString(child, "task_id") != node.TaskID || coordinationString(child, "main_task_id") != id || coordinationString(child, "project_id") != resource.ProjectID || coordinationString(child, "assigned_to") != node.AssignedTo || coordinationString(child, "task_kind") != "execution" || coordinationString(child, "status") != "completed" {
+			if err != nil || json.Unmarshal(data, &child) != nil || coordinationString(child, "task_id") != node.TaskID || coordinationString(child, "main_task_id") != id || coordinationString(child, "assigned_to") != node.AssignedTo || coordinationString(child, "task_kind") != "execution" || coordinationString(child, "status") != "completed" {
 				if resource.ForceFinishReason != "" {
 					// Preserve the final report without presenting unverifiable evidence.
 					continue
@@ -318,8 +318,8 @@ func publicTaskResource(id, team string, record map[string]any) taskResource {
 		Kind: coordinationString(record, "task_kind"), Title: taskDisplayTitle(record),
 		Status: taskPublicStatus(record), AssignedTo: coordinationString(record, "assigned_to"),
 		AssignmentID: coordinationString(record, "notifyTxn"), ParentTaskID: coordinationString(record, "parent_task_id"),
-		MainTaskID: coordinationString(record, "main_task_id"), ProjectID: coordinationString(record, "project_id"),
-		Spec: coordinationString(record, "spec"), Summary: coordinationString(record, "summary"),
+		MainTaskID: coordinationString(record, "main_task_id"),
+		Spec:       coordinationString(record, "spec"), Summary: coordinationString(record, "summary"),
 		SubmissionID: coordinationString(record, "submission_id"),
 	}
 }

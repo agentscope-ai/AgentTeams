@@ -50,8 +50,6 @@ func TestTeamLeaderRetainsTaskCoordinationAndSelfReady(t *testing.T) {
 		{Action: ActionGet, ResourceKind: "worker", ResourceName: "dev", ResourceTeam: "alpha"},
 		{Action: ActionStatus, ResourceKind: "worker", ResourceName: "dev", ResourceTeam: "alpha"},
 		{Action: ActionReady, ResourceKind: "worker", ResourceName: "lead", ResourceTeam: "alpha"},
-		{Action: ActionCreate, ResourceKind: "project", ResourceTeam: "alpha"},
-		{Action: ActionUpdate, ResourceKind: "project", ResourceTeam: "alpha"},
 		{Action: ActionUpdate, ResourceKind: "task-meta", ResourceTeam: "alpha"},
 		{Action: ActionSTS, ResourceKind: "credentials"},
 		{Action: ActionRefreshMatrixToken, ResourceKind: "credentials"},

@@ -74,7 +74,7 @@ func (h *CoordinationHandler) registerHandoffTasks(ctx context.Context, e coordi
 
 // Only a durable child assignment/ACK advances the parent's execution phase.
 // Workers keep writing their own task; the Controller owns this parent update.
-func (h *ProjectHandler) advanceMainTaskExecution(ctx context.Context, childKey string, body []byte) error {
+func (h *TaskHandler) advanceMainTaskExecution(ctx context.Context, childKey string, body []byte) error {
 	var child map[string]any
 	if err := json.Unmarshal(body, &child); err != nil {
 		return err

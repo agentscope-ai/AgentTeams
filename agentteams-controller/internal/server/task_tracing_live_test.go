@@ -80,10 +80,10 @@ func TestQwenPawLangfuseAcceptance(t *testing.T) {
 		}
 	}
 	store := ossfake.NewMemory()
-	putProject(store, "teams/tracing-team/shared/projects/tracing-acceptance/meta.json", map[string]any{"project_id": "tracing-acceptance", "team_id": "tracing-team", "status": "completed", "plan_type": "dag", "tasks": []map[string]any{{"task_id": "full-session-acceptance", "assigned_to": "qwenpaw-full-session", "status": "completed"}}})
+	putTaskRecord(store, "teams/tracing-team/shared/tasks/full-session-acceptance/meta.json", map[string]any{"task_id": "full-session-acceptance", "team_id": "tracing-team", "task_kind": "main", "assigned_to": "qwenpaw-full-session", "status": "completed"})
 	team := team("tracing-team")
 	team.Spec.WorkerMembers = []v1beta1.TeamWorkerRef{{Name: "qwenpaw-full-session"}}
-	h := newProjectTestHandler(t, store, team)
+	h := newTaskTestHandler(t, store, team)
 	if err := corev1.AddToScheme(h.client.Scheme()); err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestQwenPawLangfuseAcceptance(t *testing.T) {
 	if status, body := call("PUT", "/api/v1/observability/config", "acceptance-admin", settings); status != 200 || bytes.Contains(body, []byte("sk-lf-")) {
 		t.Fatalf("configuration save failed: %d", status)
 	}
-	path := "/api/v1/projects/tracing-acceptance/tasks/full-session-acceptance/traces?team=tracing-team&includeRelated=true"
+	path := "/api/v1/tasks/full-session-acceptance/traces?team=tracing-team&includeRelated=true"
 	var bundle taskTraceBundle
 	deadline := time.Now().Add(90 * time.Second)
 	for {

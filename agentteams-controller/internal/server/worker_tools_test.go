@@ -42,7 +42,7 @@ type toolsUpstreamState struct {
 
 func newTestToolsHandler(t *testing.T, kubeMode string, ts *httptest.Server, objs ...runtime.Object) *ToolsHandler {
 	t.Helper()
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(objs...).Build()
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithRuntimeObjects(objs...).Build()
 	h := NewToolsHandler(k8s, "default", kubeMode, "agentteams-worker-")
 	if ts != nil {
 		h.workerBaseURL = func(string, map[string]string) string { return ts.URL }

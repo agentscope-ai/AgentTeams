@@ -42,7 +42,7 @@ func TestGetTaskMetaETagMatchesBodyDuringConcurrentWrite(t *testing.T) {
 			if err := store.PutObject(t.Context(), taskMetaKey, []byte(before)); err != nil {
 				t.Fatal(err)
 			}
-			h := newProjectTestHandler(t, store, team("alpha-team"))
+			h := newTaskTestHandler(t, store, team("alpha-team"))
 			if duringRead {
 				h.oss = &taskMetaReadRaceStore{Memory: store, key: taskMetaKey, next: []byte(concurrent), armed: true}
 			}

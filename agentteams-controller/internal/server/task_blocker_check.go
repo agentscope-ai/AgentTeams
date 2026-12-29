@@ -46,7 +46,7 @@ func recordBlockerCheck(main, child map[string]any) {
 	main["task_notifications"] = notices
 }
 
-func (h *ProjectHandler) sendBlockerCheck(ctx context.Context, key string, main map[string]any, intent taskNotificationIntent) (coordinationAdmission, error) {
+func (h *TaskHandler) sendBlockerCheck(ctx context.Context, key string, main map[string]any, intent taskNotificationIntent) (coordinationAdmission, error) {
 	var out coordinationAdmission
 	e := intent.Event
 	plan := coordinationMap(main, "task_plan")

@@ -4,15 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
@@ -86,23 +87,19 @@ func TestTracePagesReadConcurrentlyWithoutReordering(t *testing.T) {
 	}
 }
 
-func tracingFixture(t *testing.T) *ProjectHandler {
+func tracingFixture(t *testing.T) *TaskHandler {
 	t.Helper()
 	store := ossfake.NewMemory()
 	for _, name := range []string{"alpha", "other"} {
-		putProject(store, "teams/"+name+"/shared/projects/p/meta.json", map[string]any{
-			"project_id": "p", "team_id": name, "plan_type": "dag", "tasks": []map[string]any{
-				{"task_id": "up", "status": "completed"},
-				{"task_id": "work", "status": "in_progress", "depends_on": []string{"up"}},
-				{"task_id": "next", "status": "planned", "depends_on": []string{"work"}},
-			},
-		})
+		for _, id := range []string{name, name + "-2", name + "-3"} {
+			putTaskRecord(store, "teams/"+name+"/shared/tasks/"+id+"/meta.json", map[string]any{"task_id": id, "team_id": name, "task_kind": "main", "status": "active"})
+		}
 	}
 	alpha := team("alpha")
 	alpha.Spec.WorkerMembers = []v1beta1.TeamWorkerRef{{Name: "worker-cr"}}
 	other := team("other")
 	other.Spec.WorkerMembers = []v1beta1.TeamWorkerRef{{Name: "foreign"}}
-	h := newProjectTestHandler(t, store, alpha, other)
+	h := newTaskTestHandler(t, store, alpha, other)
 	if err := corev1.AddToScheme(h.client.Scheme()); err != nil {
 		t.Fatal(err)
 	}
@@ -118,13 +115,13 @@ func tracingFixture(t *testing.T) *ProjectHandler {
 }
 
 func taskTraceRequest(team string) *http.Request {
-	r := httptest.NewRequest("GET", "/api/v1/projects/p/tasks/work/traces?team="+team+"&includeRelated=true", nil)
-	r.SetPathValue("id", "p")
-	r.SetPathValue("taskId", "work")
+	r := httptest.NewRequest("GET", "/api/v1/tasks/"+team+"/traces", nil)
+	r.SetPathValue("id", team)
+
 	return withCaller(r, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Team: "alpha", Username: "leader"})
 }
 
-func saveTraceBackend(t *testing.T, h *ProjectHandler, base string) {
+func saveTraceBackend(t *testing.T, h *TaskHandler, base string) {
 	t.Helper()
 	data, _ := json.Marshal(map[string]any{"backend": "langfuse", "langfuseUrl": base, "publicKey": "pk", "secretKey": "secret", "revision": "test"})
 	if err := h.client.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: observabilitySecretName, Namespace: "default"}, Data: map[string][]byte{"config.json": data}}); err != nil {
@@ -132,98 +129,11 @@ func saveTraceBackend(t *testing.T, h *ProjectHandler, base string) {
 	}
 }
 
-func TestTaskTracesAllPagesAndRelatedEvidence(t *testing.T) {
-	h := tracingFixture(t)
-	ids := []string{strings.Repeat("a", 32), strings.Repeat("b", 32)}
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, password, _ := r.BasicAuth()
-		if user != "pk" || password != "secret" {
-			t.Error("missing backend credentials")
-		}
-		if r.URL.Query().Has("fromTimestamp") {
-			t.Error("task queries must include old rounds")
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/api/public/traces" {
-			if r.URL.Query().Get("fields") != "core,io" {
-				t.Error("trace discovery must avoid duplicate observation and metrics aggregation")
-			}
-			var filters []map[string]any
-			_ = json.Unmarshal([]byte(r.URL.Query().Get("filter")), &filters)
-			projectFiltered := false
-			for _, filter := range filters {
-				if filter["column"] == "tags" {
-					projectFiltered = filter["operator"] == "all of" && fmt.Sprint(filter["value"]) == "[agentteams project:p]"
-				}
-			}
-			if !projectFiltered {
-				t.Error("Task project restriction was omitted from structured filter")
-			}
-			page := r.URL.Query().Get("page")
-			index := 0
-			if page == "2" {
-				index = 1
-			}
-			task := []string{"up", "work"}[index]
-			json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{
-				"id": ids[index], "userId": "worker", "tags": []string{"agentteams", "team:alpha", "project:p", "task:" + task},
-				"metadata": map[string]any{"agentteams.team.id": "alpha", "agentteams.project.id": "p", "agentteams.task.id": task},
-			}}, "meta": map[string]any{"totalPages": 2}})
-			return
-		}
-		if r.URL.Path == "/api/public/observations" {
-			page := r.URL.Query().Get("page")
-			level := "DEFAULT"
-			if page == "2" {
-				level = "ERROR"
-			}
-			var filters []struct {
-				Value []string `json:"value"`
-			}
-			if err := json.Unmarshal([]byte(r.URL.Query().Get("filter")), &filters); err != nil || len(filters) != 1 {
-				t.Error("missing trace batch filter")
-				return
-			}
-			rows := []any{}
-			for _, id := range filters[0].Value {
-				rows = append(rows, map[string]any{
-					"id": id + page, "traceId": id, "name": "read_file", "level": level, "endTime": "2026-11-01T00:00:01Z",
-				})
-			}
-			json.NewEncoder(w).Encode(map[string]any{"data": rows, "meta": map[string]any{"totalPages": 2}})
-			return
-		}
-		http.NotFound(w, r)
-	}))
-	defer backend.Close()
-	saveTraceBackend(t, h, backend.URL)
-	rec := httptest.NewRecorder()
-	h.GetTaskTraces(rec, taskTraceRequest("alpha"))
-	if rec.Code != 200 {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var result taskTraceBundle
-	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	if !result.RetrievalComplete || len(result.Traces) != 2 || len(result.Evidence) != 2 {
-		t.Fatalf("incomplete bundle: %s", rec.Body.String())
-	}
-	for _, trace := range result.Traces {
-		if len(trace.Observations) != 2 {
-			t.Fatalf("observation pagination lost: %+v", trace)
-		}
-	}
-	if !strings.Contains(rec.Body.String(), "next") {
-		t.Fatal("missing task without trace")
-	}
-}
-
 func TestTaskTracesRejectScopeBeforeBackend(t *testing.T) {
 	h := tracingFixture(t)
 	for _, name := range []string{"other", "missing"} {
 		rec := httptest.NewRecorder()
-		h.GetTaskTraces(rec, taskTraceRequest(name))
+		h.GetMainTaskTraces(rec, taskTraceRequest(name))
 		if rec.Code != 404 {
 			t.Fatalf("team=%s code=%d body=%s", name, rec.Code, rec.Body.String())
 		}
@@ -236,7 +146,7 @@ func TestTaskTracesBackendFailureNeverLooksComplete(t *testing.T) {
 	defer backend.Close()
 	saveTraceBackend(t, h, backend.URL)
 	rec := httptest.NewRecorder()
-	h.GetTaskTraces(rec, taskTraceRequest("alpha"))
+	h.GetMainTaskTraces(rec, taskTraceRequest("alpha"))
 	if rec.Code != 502 || strings.Contains(rec.Body.String(), "secret") {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
@@ -280,15 +190,13 @@ func TestMainTaskTracesIncludeReplacedNodesOnlyWithAuthoritativeOwnership(t *tes
 		"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": "completed",
 		"tasks": []map[string]any{{"task_id": "current", "status": "completed"}},
 	})
-	for _, id := range []string{"retired", "wrong-main", "wrong-team", "wrong-project", "wrong-kind"} {
+	for _, id := range []string{"retired", "wrong-main", "wrong-team", "wrong-kind"} {
 		child := map[string]any{"task_id": id, "main_task_id": "main", "task_kind": "execution", "team_id": "alpha", "status": "cancelled", "title": "Historical test"}
 		switch id {
 		case "wrong-main":
 			child["main_task_id"] = "other"
 		case "wrong-team":
 			child["team_id"] = "other"
-		case "wrong-project":
-			child["project_id"] = "other"
 		case "wrong-kind":
 			child["task_kind"] = "main"
 		}
@@ -297,7 +205,7 @@ func TestMainTaskTracesIncludeReplacedNodesOnlyWithAuthoritativeOwnership(t *tes
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rows := []any{}
 		if r.URL.Path == "/api/public/traces" {
-			for i, id := range []string{"main", "current", "retired", "wrong-main", "wrong-team", "wrong-project", "wrong-kind", "missing", "../retired"} {
+			for i, id := range []string{"main", "current", "retired", "wrong-main", "wrong-team", "wrong-kind", "missing", "../retired"} {
 				rows = append(rows, map[string]any{"id": fmt.Sprintf("%032x", i+1), "userId": "worker", "metadata": map[string]any{
 					"agentteams.main_task.id": "main", "agentteams.task.id": id, "agentteams.team.id": "alpha",
 				}})
@@ -368,7 +276,7 @@ func TestMainTaskTracesWithoutProjectIncludesExecutionNodes(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &bundle); err != nil {
 		t.Fatal(err)
 	}
-	if bundle.ProjectID != "" || bundle.TaskID != "main" || len(bundle.Traces) != 4 || len(bundle.Tasks) != 3 || !bundle.RetrievalComplete {
+	if bundle.TaskID != "main" || len(bundle.Traces) != 4 || len(bundle.Tasks) != 3 || !bundle.RetrievalComplete {
 		t.Fatalf("unexpected main Task bundle: %+v", bundle)
 	}
 	roomCorrelated := false

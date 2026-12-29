@@ -81,7 +81,7 @@ func resolveTaskFileCatalog(metaKey, id string, record map[string]json.RawMessag
 	return taskFileCatalog{keys: keys, published: published, names: names, index: index}, nil
 }
 
-func (h *ProjectHandler) taskFileResources(ctx context.Context, metaKey, id string, record map[string]json.RawMessage) ([]taskFileResource, error) {
+func (h *TaskHandler) taskFileResources(ctx context.Context, metaKey, id string, record map[string]json.RawMessage) ([]taskFileResource, error) {
 	catalog, err := resolveTaskFileCatalog(metaKey, id, record)
 	if err != nil {
 		return nil, err

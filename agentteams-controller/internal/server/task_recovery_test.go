@@ -27,7 +27,7 @@ func TestTaskRecoveryUsesActualHarnessInsteadOfDesiredSpec(t *testing.T) {
 	b.StatusFn = func(context.Context, string) (*backend.WorkerResult, error) {
 		return &backend.WorkerResult{Status: backend.StatusRunning, InstanceID: "actual-start", Runtime: actualRuntime}, nil
 	}
-	h := NewTaskRecoveryHandler(nil, ServerDeps{Namespace: "default", Client: fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(worker).Build(), Backend: backend.NewRegistry([]backend.WorkerBackend{b})})
+	h := NewTaskRecoveryHandler(nil, ServerDeps{Namespace: "default", Client: fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithObjects(worker).Build(), Backend: backend.NewRegistry([]backend.WorkerBackend{b})})
 	caller := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alice", Team: "team"}
 	id, runtime, err := h.currentInstance(t.Context(), caller)
 	if err != nil || runtime != "hermes" || id != "mock/actual-start" {
@@ -43,7 +43,7 @@ func TestTaskRecoveryReclaimsReleasedOwnTurnWithNewGeneration(t *testing.T) {
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, taskMeta(map[string]any{"assigned_to": "alpha-dev", "status": "in_progress",
 		"execution": taskExecution{Generation: 3, InstanceID: "current-start", ProcessID: "own-process", Runtime: "qwenpaw", State: "released", Checkpoint: &taskCheckpoint{Version: 2}}}))
-	h := NewTaskRecoveryHandler(newProjectTestHandler(t, store, teamWithRoster("alpha-team")), ServerDeps{})
+	h := NewTaskRecoveryHandler(newTaskTestHandler(t, store, teamWithRoster("alpha-team")), ServerDeps{})
 	h.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
 		return "current-start", "qwenpaw", nil
 	}
@@ -72,7 +72,7 @@ func TestTaskCheckpointRetainsDurableArtifactsAndVerifiedOperation(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	h := NewTaskRecoveryHandler(newProjectTestHandler(t, store, teamWithRoster("alpha-team")), ServerDeps{})
+	h := NewTaskRecoveryHandler(newTaskTestHandler(t, store, teamWithRoster("alpha-team")), ServerDeps{})
 	old := &taskCheckpoint{Version: 1, CompletedSteps: []string{"one"}, Artifacts: []taskArtifact{artifact},
 		Operation: &taskOperation{ID: "step-one", State: "verified", Evidence: "persisted receipt SHA256=" + artifact.SHA256}}
 	for _, change := range []string{"drop-artifacts", "replace-artifact", "drop-verified-operation", "rewrite-evidence", "restart-verified-operation"} {
@@ -127,7 +127,7 @@ func TestTaskRecoveryFencesCheckpointAndProcess(t *testing.T) {
 	ctx := context.Background()
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, taskMeta(map[string]any{"assigned_to": "alpha-dev"}))
-	project := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	project := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	h := NewTaskRecoveryHandler(project, ServerDeps{})
 	instance := "container-one/started-one"
 	h.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) { return instance, "codex", nil }
@@ -211,7 +211,7 @@ func TestTaskRecoveryFencesCheckpointAndProcess(t *testing.T) {
 
 func TestRecoverableTasksOnlyReturnsOwnAssignments(t *testing.T) {
 	store := ossfake.NewMemory()
-	project := newProjectTestHandler(t, store, teamWithRoster("alpha-team"), teamWithRoster("other-team"))
+	project := newTaskTestHandler(t, store, teamWithRoster("alpha-team"), teamWithRoster("other-team"))
 	for _, tc := range []struct{ key, owner, status string }{
 		{taskMetaKey, "alpha-dev", "in_progress"},
 		{"teams/alpha-team/shared/tasks/other/meta.json", "someone-else", "in_progress"},
@@ -254,7 +254,7 @@ func TestCoordinatingMainTaskCannotEnterWorkerRecovery(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			store := ossfake.NewMemory()
 			putTask(store, taskMetaKey, taskMeta(map[string]any{"assigned_to": "alpha-leader", "status": "in_progress", "task_kind": kind}))
-			h := NewTaskRecoveryHandler(newProjectTestHandler(t, store, teamWithRoster("alpha-team")), ServerDeps{})
+			h := NewTaskRecoveryHandler(newTaskTestHandler(t, store, teamWithRoster("alpha-team")), ServerDeps{})
 			h.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
 				return "instance", "qwenpaw", nil
 			}
@@ -289,7 +289,7 @@ func TestCoordinatingMainTaskCannotEnterWorkerRecovery(t *testing.T) {
 func TestTaskRecoveryUsesCurrentAssigneeAfterRedelegation(t *testing.T) {
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, taskMeta(map[string]any{"assigned_to": "alpha-dev", "status": "assigned"}))
-	project := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	project := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	h := NewTaskRecoveryHandler(project, ServerDeps{})
 	h.instance = func(_ context.Context, caller *authpkg.CallerIdentity) (string, string, error) {
 		return caller.Username + "/start", "hermes", nil
@@ -373,7 +373,7 @@ func TestTaskRecoveryPendingReplyCannotBeReplacedOrDropped(t *testing.T) {
 	}
 	result := taskArtifact{Key: key, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(body))}
 	old := &taskCheckpoint{Version: 1, Result: &result, Delivery: "pending", ReplyTxn: "stable"}
-	h := NewTaskRecoveryHandler(newProjectTestHandler(t, store, teamWithRoster("alpha-team")), ServerDeps{})
+	h := NewTaskRecoveryHandler(newTaskTestHandler(t, store, teamWithRoster("alpha-team")), ServerDeps{})
 	for _, change := range []string{"drop", "replace", "transaction", "delivery"} {
 		t.Run(change, func(t *testing.T) {
 			copy := result
@@ -439,7 +439,7 @@ func TestSubmittedTaskRecoversPersistedReportWithoutReexecuting(t *testing.T) {
 				meta["task_submission"] = taskSubmission{ID: "submission-one", Request: taskSubmitRequest{Summary: summary, Report: "DOCX verification and full report"}}
 			}
 			putTask(store, taskMetaKey, taskMeta(meta))
-			project := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+			project := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 			h := NewTaskRecoveryHandler(project, ServerDeps{})
 			h.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
 				return "new-instance", "hermes", nil
@@ -512,7 +512,7 @@ func TestCompletedTaskRecoversReportAcceptedBeforeWorkerSavedReply(t *testing.T)
 			Runtime: "hermes", State: "active",
 			Checkpoint: &taskCheckpoint{Version: 6, CompletedSteps: []string{"one", "two", "three"}}},
 	}))
-	h := NewTaskRecoveryHandler(newProjectTestHandler(t, store, teamWithRoster("alpha-team")), ServerDeps{})
+	h := NewTaskRecoveryHandler(newTaskTestHandler(t, store, teamWithRoster("alpha-team")), ServerDeps{})
 	h.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
 		return "new-instance", "hermes", nil
 	}

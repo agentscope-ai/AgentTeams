@@ -62,13 +62,13 @@ func pendingTaskReply(key string, task map[string]json.RawMessage, intents map[s
 // Only a persisted final delivery can trigger review. A quiet tool call,
 // elapsed task time or a chat message alone says nothing about completion.
 // Return false while the notification scan must revisit this version.
-func (h *ProjectHandler) checkTaskSubmission(ctx context.Context, key string, body []byte, task map[string]json.RawMessage, intents map[string]taskNotificationIntent) bool {
+func (h *TaskHandler) checkTaskSubmission(ctx context.Context, key string, body []byte, task map[string]json.RawMessage, intents map[string]taskNotificationIntent) bool {
 	return h.checkPendingSubmission(ctx, key, body, task, intents, nil)
 }
 
 // A Leader can request the same idempotent notification before the delayed
 // fallback. It cannot choose the sender, recipient, room or message.
-func (h *ProjectHandler) checkPendingSubmission(ctx context.Context, key string, body []byte, task map[string]json.RawMessage, intents map[string]taskNotificationIntent, expected *leaderTaskCheck) bool {
+func (h *TaskHandler) checkPendingSubmission(ctx context.Context, key string, body []byte, task map[string]json.RawMessage, intents map[string]taskNotificationIntent, expected *leaderTaskCheck) bool {
 	age := 2 * time.Minute
 	if expected != nil {
 		age = 20 * time.Second

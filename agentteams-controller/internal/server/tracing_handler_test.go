@@ -23,7 +23,7 @@ func TestTraceStructuredFilterRetainsSelectedWorkerBoundsAndTags(t *testing.T) {
 			`{"type":"string","column":"userId","operator":"=","value":"worker"}`,
 			`{"type":"datetime","column":"timestamp","operator":">=","value":"2026-11-11T00:00:00Z"}`,
 			`{"type":"datetime","column":"timestamp","operator":"<","value":"2026-11-11T02:00:00Z"}`,
-			`{"type":"arrayOptions","column":"tags","operator":"all of","value":["agentteams","worker-turn","task:work","team:alpha","project:p","room:!task:test","hermes"]}`,
+			`{"type":"arrayOptions","column":"tags","operator":"all of","value":["agentteams","worker-turn","task:work","team:alpha","room:!task:test","hermes"]}`,
 		} {
 			var wanted map[string]any
 			_ = json.Unmarshal([]byte(encoded), &wanted)
@@ -103,7 +103,7 @@ func TestTracingAPIUsesRuntimeIdentityAndRejectsForeignRows(t *testing.T) {
 	observationReads := 0
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		row := func(id, worker string) map[string]any {
-			return map[string]any{"id": id, "userId": worker, "sessionId": "session", "tags": []string{"team:alpha", "task:work", "project:p"}, "metadata": map[string]any{"agentteams.team.id": "alpha", "agentteams.project.id": "p", "agentteams.task.id": "work"}}
+			return map[string]any{"id": id, "userId": worker, "sessionId": "session", "tags": []string{"team:alpha", "task:work", "project:p"}, "metadata": map[string]any{"agentteams.team.id": "alpha", "agentteams.tasks.id": "p", "agentteams.task.id": "work"}}
 		}
 		if r.URL.Path == "/api/public/traces" {
 			var filters []map[string]any

@@ -26,7 +26,7 @@ type taskReworkRequest struct {
 
 // ReworkTask reopens the selected accepted step and its consumers. The plan
 // keeps its step identities while fresh execution IDs fence the previous work.
-func (h *ProjectHandler) ReworkTask(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) ReworkTask(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var input taskReworkRequest
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
@@ -112,7 +112,7 @@ func (h *ProjectHandler) ReworkTask(w http.ResponseWriter, r *http.Request) {
 	writeError(w, 409, "task plan changed; reread and retry rework")
 }
 
-func (h *ProjectHandler) reworkTaskPlan(ctx context.Context, mainKey string, main map[string]any, startID, reworkID string, input taskReworkRequest) error {
+func (h *TaskHandler) reworkTaskPlan(ctx context.Context, mainKey string, main map[string]any, startID, reworkID string, input taskReworkRequest) error {
 	items, _ := main["tasks"].([]any)
 	dependencies := map[string][]string{}
 	inputs := map[string][]string{}
@@ -235,13 +235,13 @@ func reworkIntentID(mainID, id string, input taskReworkRequest) string {
 
 // A reworked execution remains readable as history, but cannot be recovered
 // into an active turn once the main plan points at another execution.
-func (h *ProjectHandler) taskExecutionSuperseded(ctx context.Context, key string, task map[string]json.RawMessage) (bool, error) {
+func (h *TaskHandler) taskExecutionSuperseded(ctx context.Context, key string, task map[string]json.RawMessage) (bool, error) {
 	return h.checkTaskExecution(ctx, key, task, false)
 }
 
 var errMainPaused = errors.New("main task paused")
 
-func (h *ProjectHandler) checkTaskExecution(ctx context.Context, key string, task map[string]json.RawMessage, requireActive bool) (bool, error) {
+func (h *TaskHandler) checkTaskExecution(ctx context.Context, key string, task map[string]json.RawMessage, requireActive bool) (bool, error) {
 	var mainID, planID string
 	_ = json.Unmarshal(task["task_plan_id"], &planID)
 	_ = json.Unmarshal(task["main_task_id"], &mainID)

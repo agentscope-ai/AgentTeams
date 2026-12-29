@@ -32,7 +32,7 @@ type taskFileResource struct {
 
 // GetTaskFiles exposes declared task outputs by task-local name. Legacy storage
 // paths are resolved only here, never supplied or reconstructed by the caller.
-func (h *ProjectHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !isSafeTaskID(id) {
 		writeError(w, http.StatusBadRequest, "invalid task id")
@@ -253,7 +253,7 @@ func (h *ProjectHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 // A team match alone does not assign a Worker to the source material.
-func (h *ProjectHandler) mainInputAssignee(r *http.Request, raw json.RawMessage, caller *authpkg.CallerIdentity) bool {
+func (h *TaskHandler) mainInputAssignee(r *http.Request, raw json.RawMessage, caller *authpkg.CallerIdentity) bool {
 	var nodes []map[string]json.RawMessage
 	if json.Unmarshal(raw, &nodes) != nil {
 		return false

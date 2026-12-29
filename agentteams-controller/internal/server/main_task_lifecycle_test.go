@@ -49,10 +49,10 @@ func TestExecutionCommitAdvancesMainTaskWithoutRegressingIt(t *testing.T) {
 		t.Run(tc.initial+"_"+tc.child, func(t *testing.T) {
 			store := ossfake.NewMemory()
 			parentKey := "teams/alpha-team/shared/tasks/parent/meta.json"
-			putProject(store, parentKey, map[string]any{"task_id": "parent", "task_kind": "main", "status": tc.initial, "history_seq": 40, "history": []any{map[string]any{"seq": 40}}, "tasks": []any{map[string]any{"task_id": "t1", "assigned_to": "alpha-dev", "status": "planned"}}})
+			putTaskRecord(store, parentKey, map[string]any{"task_id": "parent", "task_kind": "main", "status": tc.initial, "history_seq": 40, "history": []any{map[string]any{"seq": 40}}, "tasks": []any{map[string]any{"task_id": "t1", "assigned_to": "alpha-dev", "status": "planned"}}})
 			child := map[string]any{"task_id": "t1", "main_task_id": "parent", "parent_task_id": "parent", "task_kind": "execution", "status": "assigned", "assigned_to": "alpha-dev"}
-			putProject(store, taskMetaKey, child)
-			h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+			putTaskRecord(store, taskMetaKey, child)
+			h := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 			child["status"] = tc.child
 			caller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "alpha-lead", Team: "alpha-team"}
 			if tc.child == "in_progress" {

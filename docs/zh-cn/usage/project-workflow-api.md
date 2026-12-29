@@ -1,4 +1,19 @@
-# 项目 / 工作流查看 API
+# 任务查询与旧版工作流参考
+
+当前版本使用 Task 管理主任务和执行步骤，持续运行使用 Persist。旧版 Project API 和 ProjectFlow 工具已移除。升级保留历史项目数据，不会自动将旧项目转换成任务。
+
+~~~http
+GET /api/v1/tasks
+GET /api/v1/tasks/{id}
+GET /api/v1/tasks/{id}/files
+GET /api/v1/tasks/{id}/traces
+~~~
+
+> 下文保留旧版接口说明供历史排查。请勿将其中的项目端点、项目命令或工作流示例用于当前版本。
+
+---
+
+## 项目 / 工作流查看 API
 
 > 由项目工作流查看 PR 新增（agentteams/AgentTeams#1169）。
 

@@ -14,8 +14,8 @@ func TestReportTaskBranch(t *testing.T) {
 	store := ossfake.NewMemory()
 	putTask(store, taskMetaKey, taskMeta(map[string]any{"assigned_to": "dev", "main_task_id": "parent", "project_id": "", "execution": map[string]any{"generation": 1, "instance_id": "instance-1", "process_id": "p", "state": "active"}}))
 	parent := "teams/alpha-team/shared/tasks/parent/meta.json"
-	putTask(store, parent, taskMeta(map[string]any{"task_id": "parent", "task_kind": "main", "tasks": []projectTaskMeta{{TaskID: "t1", AssignedTo: "dev"}}}))
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	putTask(store, parent, taskMeta(map[string]any{"task_id": "parent", "task_kind": "main", "tasks": []taskIndexNode{{TaskID: "t1", AssignedTo: "dev"}}}))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	h.recovery = NewTaskRecoveryHandler(h, ServerDeps{})
 	h.recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
 		return "instance-1", "codex", nil
@@ -45,6 +45,6 @@ func TestReportTaskBranch(t *testing.T) {
 	if err != nil || !strings.Contains(string(saved), "file.go") || !strings.Contains(string(saved), "org/another") || strings.Count(string(saved), `"executionId":"t1"`) != 2 {
 		t.Fatalf("%s %v", saved, err)
 	}
-	putTask(store, parent, taskMeta(map[string]any{"task_id": "parent", "task_kind": "main", "tasks": []projectTaskMeta{{TaskID: "t1", AssignedTo: "another"}}}))
+	putTask(store, parent, taskMeta(map[string]any{"task_id": "parent", "task_kind": "main", "tasks": []taskIndexNode{{TaskID: "t1", AssignedTo: "another"}}}))
 	report("p", clean, 409)
 }

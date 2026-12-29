@@ -45,11 +45,11 @@ func TestWorkerMatrixHTTPUsesSelfScopeAndActualStart(t *testing.T) {
 		return &backend.WorkerResult{Status: backend.StatusRunning, InstanceID: "source-start", Runtime: "hermes"}, nil
 	}
 	deps := ServerDeps{Namespace: "default", OSS: storage,
-		Client: fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(worker).Build(), Backend: backend.NewRegistry([]backend.WorkerBackend{b})}
+		Client: fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithObjects(worker).Build(), Backend: backend.NewRegistry([]backend.WorkerBackend{b})}
 	cached := worker.DeepCopy()
 	cached.Spec.WorkerName = "obsolete-storage-name"
-	deps.Client = fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(cached).Build()
-	deps.APIReader = fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(worker).Build()
+	deps.Client = fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithObjects(cached).Build()
+	deps.APIReader = fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithObjects(worker).Build()
 	reader := &countingWorkerReader{Reader: deps.APIReader}
 	deps.APIReader = reader
 	h := NewWorkerMatrixHandler(deps, NewTaskRecoveryHandler(nil, deps))
@@ -184,7 +184,7 @@ func TestWorkerMatrixHTTPUsesSelfScopeAndActualStart(t *testing.T) {
 
 func TestWorkerMatrixHTTPRoutesKeepProjectListClosed(t *testing.T) {
 	worker := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "alice", Namespace: "default"}}
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(worker).Build()
+	k8s := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).WithObjects(worker).Build()
 	identity := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alice", WorkerName: "alice"}
 	middleware := authpkg.NewMiddleware(&roleAuthenticator{identity: identity}, nil, authpkg.NewAuthorizer(), k8s, "default")
 	b := mocks.NewMockWorkerBackend()
@@ -228,7 +228,7 @@ func TestWorkerMatrixHTTPRoutesKeepProjectListClosed(t *testing.T) {
 	if r := call(http.MethodPost, nativePath, `{"instance_id":"mock/actual-start","process_id":"actual-process","native_ref":"session/row","native_digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`, r.Header().Get("ETag")); r.Code != 200 {
 		t.Fatalf("native evidence commit route: %d %s", r.Code, r.Body)
 	}
-	if r := call(http.MethodGet, "/api/v1/projects", "", ""); r.Code != 403 {
+	if r := call(http.MethodGet, "/api/v1/projects", "", ""); r.Code != 404 {
 		t.Fatalf("self persistence widened Project list: %d %s", r.Code, r.Body)
 	}
 }

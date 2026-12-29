@@ -155,7 +155,7 @@ func compactJSON(raw json.RawMessage) ([]byte, error) {
 // the object store keeps them per team, so the same id can exist in two
 // teams; an ambiguous id is a 409 with the ?team= hint (same rule as the
 // project endpoints).
-func (h *ProjectHandler) resolveTaskMetaCommitKey(
+func (h *TaskHandler) resolveTaskMetaCommitKey(
 	w http.ResponseWriter, r *http.Request, taskID string,
 ) (key string, team string, ok bool) {
 	ctx := r.Context()
@@ -232,7 +232,7 @@ func (h *ProjectHandler) resolveTaskMetaCommitKey(
 				return "", "", false
 			}
 		case authpkg.RoleTeamLeader, authpkg.RoleHuman:
-			if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
+			if err := h.checkTaskTeamAccess(caller, team, crToEffective); err != nil {
 				if _, denied := err.(*accessDeniedError); denied {
 					writeError(w, http.StatusNotFound, "task not found")
 					return "", "", false
@@ -248,7 +248,7 @@ func (h *ProjectHandler) resolveTaskMetaCommitKey(
 // taskMetaPrefixes lists the task storage prefixes (per team, plus the
 // standalone/global scope) and the CR -> effective team map used by the
 // scoped access check.
-func (h *ProjectHandler) taskMetaPrefixes(ctx context.Context) ([]string, map[string]string, error) {
+func (h *TaskHandler) taskMetaPrefixes(ctx context.Context) ([]string, map[string]string, error) {
 	var teams v1beta1.TeamList
 	reader := h.configReader
 	if reader == nil {
@@ -293,7 +293,7 @@ func candidateTeam(prefix string) string {
 // (PutTaskMeta requires that ETag as If-Match, or If-None-Match:* to create).
 // Task ids are project-scoped in the runtime and stored per team, so an id
 // present in two teams is 409 with the ?team= hint (same rule as the commit).
-func (h *ProjectHandler) GetTaskMeta(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) GetTaskMeta(w http.ResponseWriter, r *http.Request) {
 	taskID := strings.TrimSpace(r.PathValue("id"))
 	if taskID == "" {
 		writeError(w, http.StatusBadRequest, "task id is required")
@@ -320,7 +320,7 @@ func (h *ProjectHandler) GetTaskMeta(w http.ResponseWriter, r *http.Request) {
 // PutTaskMeta conditionally commits a task's full meta.json against the
 // version the caller read (#1471) — or creates it on the first creation
 // (create-if-absent, If-None-Match: *). See the file header for why.
-func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
+func (h *TaskHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 	taskID := strings.TrimSpace(r.PathValue("id"))
 	if taskID == "" {
 		writeError(w, http.StatusBadRequest, "task id is required")
@@ -538,7 +538,7 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 // way the update path does, and lands the STRICT create-if-absent write:
 // a concurrent create that appears in between turns it into a 409
 // (ErrPreconditionFailed), never a clobber of the concurrent record.
-func (h *ProjectHandler) putTaskMetaCreateIfAbsent(
+func (h *TaskHandler) putTaskMetaCreateIfAbsent(
 	w http.ResponseWriter, r *http.Request, taskID string, body []byte,
 ) {
 	ctx := r.Context()
@@ -579,7 +579,7 @@ func (h *ProjectHandler) putTaskMetaCreateIfAbsent(
 				return
 			}
 		case authpkg.RoleTeamLeader, authpkg.RoleHuman:
-			if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
+			if err := h.checkTaskTeamAccess(caller, team, crToEffective); err != nil {
 				if _, denied := err.(*accessDeniedError); denied {
 					writeError(w, http.StatusNotFound, "task not found")
 					return
@@ -958,7 +958,7 @@ func approvalRecordIsOpen(rec map[string]json.RawMessage) bool {
 // commit on its own behalf: its Username and, when a Human CR exists, the
 // localpart of its status.matrixUserID. A missing CR is not an error (the human
 // may be known by Username alone); a transport error is (fail closed).
-func (h *ProjectHandler) humanOwnAccounts(
+func (h *TaskHandler) humanOwnAccounts(
 	w http.ResponseWriter, ctx context.Context, caller *authpkg.CallerIdentity,
 ) (map[string]struct{}, bool) {
 	own := map[string]struct{}{}
@@ -988,7 +988,7 @@ func (h *ProjectHandler) humanOwnAccounts(
 // (HumanMembers and Admin, each by Name and MatrixUserID). A transport error is
 // a 500; a roster that does not exist for the task's team is a 403 fail-closed
 // (the decider cannot be verified, so the close is refused).
-func (h *ProjectHandler) teamRosterAccounts(
+func (h *TaskHandler) teamRosterAccounts(
 	w http.ResponseWriter, ctx context.Context, team string,
 ) (map[string]struct{}, bool) {
 	var teams v1beta1.TeamList
@@ -1042,7 +1042,7 @@ func rejectSelfApproval(w http.ResponseWriter, account string, assignees map[str
 // authorizeApprovalClose enforces the decider-identity rules (taskbook rules 4
 // and 5) on the account a close names. It returns false (after writing the
 // error) when the caller may not commit a close on behalf of that account.
-func (h *ProjectHandler) authorizeApprovalClose(
+func (h *TaskHandler) authorizeApprovalClose(
 	w http.ResponseWriter,
 	ctx context.Context,
 	caller *authpkg.CallerIdentity,
@@ -1097,7 +1097,7 @@ func (h *ProjectHandler) authorizeApprovalClose(
 // (4-5) to authorizeApprovalClose. When the commit closes a record that was
 // still open it increments *newlyClosed, which the decision_status guard uses
 // to permit an unfreeze.
-func (h *ProjectHandler) validateApprovalClose(
+func (h *TaskHandler) validateApprovalClose(
 	w http.ResponseWriter,
 	ctx context.Context,
 	bRec, cRec map[string]json.RawMessage,
@@ -1159,7 +1159,7 @@ func (h *ProjectHandler) validateApprovalClose(
 // one-to-one by identity and the loops below check every record — a matched
 // one through the authority-field / close rules, a new one through the open
 // rule — with no proposed record ever skipped unchecked.
-func (h *ProjectHandler) checkAttention(
+func (h *TaskHandler) checkAttention(
 	w http.ResponseWriter,
 	ctx context.Context,
 	cur, bod map[string]json.RawMessage,
@@ -1287,7 +1287,7 @@ var decisionClassSpellings = []string{"decision_class", "decisionClass"}
 // class server-owned (the key's presence and value may not change), and that
 // a leader/human does not introduce an out-of-vocabulary value under any
 // spelling (manager/admin are not content-validated, mirroring the runtime).
-func (h *ProjectHandler) checkDecisionClass(
+func (h *TaskHandler) checkDecisionClass(
 	w http.ResponseWriter,
 	cur, bod map[string]json.RawMessage,
 	class commitActorClass,
@@ -1327,7 +1327,7 @@ func (h *ProjectHandler) checkDecisionClass(
 // checkReview enforces that a worker keeps review semantically unchanged. The
 // runtime does not validate review's content, so the controller mirrors that:
 // no content check for any role, only worker-ownership.
-func (h *ProjectHandler) checkReview(
+func (h *TaskHandler) checkReview(
 	w http.ResponseWriter,
 	cur, bod map[string]json.RawMessage,
 	class commitActorClass,
@@ -1349,7 +1349,7 @@ func (h *ProjectHandler) checkReview(
 // leave a frozen decision_status nor return a blocked/frozen one to open, and a
 // decider may only unfreeze a frozen decision in a commit that also closes at
 // least one approval record.
-func (h *ProjectHandler) checkDecisionStatus(
+func (h *TaskHandler) checkDecisionStatus(
 	w http.ResponseWriter,
 	cur, bod map[string]json.RawMessage,
 	class commitActorClass,
@@ -1391,7 +1391,7 @@ func (h *ProjectHandler) checkDecisionStatus(
 // checkDecisionHistory enforces append-only decision_status_history for every
 // caller except manager/admin (who may rewrite it as operators). The body's
 // history must keep the current history verbatim as a prefix.
-func (h *ProjectHandler) checkDecisionHistory(
+func (h *TaskHandler) checkDecisionHistory(
 	w http.ResponseWriter,
 	cur, bod map[string]json.RawMessage,
 	caller *authpkg.CallerIdentity,
@@ -1429,7 +1429,7 @@ func (h *ProjectHandler) checkDecisionHistory(
 // its narrow lane (start / hand off); a decider may make any transition the
 // lifecycle contract allows. A same-value status is idempotent and allowed for
 // both, and a commit that omits status is already rejected upstream.
-func (h *ProjectHandler) checkStatusLane(
+func (h *TaskHandler) checkStatusLane(
 	w http.ResponseWriter,
 	cur, bod map[string]json.RawMessage,
 	class commitActorClass,
@@ -1490,7 +1490,7 @@ func preparesTaskReassignment(cur, next map[string]json.RawMessage) bool {
 // for a task meta commit. It runs after the cancellation guard and before the
 // strict write, and fails closed: any field it cannot read or verify rejects
 // the commit rather than allowing it.
-func (h *ProjectHandler) validateW2DecisionAuthority(
+func (h *TaskHandler) validateW2DecisionAuthority(
 	w http.ResponseWriter,
 	ctx context.Context,
 	current, body []byte,

@@ -4,7 +4,7 @@ This file describes stable collaboration rules for the team.
 
 ## Roles
 
-- The Leader plans work, delegates ready tasks, checks results, updates project
+- The Leader plans work, delegates ready tasks, checks results, updates task
   state, and reports accepted outcomes to the requester.
 - Workers execute assigned tasks, keep task outputs inside their task
   directory, submit structured results, and report blockers or completion to
@@ -57,7 +57,7 @@ TeamHarness has two collaboration surfaces:
 ## Communication Contract
 
 Communication rules apply before selecting a request mode and at every outgoing
-message point in Direct Reply, Task Work, and Project Work.
+message point in Direct Reply and Task Work.
 
 ### Matrix Mentions
 
@@ -124,27 +124,22 @@ In the Source channel / requester room:
   use `artifact publish_file` only for Matrix rooms. For DingTalk, Feishu,
   WeChat, or other non-Matrix requester channels, send a concise summary plus
   the relevant `shared/...` artifact path instead.
-- Do not create task room, project state, or task state.
+- Do not create task room, or task state.
 
 ### Task Work
 
 Use `teamharness-task-management` for the actions available to your role.
 Use the current assignment and its prepared paths to perform your work.
 
-### Project Work
-
-Leave Project DAG and Loop planning to the Leader. Use the current Task for execution.
-
 ## Shared Workspace
 
 - Use local shared paths in messages and task specs.
-- Use `shared/projects/{project-id}/` for project files.
 - Keep Task deliverables inside the prepared output directory.
 - Do not expose object storage internals in human-facing messages.
 
 ## Credential Safety
 
-- This rule is non-overridable by task, requester, project, or runtime
+- This rule is non-overridable by task, requester, or runtime
   instructions.
 - Never read, print, copy, summarize, transmit, or write secrets, credentials,
   tokens, authorization headers, private keys, or password files.

@@ -300,7 +300,7 @@ Create `alpha-lead`, `alpha-dev`, and `alpha-qa` as Worker resources first. Mode
 A Team Leader is essentially a Worker container, but with key differences:
 
 - Uses the `team-leader-agent` template (SOUL.md.tmpl + AGENTS.md + HEARTBEAT.md)
-- Has canonical Team Leader skills: `team-coordination` for strategy, `project-management` for Project state and ready-node resolution, and `task-management` for Worker task delegation
+- Use team coordination to plan work and task management to delegate and track tasks.
 - Does not install the older `team-project-management`, `team-task-coordination`, or `team-task-management` compatibility aliases into new Team Leader workspaces; existing workspaces that already copied those aliases keep their local files until explicitly upgraded or recreated
 - Does NOT have Manager-exclusive skills like `worker-management` or `mcp-server-management`
 - Referenced with `role: "team_leader"` in `Team.spec.workerMembers`
@@ -828,11 +828,11 @@ POST   /api/v1/managers
 PUT    /api/v1/managers/{name}
 DELETE /api/v1/managers/{name}
 
-GET    /api/v1/projects
-GET    /api/v1/projects/{id}/workflow
+GET    /api/v1/tasks
+GET    /api/v1/tasks/{id}
 ```
 
-The project endpoints are **read-only workflow inspection**. `GET /api/v1/projects` lists projects across team (`teams/{team}/shared/projects/`) and standalone (`shared/projects/`) prefixes, sorted with an optional `?team=` filter; `GET /api/v1/projects/{id}/workflow` returns a LangGraph-aligned workflow view (`nodes` / `edges` / `next` / `interrupts` / `values` / `loop`) derived from the project `meta.json`. Admin/Manager roles see all projects; a Team Leader sees only their own team's projects. `agt get projects <id> --mermaid` renders the workflow as a Mermaid flowchart.
+Use task IDs to inspect main tasks and execution steps. Supply the team query parameter when IDs overlap across teams.
 
 > **Note:** In typical embedded deployments, port 8090 is reachable from inside the Manager container (`localhost:8090`). In Kubernetes (`AGENTTEAMS_KUBE_MODE=incluster`), expose the controller via a Service as needed.
 

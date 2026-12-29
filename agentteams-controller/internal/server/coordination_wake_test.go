@@ -26,10 +26,10 @@ func TestCoordinationAssignmentCommitWakesPreparedReceipt(t *testing.T) {
 	t.Setenv("AGENTTEAMS_COORDINATION_TRANSPORT", "matrix")
 	h, memory := coordinationFixture(t)
 	key := "teams/alpha/shared/tasks/t1/meta.json"
-	task := map[string]any{"task_id": "t1", "project_id": "p1", "status": "prepared", "assigned_to": "@worker:test", "notifyTxn": "delegate-1"}
-	putProject(memory, key, task)
+	task := map[string]any{"task_id": "t1", "main_task_id": "p1", "status": "prepared", "assigned_to": "@worker:test", "notifyTxn": "delegate-1"}
+	putTaskRecord(memory, key, task)
 	caller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}
-	event, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1"}, caller)
+	event, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1"}, caller)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestCoordinationAssignmentCommitWakesPreparedReceipt(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("runner did not start")
 	}
-	projectHandler := NewProjectHandler(h.deps.Client, "default", store)
+	projectHandler := NewTaskHandler(h.deps.Client, "default", store)
 	projectHandler.taskAssigned = h.wakeRunner
 	task["status"] = "assigned"
 	task["eventId"] = "api-" + event.ID
@@ -88,7 +88,7 @@ func TestCoordinationAssignmentWakePreservesLeaseAndErrorBackoff(t *testing.T) {
 	for _, guard := range []string{"lease", "delivery error"} {
 		t.Run(guard, func(t *testing.T) {
 			h, store := coordinationFixture(t)
-			event, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+			event, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -124,13 +124,13 @@ func (s *coordinationScanStore) ListObjectsRecursive(ctx context.Context, prefix
 func TestCoordinationAdmissionWakesIdleRunnerWithoutPollingDelay(t *testing.T) {
 	t.Setenv("AGENTTEAMS_COORDINATION_TRANSPORT", "matrix")
 	h, memory := coordinationFixture(t)
-	projectKey := "teams/alpha/shared/projects/p1/meta.json"
+	projectKey := "teams/alpha/shared/tasks/p1/meta.json"
 	data, _ := memory.GetObject(context.Background(), projectKey)
 	var project map[string]any
 	_ = json.Unmarshal(data, &project)
 	project["status"] = "completed"
-	putProject(memory, projectKey, project)
-	_ = memory.PutObject(context.Background(), "teams/alpha/shared/projects/p1/result.md", []byte("Accepted final report"))
+	putTaskRecord(memory, projectKey, project)
+	_ = memory.PutObject(context.Background(), "teams/alpha/shared/tasks/p1/result.md", []byte("Accepted final report"))
 	store := &coordinationScanStore{Memory: memory, scanned: make(chan struct{}, 1)}
 	h.deps.OSS = store
 	var calls atomic.Int32
@@ -149,7 +149,7 @@ func TestCoordinationAdmissionWakesIdleRunnerWithoutPollingDelay(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("runner did not start")
 	}
-	event := coordinationEvent{Kind: "project_completed", ProjectID: "p1"}
+	event := coordinationEvent{MainTaskID: "p1", Kind: "main_task_completed"}
 	body, _ := json.Marshal(event)
 	caller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}
 	for range 2 { // An admission retry must still project just one final report.

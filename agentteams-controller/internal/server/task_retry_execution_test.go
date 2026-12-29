@@ -17,12 +17,12 @@ import (
 
 const retryExecutionBody = `{"mainTaskId":"main","generation":1,"reason":"test run stalled"}`
 
-func retryExecutionMux(t *testing.T, h *ProjectHandler, role string) http.Handler {
+func retryExecutionMux(t *testing.T, h *TaskHandler, role string) http.Handler {
 	t.Helper()
 	return retryIdentityMux(t, h, &authpkg.CallerIdentity{Username: "operator", Role: role, Team: "alpha"})
 }
 
-func retryIdentityMux(t *testing.T, h *ProjectHandler, caller *authpkg.CallerIdentity) http.Handler {
+func retryIdentityMux(t *testing.T, h *TaskHandler, caller *authpkg.CallerIdentity) http.Handler {
 	t.Helper()
 	deps := h.coordination.deps
 	deps.OSS = h.oss
@@ -41,7 +41,7 @@ func postExecutionRetry(mux http.Handler, id, body string) *httptest.ResponseRec
 }
 
 func retryKey(id string) string { return "teams/alpha/shared/tasks/" + id + "/meta.json" }
-func retryRecord(t *testing.T, h *ProjectHandler, id string) map[string]any {
+func retryRecord(t *testing.T, h *TaskHandler, id string) map[string]any {
 	t.Helper()
 	task, err := h.coordination.read(t.Context(), retryKey(id))
 	if err != nil {
@@ -50,7 +50,7 @@ func retryRecord(t *testing.T, h *ProjectHandler, id string) map[string]any {
 	return task
 }
 
-func retryClaim(t *testing.T, h *ProjectHandler, store *ossfake.Memory, id string) {
+func retryClaim(t *testing.T, h *TaskHandler, store *ossfake.Memory, id string) {
 	t.Helper()
 	child := retryRecord(t, h, id)
 	child["execution"] = map[string]any{"generation": 1, "instance_id": "instance-1", "process_id": "process-1", "state": "active"}
@@ -162,7 +162,7 @@ func TestRetryExecutionTopology(t *testing.T) {
 	}
 }
 
-func newExecutionRetryFixture(t *testing.T) (*ProjectHandler, *ossfake.Memory, string) {
+func newExecutionRetryFixture(t *testing.T) (*TaskHandler, *ossfake.Memory, string) {
 	t.Helper()
 	h, store, leader, _ := taskPlanFixture(t)
 	if w := callPlan(h, leader, planRequest()); w.Code != 200 {

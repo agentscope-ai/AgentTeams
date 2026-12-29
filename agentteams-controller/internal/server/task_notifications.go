@@ -56,7 +56,7 @@ func taskHasNoRecoveryWork(task map[string]json.RawMessage, intents map[string]t
 
 // flushTaskNotification can be retried after either queue admission or the Task
 // receipt update becomes uncertain. The existing outbox deduplicates admission.
-func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind string) taskNotificationStatus {
+func (h *TaskHandler) flushTaskNotification(ctx context.Context, key, kind string) taskNotificationStatus {
 	if h.coordination == nil {
 		return taskNotificationStatus{Status: "pending", Error: "automatic notification is pending; the task system will retry"}
 	}
@@ -232,7 +232,7 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 // metadata so "queued" is not reported forever after a Matrix send succeeded or
 // failed (for example a PDU M_TOO_LARGE rejection). Best-effort and fenced by
 // the handoff event id; the outbox receipt remains authoritative.
-func (h *ProjectHandler) updateTaskNotificationState(ctx context.Context, e coordinationEvent, status, errMsg string) {
+func (h *TaskHandler) updateTaskNotificationState(ctx context.Context, e coordinationEvent, status, errMsg string) {
 	if h == nil || h.oss == nil || e.StorageTeam == "" || e.Kind != "handoff" {
 		return
 	}
@@ -290,7 +290,7 @@ func (h *ProjectHandler) updateTaskNotificationState(ctx context.Context, e coor
 
 // Task state and pending intents are committed in one CAS. This scan closes the
 // crash gap between that commit and the separate, existing notification outbox.
-func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
+func (h *TaskHandler) recoverTaskNotifications(ctx context.Context) {
 	if h.oss == nil || h.configReader == nil {
 		return
 	}

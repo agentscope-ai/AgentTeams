@@ -1,4 +1,4 @@
-"""Only the Project acceptance path may reconcile existing task status."""
+"""The Controller owns task status transitions."""
 from __future__ import annotations
 
 import re
@@ -9,10 +9,10 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MCP_DIR = REPO_ROOT / "plugins" / "teamharness" / "mcp"
-SCAN_PATHS = (MCP_DIR / "server.py", MCP_DIR / "project" / "flow.py")
+SCAN_PATHS = (MCP_DIR / "server.py", MCP_DIR / "task_records.py")
 
-STATUS_WRITE_RE = re.compile(r'(?<!\w)(?:task|task_meta)\["status"\]\s*=')
-WHITELIST_FUNCS = {"_accept_task_result"}
+STATUS_WRITE_RE = re.compile(r'(?<!\w)(?:task|task_meta)\["status"\]\s*=(?!=)')
+WHITELIST_FUNCS = set()
 
 
 def _function_at_line(lines: list[str], index: int) -> str | None:
@@ -44,7 +44,7 @@ def test_status_write_coverage_audit() -> None:
     source = "".join(path.read_text(encoding="utf-8") + "\n" for path in SCAN_PATHS)
     lines = source.splitlines()
     write_lines = [i + 1 for i, line in enumerate(lines) if STATUS_WRITE_RE.search(line)]
-    assert write_lines, "expected status write points in the scanned sources"
+    assert not write_lines, "local task status write outside Controller"
     # Every write point sits in a whitelisted function.
     assert _status_write_violations(source) == []
     # QC self-proof: an injected bypass write is detected (would go red).

@@ -10,7 +10,7 @@ permissions:
   contents: read
 env:
   REGISTRY: higress-registry.cn-hangzhou.cr.aliyuncs.com
-  CODEX_REF: d41598d7e3345cafc674292e19b87c9d2613f238
+  CODEX_REF: 51c004987efe27d6d74cd510cd2bc392166d9b48
 jobs:
   stage:
     strategy:
@@ -39,8 +39,9 @@ jobs:
       - name: Install the matching host in the verified connection image
         run: |
           set -euo pipefail
-          base="$REGISTRY/agentteams/agentteams-harness-codex@sha256:963a0478fd301fa9ee73ac3af938a04eda92ea387dc6943edf04977d70beaabc"
-          { echo "FROM $base"; sed -n '/^# App Server resolves/,/--help >\/dev\/null/p' codex-harness/Dockerfile; } | docker build -t host-test --label io.agentteams.codex.host="$CODEX_REF" -
+          base="$REGISTRY/agentteams/agentteams-harness-codex@sha256:c2a0639fbdb61daf82fae3f0d6117876757ee2305414b2d27d632dc3d4e90dbf"
+          printf 'FROM %s\nCOPY --chmod=755 scripts/entrypoint.sh /opt/agentteams/entrypoint.sh\n' "$base" | docker build -t host-test --label io.agentteams.harness.revision="$CODEX_REF" -f - codex-harness
+          docker run --rm -i --network none --user 10302:10302 --entrypoint bash host-test < codex-harness/tests/subscription_restart_smoke.sh
       - name: Check the nested agt command with an offline Responses fixture
         run: |
           set -euo pipefail

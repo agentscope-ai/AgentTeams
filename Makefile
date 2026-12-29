@@ -942,7 +942,7 @@ help: ## Show this help
 # Fresh installs use /dashboard. For a standalone build set AGENTTEAMS_UNIFIED_ENTRY=0.
 # To match an existing instance set AGENTTEAMS_ENV_FILE or AGENTTEAMS_RESOURCE_PREFIX.
 DASHBOARD_CONTEXT ?= ../agentteams-dashboard
-DASHBOARD_VERSION ?= v1.4.6
+DASHBOARD_VERSION ?= $(VERSION)
 
 .PHONY: build-dashboard install-dashboard update-dashboard uninstall-dashboard wait-dashboard-ready
 build-dashboard install-dashboard update-dashboard uninstall-dashboard wait-dashboard-ready:

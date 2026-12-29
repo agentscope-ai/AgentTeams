@@ -17,7 +17,7 @@ credentials:
   registrationToken: ""       # Matrix registration token (auto-generated if empty)
   adminUser: "admin"
   adminPassword: ""           # Matrix admin password (auto-generated if empty)
-  llmApiKey: ""               # LLM API key (required)
+  llmApiKey: ""               # Optional until inference or explicit preflight
   llmProvider: "openai-compat"
   defaultModel: "gpt-5.4"
   llmBaseUrl: ""              # OpenAI-compatible base URL (e.g. https://api.openai.com/v1)
@@ -25,7 +25,7 @@ credentials:
 # ── Preflight checks ─────────────────────────────────────────────────────
 preflight:
   llm:
-    enabled: true              # run a Helm pre-install/pre-upgrade LLM probe
+    enabled: false              # run a Helm pre-install/pre-upgrade LLM probe
     strict: true               # fail install/upgrade when the probe fails
     timeoutSeconds: 30         # per HTTP request timeout
     retries: 2                 # retry transient network/429/5xx failures
@@ -216,7 +216,7 @@ credentialProvider:
 # then only need one AgentTeams address (internal/external) plus an L1/L2
 # account, and the Controller performs unified authentication.
 unifiedEntry:
-  enabled: false
+  enabled: true
   # Addresses shown to operators/clients (informational; routes live on the gateway).
   internalURL: ""
   externalURL: ""
@@ -301,25 +301,6 @@ manager:
       cpu: "2"
       memory: 4Gi
 
-# ── Element Web (IM UI, optional) ─────────────────────────────────────────
-elementWeb:
-  enabled: true
-  image:
-    repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/element-web
-    tag: "20260216"
-    pullPolicy: IfNotPresent
-  replicaCount: 1
-  resources:
-    requests:
-      cpu: 100m
-      memory: 128Mi
-    limits:
-      cpu: 250m
-      memory: 256Mi
-  service:
-    type: ClusterIP
-    port: 8080
-
 # ── CMS Observability (optional) ─────────────────────────────────────────
 # Alibaba Cloud CMS 2.0 (ARMS) integration.  Set cms.enabled=true and fill in
 # credentials to enable OTLP trace/metric export from Manager and all Workers.
@@ -390,13 +371,12 @@ worker:
 copawGate:
   force: false
 
-# Optional in-cluster Dashboard behind the unified gateway. Use the build
-# compiled for /dashboard. The external dashboardURL remains supported.
+# Auto-enable on managed Higress unless an external Dashboard is configured.
 dashboard:
-  enabled: false
+  enabled: null # explicit true/false overrides automatic selection
   image:
     repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-dashboard
-    tag: "" # defaults to <global image tag>-unified
+    tag: "" # defaults to the global image tag, built for /dashboard
     pullPolicy: IfNotPresent
   # Bucket-scoped credentials for team files. Never inherit MinIO root keys.
   storageSecret: ""

@@ -8,12 +8,17 @@ Namespace: {{ include "agentteams.namespace" . }}
 
    kubectl port-forward svc/higress-gateway 18080:80 -n {{ include "agentteams.namespace" . }}
 
-   Element Web (IM login): http://localhost:18080
+   {{- if include "agentteams.dashboard.url" . }}
+   Dashboard: http://localhost:18080/dashboard/
+   {{- end }}
+   {{- if not .Values.credentials.llmApiKey }}
+   Configure a model connection before testing a conversation.
+   {{- end }}
 
 2. Login with admin credentials:
 
    Username: {{ .Values.credentials.adminUser }}
-   Password: (the password you set in credentials.adminPassword)
+   Password: use credentials.adminPassword or the generated admin credentials Secret.
 
 3. Access Higress Console (gateway management):
 

@@ -1,12 +1,14 @@
 # Unified Dashboard on Kubernetes
 
+Model preflight is off by default. Set preflight.llm.enabled=true and supply credentials.llmApiKey to require it. Without a model, configure one in Dashboard before starting a conversation.
+
 For a release with a matching Dashboard build, set the image version once.
 The example below uses the managed Higress gateway and an existing private
 values file containing the model credentials, model ID and storage settings.
 
 ```yaml
 global:
-  imageTag: v1.3.2-preview
+  imageTag: v1.4.7
 gateway:
   publicURL: https://agents.example.org
 unifiedEntry:
@@ -18,10 +20,10 @@ dashboard:
 
 Expose the gateway Service (higress-gateway, port 80) through your TLS ingress.
 Preserve the host and paths including /dashboard/, /api/ and /_matrix/.
-The Dashboard is internal and uses the release's -unified image built for
+The Dashboard is internal and uses the release's standard image built for
 /dashboard. The gateway forwards the complete path. Do not configure a
 second unifiedEntry.dashboardURL. For an independently deployed Dashboard,
-leave dashboard.enabled off and set unifiedEntry.dashboardURL instead.
+set dashboard.enabled=false and set unifiedEntry.dashboardURL instead.
 External gateway operators must configure their own routes.
 
 Keep the same release name and namespace during upgrades. Helm reuses the

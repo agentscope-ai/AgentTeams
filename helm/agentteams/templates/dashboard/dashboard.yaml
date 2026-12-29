@@ -1,14 +1,11 @@
-{{- if .Values.dashboard.enabled }}
+{{- if eq (include "agentteams.dashboard.enabled" .) "true" }}
 {{- if or (not .Values.unifiedEntry.enabled) .Values.unifiedEntry.dashboardURL }}
 {{- fail "dashboard.enabled requires unifiedEntry.enabled and an empty unifiedEntry.dashboardURL" }}
 {{- end }}
 {{- $name := include "agentteams.dashboard.fullname" . }}
 {{- $ns := include "agentteams.namespace" . }}
 {{- $comp := dict "root" . "component" "dashboard" }}
-{{- $tag := .Values.dashboard.image.tag | default (printf "%s-unified" (include "agentteams.globalImageTag" .)) }}
-{{- if not (hasSuffix "-unified" $tag) }}
-{{- fail "dashboard.image.tag must use the -unified build compiled for /dashboard" }}
-{{- end }}
+{{- $tag := .Values.dashboard.image.tag | default (include "agentteams.globalImageTag" .) }}
 {{- if not .Values.dashboard.existingSecret }}
 {{- $existing := lookup "v1" "Secret" $ns $name }}
 apiVersion: v1

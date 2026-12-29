@@ -211,13 +211,12 @@ else
             fail "Makefile missing ${target} target"
         fi
     done
-    # The Core Make targets require the image base-path label, absent in v1.4.1.
-    # Keep this release check independent from the older website installer fixture.
-    expected_dashboard_version=v1.4.6
-    if grep -Fxq "DASHBOARD_VERSION ?= ${expected_dashboard_version}" "${MAKEFILE}"; then
-        pass "Makefile dashboard default version = ${expected_dashboard_version}"
+    # Check the effective build command independently of the historical installer fixture.
+    if env -u DASHBOARD_VERSION make -C "${TESTS_DIR}/.." -n build-dashboard VERSION=v1.4.7 | grep -Fq 'DASHBOARD_VERSION="v1.4.7"' &&
+       make -C "${TESTS_DIR}/.." -n build-dashboard VERSION=v1.4.7 DASHBOARD_VERSION=custom | grep -Fq 'DASHBOARD_VERSION="custom"'; then
+        pass "Dashboard follows the Core version and honors an explicit override"
     else
-        fail "Makefile dashboard default version is not ${expected_dashboard_version}"
+        fail "Dashboard version did not follow Core or honor an explicit override"
     fi
 fi
 

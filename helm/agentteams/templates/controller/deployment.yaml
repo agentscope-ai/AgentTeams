@@ -119,6 +119,14 @@ spec:
               value: {{ printf "%s:%s" .repository (.tag | default (include "agentteams.globalImageTag" $)) | quote }}
             {{- end }}
             {{- end }}
+            {{- with .Values.controller.codexAppArmorProfile }}
+            - name: AGENTTEAMS_K8S_CODEX_APPARMOR_PROFILE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.controller.codexSeccompProfile }}
+            - name: AGENTTEAMS_K8S_CODEX_SECCOMP_PROFILE
+              value: {{ . | quote }}
+            {{- end }}
             {{- $codexImage := .Values.worker.defaultImage.codex | default dict }}
             {{- if $codexImage.repository }}
             - name: AGENTTEAMS_CODEX_WORKER_IMAGE

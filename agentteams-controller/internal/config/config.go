@@ -661,6 +661,8 @@ func (c *Config) usesMinIOStorage() bool {
 
 func (c *Config) K8sConfig() backend.K8sConfig {
 	return backend.K8sConfig{
+		CodexAppArmorProfile:       strings.TrimSpace(os.Getenv("AGENTTEAMS_K8S_CODEX_APPARMOR_PROFILE")),
+		CodexSeccompProfile:        strings.TrimSpace(os.Getenv("AGENTTEAMS_K8S_CODEX_SECCOMP_PROFILE")),
 		Namespace:                  c.K8sNamespace,
 		QwenChatGPTImage:           os.Getenv("AGENTTEAMS_QWENPAW_CHATGPT_IMAGE"),
 		DSHChatGPTImage:            os.Getenv("AGENTTEAMS_DEEPSEEK_CHATGPT_IMAGE"),

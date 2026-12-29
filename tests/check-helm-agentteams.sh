@@ -30,6 +30,10 @@ grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_REGISTRY' "${upg_render}" | grep
 grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_NAMESPACE' "${upg_render}" | grep -q 'value: "mirror-plugins"'
 echo "PASS: Higress Console receives the offline Wasm registry and namespace"
 
+if grep -qF AGENTTEAMS_K8S_CODEX_ "${render}"; then exit 1; fi
+helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" --set controller.codexAppArmorProfile=agentteams-bwrap --set controller.codexSeccompProfile=profiles/codex.json > "${upg_render}"
+grep -A1 'name: AGENTTEAMS_K8S_CODEX_APPARMOR_PROFILE' "${upg_render}" | grep -q 'value: "agentteams-bwrap"'
+grep -A1 'name: AGENTTEAMS_K8S_CODEX_SECCOMP_PROFILE' "${upg_render}" | grep -q 'value: "profiles/codex.json"'
 echo "PASS: AgentTeams Helm release renders canonical resource names"
 
 # Pause/resume resolves a Loop with the controller-runtime cached client.

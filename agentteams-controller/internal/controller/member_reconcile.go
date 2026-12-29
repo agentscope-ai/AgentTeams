@@ -969,7 +969,8 @@ func createMemberContainer(ctx context.Context, d MemberDeps, m MemberContext, s
 	createReq := backend.CreateRequest{
 		Name:               m.Name,
 		Image:              image,
-		Runtime:            m.Spec.DeploymentRuntime(),
+		Runtime:            m.Spec.Runtime,
+		Subscription:       m.Spec.Subscription,
 		RuntimeFallback:    d.DefaultRuntime,
 		Env:                workerEnv,
 		BackendRuntime:     m.BackendRuntime,
@@ -984,6 +985,9 @@ func createMemberContainer(ctx context.Context, d MemberDeps, m MemberContext, s
 		Owner:       m.Owner,
 		DeployMode:  m.DeployMode,
 		WorkersDeps: workerDeps,
+	}
+	if wb.Name() != "k8s" {
+		createReq.Runtime, createReq.Subscription = m.Spec.DeploymentRuntime(), ""
 	}
 	if wb.Name() == "docker" {
 		token, requeueAfter, err := projectInitialDockerWorkerToken(ctx, d, m)

@@ -170,8 +170,8 @@ func (r *ManagerReconciler) createManagerContainer(ctx context.Context, s *manag
 	logger := log.FromContext(ctx)
 
 	effectiveSpec := m.Spec
-	effectiveSpec.Runtime, effectiveSpec.Subscription = resolveManagerRuntime(m.Spec.DeploymentRuntime(), r.DefaultRuntime), ""
-	image, err := backend.WorkspacePromptTargetImage(ctx, wb, m, effectiveSpec.Runtime, effectiveSpec.Image)
+	effectiveSpec.Runtime = resolveManagerRuntime(m.Spec.Runtime, r.DefaultRuntime)
+	image, err := backend.WorkspacePromptTargetImage(ctx, wb, m, effectiveSpec.DeploymentRuntime(), effectiveSpec.Image)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
@@ -196,7 +196,7 @@ func (r *ManagerReconciler) createManagerContainer(ctx context.Context, s *manag
 	if s.modelProviderInfo != nil && s.modelProviderInfo.IntranetURL != "" {
 		managerEnv["AGENTTEAMS_AI_GATEWAY_URL"] = s.modelProviderInfo.IntranetURL
 	}
-	if r.ObservabilityReader != nil && observability.SupportsRuntime(effectiveSpec.Runtime) {
+	if r.ObservabilityReader != nil && observability.SupportsRuntime(effectiveSpec.DeploymentRuntime()) {
 		config, _, err := observability.Read(ctx, r.ObservabilityReader, m.Namespace)
 		if err != nil {
 			return reconcile.Result{}, fmt.Errorf("read Manager observability configuration: %w", err)
@@ -218,6 +218,7 @@ func (r *ManagerReconciler) createManagerContainer(ctx context.Context, s *manag
 		ContainerName:      containerName,
 		Image:              image,
 		Runtime:            effectiveSpec.Runtime,
+		Subscription:       m.Spec.Subscription,
 		RuntimeFallback:    r.DefaultRuntime,
 		Env:                managerEnv,
 		ServiceAccountName: saName,
@@ -239,6 +240,8 @@ func (r *ManagerReconciler) createManagerContainer(ctx context.Context, s *manag
 		Owner: m,
 	}
 	if wb.Name() != "k8s" {
+		createReq.Runtime, createReq.Subscription = effectiveSpec.DeploymentRuntime(), ""
+		createReq.Labels[v1beta1.LabelRuntime] = createReq.Runtime
 		token, err := r.Provisioner.RequestManagerSAToken(ctx, m.Name)
 		if err != nil {
 			logger.Error(err, "SA token request failed (non-fatal, manager auth will fail)")

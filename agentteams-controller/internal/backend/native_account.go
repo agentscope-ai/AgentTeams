@@ -58,8 +58,14 @@ func (r *Registry) ValidateSubscriptionImage(ctx context.Context, runtime, reque
 			_, err := d.resolveSubscriptionImage(ctx, runtime, requested)
 			return err
 		}
+		if wb == nil {
+			b, _ := r.GetWorkerBackend(ctx, "k8s")
+			if k, ok := b.(*K8sBackend); ok {
+				return k.validateAccountImage(runtime, requested)
+			}
+		}
 	}
-	return fmt.Errorf("native subscription requires Docker account isolation")
+	return fmt.Errorf("native subscription requires an account backend")
 }
 
 func (d *DockerBackend) resolveSubscriptionImage(ctx context.Context, runtime, requested string) (string, error) {
@@ -95,6 +101,20 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 		return err
 	}
 	req.Image = image
+	if err := prepareAccountEnvironment(req, req.Runtime); err != nil {
+		return err
+	}
+	root := "/var/lib/" + req.Runtime
+	name := nativeVolume(req.Runtime, string(req.Owner.GetUID()))
+
+	if err := d.ensureWorkerVolume(ctx, name); err != nil {
+		return fmt.Errorf("native account storage unavailable: %w", err)
+	}
+	req.Volumes = append(req.Volumes, VolumeMount{HostPath: name, ContainerPath: root})
+	return nil
+}
+
+func prepareAccountEnvironment(req *CreateRequest, adapter string) error {
 	// Never pass generic launch overrides into a process that holds login state.
 	if req.Env["AGENTTEAMS_AGENT_ROLE"] == "manager" {
 		req.Env["AGENTTEAMS_MANAGER_MATRIX_TOKEN"] = req.Env["AGENTTEAMS_WORKER_MATRIX_TOKEN"]
@@ -123,34 +143,34 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 		}
 	}
 	// Only opt in runtimes whose login launcher consumes the private namespace.
-	if req.Runtime == RuntimeAntigravity {
+	if adapter == RuntimeAntigravity {
 		if err := projectLoginProxy(req, "AGENTTEAMS_ANTIGRAVITY_"); err != nil {
 			return err
 		}
 	}
-	if WorkerSubscription(req.Runtime) {
+	if WorkerSubscription(adapter) {
 		if req.Env == nil {
 			req.Env = make(map[string]string)
 		}
 		if req.Env["AGENTTEAMS_AGENT_ROLE"] == "manager" {
 			return fmt.Errorf("subscription requires Worker")
 		}
-		if req.Runtime == RuntimeQoderSubscription {
+		if adapter == RuntimeQoderSubscription {
 			req.Env["AGENTTEAMS_QODER_SUBSCRIPTION"] = "1"
 		} else {
-			req.Env["AGENTTEAMS_BROWSER_SUBSCRIPTION"] = req.Runtime
+			req.Env["AGENTTEAMS_BROWSER_SUBSCRIPTION"] = adapter
 		}
 	}
-	if req.Runtime == RuntimeChatGPT {
+	if adapter == RuntimeChatGPT {
 		if req.Env == nil {
 			req.Env = make(map[string]string)
 		}
 		req.Env["AGENTTEAMS_CODEX_SUBSCRIPTION"] = "1"
 	}
-	root := "/var/lib/" + req.Runtime
+	root := "/var/lib/" + adapter
 	for _, mount := range req.Volumes {
 		target := path.Clean(mount.ContainerPath)
-		if (req.Runtime == RuntimeChatGPT || WorkerSubscription(req.Runtime)) && target != "/root/manager-workspace" && target != "/host-share" {
+		if (adapter == RuntimeChatGPT || WorkerSubscription(adapter)) && target != "/root/manager-workspace" && target != "/host-share" {
 			return fmt.Errorf("unexpected mount on subscription member")
 		}
 		if target == "/" || target == "/var" || target == "/var/lib" || target == root ||
@@ -158,12 +178,6 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 			return fmt.Errorf("native account volume cannot be overridden")
 		}
 	}
-	name := nativeVolume(req.Runtime, string(req.Owner.GetUID()))
-
-	if err := d.ensureWorkerVolume(ctx, name); err != nil {
-		return fmt.Errorf("native account storage unavailable: %w", err)
-	}
-	req.Volumes = append(req.Volumes, VolumeMount{HostPath: name, ContainerPath: root})
 	return nil
 }
 
@@ -290,6 +304,11 @@ func (d *DockerBackend) subscriptionLogin(ctx context.Context, runtime, name, ui
 	if err != nil || status != 0 || json.Unmarshal([]byte(out), &result) != nil {
 		return LoginResult{}, unavailable
 	}
+	return subscriptionResult(runtime, action, result)
+}
+
+func subscriptionResult(runtime, action string, result LoginResult) (LoginResult, error) {
+	unavailable := errAccountUnavailable
 	if BrowserSubscription(runtime) {
 		switch action {
 		case "start":
@@ -324,19 +343,7 @@ func (d *DockerBackend) subscriptionLogin(ctx context.Context, runtime, name, ui
 		return LoginResult{Authenticated: result.Authenticated}, nil
 	}
 	if runtime == RuntimeChatGPT {
-		if action == "models" {
-			return LoginResult{Models: result.Models}, nil
-		}
-		if action == "start" {
-			if result.URL != "https://auth.openai.com/codex/device" || !deviceCodePattern.MatchString(result.DeviceCode) {
-				return LoginResult{}, unavailable
-			}
-			return LoginResult{URL: result.URL, DeviceCode: result.DeviceCode}, nil
-		}
-		if action == "status" && result.Reason == "pending" {
-			return LoginResult{Reason: "pending"}, nil
-		}
-		return LoginResult{Authenticated: result.Authenticated}, nil
+		return codexLoginResult(action, result)
 	}
 	result.DeviceCode = ""
 	if action == "submit" && result.Reason == "verification_required" && !result.Authenticated {
@@ -401,4 +408,22 @@ func projectLoginProxy(req *CreateRequest, prefix string) error {
 	}
 	req.Env["AT_LOGIN_NO_PROXY"] = strings.Join(bypass, ",")
 	return nil
+}
+
+// Project only fields belonging to the requested operation, never CLI auth data.
+func codexLoginResult(action string, result LoginResult) (LoginResult, error) {
+	switch action {
+	case "models":
+		return LoginResult{Models: result.Models}, nil
+	case "start":
+		if result.URL != "https://auth.openai.com/codex/device" || !deviceCodePattern.MatchString(result.DeviceCode) {
+			return LoginResult{}, errAccountUnavailable
+		}
+		return LoginResult{URL: result.URL, DeviceCode: result.DeviceCode}, nil
+	case "status":
+		if result.Reason == "pending" {
+			return LoginResult{Reason: "pending"}, nil
+		}
+	}
+	return LoginResult{Authenticated: result.Authenticated}, nil
 }

@@ -114,6 +114,7 @@ type Config struct {
 	ManagerEnabled          bool
 	ManagerModel            string
 	ManagerRuntime          string
+	ManagerSubscription     string
 	ManagerImage            string
 	ManagerSpecResources    *v1beta1.AgentResourceRequirements
 	K8sManagerCPURequest    string
@@ -269,10 +270,11 @@ type WorkerEnvDefaults struct {
 }
 
 type managerSpecEnv struct {
-	Model     string                            `json:"model"`
-	Runtime   string                            `json:"runtime"`
-	Image     string                            `json:"image"`
-	Resources v1beta1.AgentResourceRequirements `json:"resources"`
+	Subscription string                            `json:"subscription"`
+	Model        string                            `json:"model"`
+	Runtime      string                            `json:"runtime"`
+	Image        string                            `json:"image"`
+	Resources    v1beta1.AgentResourceRequirements `json:"resources"`
 }
 
 func LoadConfig() *Config {
@@ -660,6 +662,12 @@ func (c *Config) usesMinIOStorage() bool {
 func (c *Config) K8sConfig() backend.K8sConfig {
 	return backend.K8sConfig{
 		Namespace:                  c.K8sNamespace,
+		QwenChatGPTImage:           os.Getenv("AGENTTEAMS_QWENPAW_CHATGPT_IMAGE"),
+		DSHChatGPTImage:            os.Getenv("AGENTTEAMS_DEEPSEEK_CHATGPT_IMAGE"),
+		QoderSubscriptionImage:     os.Getenv("AGENTTEAMS_QODER_SUBSCRIPTION_IMAGE"),
+		AntigravityImage:           os.Getenv("AGENTTEAMS_ANTIGRAVITY_IMAGE"),
+		AccountStorageClass:        envOrDefault("AGENTTEAMS_K8S_ACCOUNT_STORAGE_CLASS", os.Getenv("AGENTTEAMS_K8S_CODEX_ACCOUNT_STORAGE_CLASS")),
+		AccountSize:                envOrDefault("AGENTTEAMS_K8S_ACCOUNT_SIZE", envOrDefault("AGENTTEAMS_K8S_CODEX_ACCOUNT_SIZE", "1Gi")),
 		WorkerImage:                envOrDefault("AGENTTEAMS_WORKER_IMAGE", "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-openclaw:v1.2.8"),
 		CopawWorkerImage:           envOrDefault("AGENTTEAMS_COPAW_WORKER_IMAGE", "agentteams/agentteams-copaw-worker:latest"),
 		HermesWorkerImage:          envOrDefault("AGENTTEAMS_HERMES_WORKER_IMAGE", "agentteams/agentteams-harness-hermes:latest"),
@@ -763,7 +771,17 @@ func applyManagerSpec(cfg *Config, specJSON string) error {
 		return err
 	}
 
-	if spec.Model != "" {
+	if spec.Subscription != "" {
+		profile, err := v1beta1.ResolveProfile(spec.Runtime, spec.Subscription)
+		if err != nil {
+			return err
+		}
+		if backend.WorkerSubscription(profile) || spec.Model != "" || spec.Image != "" {
+			return fmt.Errorf("invalid Manager subscription or launch overrides")
+		}
+		cfg.ManagerSubscription = spec.Subscription
+		cfg.ManagerModel, cfg.ManagerImage = "", ""
+	} else if spec.Model != "" {
 		cfg.ManagerModel = spec.Model
 	}
 	if spec.Runtime != "" {

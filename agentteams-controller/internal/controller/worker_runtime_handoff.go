@@ -54,7 +54,7 @@ func (r *WorkerReconciler) beginDesiredRuntimeHandoff(ctx context.Context, w *v1
 		return false, errors.New("current Worker status unavailable")
 	}
 	target := backend.ResolveRuntime(m.Spec.DeploymentRuntime(), r.DefaultRuntime)
-	if actual.Runtime == target || (actual.Status != backend.StatusRunning && actual.Status != backend.StatusStarting && actual.Status != backend.StatusReady) {
+	if actual.MatchesRuntime(target) || (actual.Status != backend.StatusRunning && actual.Status != backend.StatusStarting && actual.Status != backend.StatusReady) {
 		return false, nil
 	}
 	if err := r.HandoffMatrix.Validate(ctx, w, target); err != nil {
@@ -228,7 +228,7 @@ func (r *WorkerReconciler) reconcileHandoffTarget(ctx context.Context, w *v1beta
 		_, err := createMemberContainer(ctx, d, m, state, wb)
 		return wait, err
 	}
-	if status.HandoffLabel != op.TargetLabel() || status.Runtime != op.TargetRuntime {
+	if status.HandoffLabel != op.TargetLabel() || !status.MatchesRuntime(op.TargetRuntime) {
 		return reconcile.Result{}, errors.New("target name occupied by another runtime instance")
 	}
 	if status.InstanceID == "" || (status.Status != backend.StatusRunning && status.Status != backend.StatusReady && status.Status != backend.StatusStarting) {

@@ -579,3 +579,28 @@ func TestNativeManagerOmitsGatewayDefault(t *testing.T) {
 		t.Fatalf("manager=%q default=%q", cfg.ManagerModel, cfg.DefaultModel)
 	}
 }
+
+func TestK8sManagerAccountConfig(t *testing.T) {
+	t.Setenv("AGENTTEAMS_MANAGER_SPEC", `{"runtime":"codex","subscription":"chatgpt","model":""}`)
+	t.Setenv("AGENTTEAMS_DEFAULT_MODEL", "worker-default")
+	t.Setenv("AGENTTEAMS_MANAGER_IMAGE", "gateway-image")
+	t.Setenv("AGENTTEAMS_CODEX_WORKER_IMAGE", "trusted")
+	t.Setenv("AGENTTEAMS_K8S_ACCOUNT_SIZE", "")
+	t.Setenv("AGENTTEAMS_K8S_CODEX_ACCOUNT_SIZE", "")
+	cfg := LoadConfig()
+	if cfg.ManagerModel != "" || cfg.ManagerImage != "" || cfg.ManagerSubscription != "chatgpt" || cfg.DefaultModel != "worker-default" {
+		t.Fatal("subscription inherited gateway defaults or changed Worker defaults")
+	}
+	if k := cfg.K8sConfig(); k.AccountSize != "1Gi" || k.CodexWorkerImage != "trusted" || k.CodexWorkerImage != cfg.DockerConfig().CodexWorkerImage {
+		t.Fatal("wrong account storage or image")
+	}
+	t.Setenv("AGENTTEAMS_K8S_CODEX_ACCOUNT_SIZE", "20Gi")
+	if cfg.K8sConfig().AccountSize != "20Gi" {
+		t.Fatal("lost explicit volume size")
+	}
+	for _, spec := range []string{`{"runtime":"qwenpaw","subscription":"chatgpt"}`, `{"runtime":"codex","subscription":"chatgpt","image":"other"}`} {
+		if applyManagerSpec(cfg, spec) == nil {
+			t.Fatal("invalid Manager spec accepted")
+		}
+	}
+}

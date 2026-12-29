@@ -116,6 +116,16 @@ materialized condition flag.
 {{- end }}
 
 {{- define "agentteams.manager.spec" -}}
+{{- if .Values.manager.subscription -}}
+{{- $env := .Values.controller.env | default dict -}}
+{{- if and (eq .Values.manager.runtime "antigravity") (eq .Values.manager.subscription "google-ai") -}}
+{{- if not $env.AGENTTEAMS_ANTIGRAVITY_IMAGE -}}{{ fail "Set controller.env.AGENTTEAMS_ANTIGRAVITY_IMAGE for Antigravity" }}{{- end -}}
+{{- else if not (and (eq .Values.manager.runtime "codex") (eq .Values.manager.subscription "chatgpt")) -}}
+{{- fail "Unsupported Manager runtime and subscription pair" -}}
+{{- end -}}
+{{- if not (or $env.AGENTTEAMS_K8S_ACCOUNT_STORAGE_CLASS $env.AGENTTEAMS_K8S_CODEX_ACCOUNT_STORAGE_CLASS) -}}{{ fail "Set controller.env.AGENTTEAMS_K8S_ACCOUNT_STORAGE_CLASS for Manager subscription" }}{{- end -}}
+{{- dict "runtime" .Values.manager.runtime "subscription" .Values.manager.subscription "model" "" "resources" .Values.manager.resources | toJson -}}
+{{- else -}}
 {{- $spec := dict
   "model" (.Values.manager.model | default .Values.credentials.defaultModel)
   "runtime" (.Values.manager.runtime | default "qwenpaw")
@@ -123,4 +133,5 @@ materialized condition flag.
   "resources" .Values.manager.resources
 -}}
 {{- $spec | toJson -}}
+{{- end -}}
 {{- end }}

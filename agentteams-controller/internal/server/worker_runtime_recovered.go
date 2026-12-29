@@ -98,7 +98,7 @@ func (h *WorkerMatrixHandler) ConfirmHandoffRecovery(w http.ResponseWriter, r *h
 			writeError(w, 503, "target readiness unavailable")
 			return
 		}
-		if actual == nil || actual.InstanceID != instance || actual.Runtime != op.TargetRuntime || actual.HandoffLabel != op.TargetLabel() || (actual.Status != backend.StatusReady && actual.Status != backend.StatusRunning) {
+		if actual == nil || actual.InstanceID != instance || !actual.MatchesRuntime(op.TargetRuntime) || actual.HandoffLabel != op.TargetLabel() || (actual.Status != backend.StatusReady && actual.Status != backend.StatusRunning) {
 			writeError(w, 409, "target Worker has not reached readiness")
 			return
 		}

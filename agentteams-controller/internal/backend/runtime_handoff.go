@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -234,7 +236,21 @@ func (d *DockerBackend) HandoffTargetImage(runtime string) string {
 	return map[string]string{RuntimeOpenClaw: d.config.WorkerImage, RuntimeHermes: d.config.HermesWorkerImage, RuntimeCodex: d.config.CodexWorkerImage, RuntimeOpenCode: d.config.OpenCodeWorkerImage, RuntimeClaudeCode: d.config.ClaudeCodeWorkerImage, RuntimeQwenPaw: d.config.QwenPawWorkerImage, RuntimeDeepSeekHarness: d.config.DeepSeekHarnessWorkerImage, RuntimeOpenHuman: d.config.OpenHumanWorkerImage}[runtime]
 }
 func (k *K8sBackend) HandoffTargetImage(runtime string) string {
+	if IsSubscription(runtime) && k.validateAccountImage(runtime, "") == nil {
+		harness, _ := v1beta1.RuntimeFields(runtime)
+		return k.accountImage(harness)
+	}
 	return map[string]string{RuntimeOpenClaw: k.config.WorkerImage, RuntimeHermes: k.config.HermesWorkerImage, RuntimeCodex: k.config.CodexWorkerImage, RuntimeOpenCode: k.config.OpenCodeWorkerImage, RuntimeClaudeCode: k.config.ClaudeCodeWorkerImage, RuntimeQwenPaw: k.config.QwenPawWorkerImage, RuntimeDeepSeekHarness: k.config.DeepSeekHarnessWorkerImage, RuntimeOpenHuman: k.config.OpenHumanWorkerImage}[runtime]
+}
+
+// Compare both fields so switching authentication on the same Harness
+// still triggers replacement. Docker may report a legacy adapter ID.
+func (r WorkerResult) MatchesRuntime(target string) bool {
+	harness, service := v1beta1.RuntimeFields(target)
+	if r.Backend != "k8s" && r.Subscription == "" {
+		return r.Runtime == target
+	}
+	return r.Runtime == harness && r.Subscription == service
 }
 
 // RuntimeExitObservation describes read-only evidence about a source that

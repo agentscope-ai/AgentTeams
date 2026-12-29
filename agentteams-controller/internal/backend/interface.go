@@ -198,10 +198,11 @@ type PortMapping struct {
 
 // CreateRequest holds parameters for creating a worker container/instance.
 type CreateRequest struct {
-	Name    string            `json:"name"`
-	Image   string            `json:"image,omitempty"`
-	Env     map[string]string `json:"env,omitempty"`
-	Runtime string            `json:"runtime,omitempty"` // "openclaw" | "copaw" | "hermes" | "qwenpaw" | "deepseek-harness"
+	Name         string            `json:"name"`
+	Image        string            `json:"image,omitempty"`
+	Env          map[string]string `json:"env,omitempty"`
+	Subscription string            `json:"subscription,omitempty"`
+	Runtime      string            `json:"runtime,omitempty"` // "openclaw" | "copaw" | "hermes" | "qwenpaw" | "deepseek-harness"
 	// RuntimeFallback is the value used by Backend.Create when Runtime is
 	// empty, before falling back to RuntimeOpenClaw. Manager / Worker
 	// reconcilers populate this from AGENTTEAMS_MANAGER_RUNTIME /
@@ -359,6 +360,7 @@ type WorkerResult struct {
 	HandoffSpecHash string `json:"handoff_spec_hash,omitempty"`
 	HandoffLabel    string `json:"handoff_label,omitempty"`
 	InstanceID      string `json:"instance_id,omitempty"`
+	Subscription    string `json:"subscription,omitempty"`
 	Runtime         string `json:"runtime,omitempty"` // Runtime recorded on the actual backend instance.
 	AgentRole       string `json:"-"`                 // Role from the actual container environment, when available.
 	TeamName        string `json:"-"`

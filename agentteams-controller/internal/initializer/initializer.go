@@ -24,17 +24,18 @@ import (
 
 // Config holds parameters for cluster initialization.
 type Config struct {
-	ManagerEnabled   bool
-	ManagerModel     string
-	ManagerRuntime   string
-	ManagerImage     string
-	ManagerResources *v1beta1.AgentResourceRequirements
-	AdminUser        string
-	AdminPassword    string
-	Namespace        string
-	IsEmbedded       bool   // embedded mode: use static service sources for local services
-	AgentFSDir       string // local filesystem root for agent workspaces (embedded mode)
-	ControllerName   string // AGENTTEAMS_CONTROLLER_NAME; stamped as agentteams.io/controller label on created CRs in incluster mode
+	ManagerEnabled      bool
+	ManagerModel        string
+	ManagerRuntime      string
+	ManagerSubscription string
+	ManagerImage        string
+	ManagerResources    *v1beta1.AgentResourceRequirements
+	AdminUser           string
+	AdminPassword       string
+	Namespace           string
+	IsEmbedded          bool   // embedded mode: use static service sources for local services
+	AgentFSDir          string // local filesystem root for agent workspaces (embedded mode)
+	ControllerName      string // AGENTTEAMS_CONTROLLER_NAME; stamped as agentteams.io/controller label on created CRs in incluster mode
 
 	AdminPasswordPending bool
 	PersistAdminPassword func(context.Context) error
@@ -580,6 +581,9 @@ func (i *Initializer) ensureManagerCR(ctx context.Context) error {
 	spec := map[string]interface{}{
 		"model":   i.Config.ManagerModel,
 		"runtime": i.Config.ManagerRuntime,
+	}
+	if i.Config.ManagerSubscription != "" {
+		spec["subscription"] = i.Config.ManagerSubscription
 	}
 	if i.Config.ManagerImage != "" {
 		spec["image"] = i.Config.ManagerImage

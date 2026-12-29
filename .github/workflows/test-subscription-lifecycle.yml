@@ -1,0 +1,32 @@
+name: Subscription lifecycle
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/test-subscription-lifecycle.yml'
+      - 'agentteams-controller/internal/backend/*account*.go'
+      - 'agentteams-controller/internal/backend/testdata/account/**'
+      - 'agentteams-controller/internal/server/native_login.go'
+      - 'agentteams-controller/config/crd/*ers.agentteams.io.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  account-lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agentteams-controller/go.mod
+          cache-dependency-path: agentteams-controller/go.sum
+      - name: Check Docker account lifecycle with the offline provider
+        run: agentteams-controller/internal/backend/testdata/account/run.sh docker
+      - name: Check Kubernetes account lifecycle with the same provider
+        run: |
+          go install sigs.k8s.io/kind@v0.30.0
+          agentteams-controller/internal/backend/testdata/account/run.sh kind

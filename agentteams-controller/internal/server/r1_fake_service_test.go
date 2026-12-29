@@ -59,6 +59,9 @@ var fakeR1TypedKeys = map[string]bool{
 	"attempt": true, "version": true, "created_at": true, "updated_at": true,
 	"retry_of_task_id": true, "source_event_id": true, "final_recipient_type": true,
 	"final_recipient_id": true, "dispatch_agent_id": true,
+	// persist is a typed column (persist_json) written through the meta
+	// commit by the controller state backend (file-protocol parity).
+	"persist": true,
 }
 
 // fakeR1States + fakeR1Edges mirror the service 9-state machine
@@ -109,6 +112,8 @@ type fakeR1Row struct {
 	ResultStatus string          `json:"result_status"`
 	ResultJSON   json.RawMessage `json:"result_json"`
 	ResultDigest string          `json:"result_digest"`
+	ParentTaskID string          `json:"parent_task_id,omitempty"`
+	PersistJSON  json.RawMessage `json:"persist_json,omitempty"`
 }
 
 // fakeR1Attempt records one PUT meta response for observability (reload
@@ -183,6 +188,15 @@ func (s *fakeR1Service) seedDocument(id string, doc map[string]any, version int6
 	if v, ok := doc["assignee_id"].(string); ok {
 		row.AssigneeID = v
 	}
+	if v, ok := doc["parent_task_id"].(string); ok {
+		row.ParentTaskID = v
+	}
+	if v, ok := doc["persist"]; ok && v != nil {
+		if obj, isObj := v.(map[string]any); isObj {
+			b, _ := json.Marshal(obj)
+			row.PersistJSON = b
+		}
+	}
 	residual := map[string]any{}
 	for k, v := range doc {
 		if !fakeR1TypedKeys[k] {
@@ -215,6 +229,12 @@ func (s *fakeR1Service) documentOf(row *fakeR1Row) map[string]any {
 		if v != "" {
 			doc[k] = v
 		}
+	}
+	if row.ParentTaskID != "" {
+		doc["parent_task_id"] = row.ParentTaskID
+	}
+	if len(row.PersistJSON) > 0 && string(row.PersistJSON) != "null" {
+		doc["persist"] = row.PersistJSON
 	}
 	return doc
 }
@@ -442,6 +462,16 @@ func (s *fakeR1Service) handlePutMeta(w http.ResponseWriter, r *http.Request, id
 	}
 	if val, ok := body["description"].(string); ok {
 		next.Description = val
+	} else if val, ok := body["spec"].(string); ok {
+		next.Description = val
+	}
+	if val, ok := body["persist"]; ok {
+		if val == nil {
+			next.PersistJSON = nil
+		} else if obj, isObj := val.(map[string]any); isObj {
+			b, _ := json.Marshal(obj)
+			next.PersistJSON = b
+		}
 	}
 	if val, ok := body["task_kind"].(string); ok && val != "" {
 		next.TaskKind = val
@@ -490,7 +520,7 @@ func (s *fakeR1Service) handlePutMeta(w http.ResponseWriter, r *http.Request, id
 	typedChanged := next.Status != row.Status || next.Title != row.Title || next.Description != row.Description ||
 		next.TaskKind != row.TaskKind || next.TeamID != row.TeamID || next.MainTaskID != row.MainTaskID ||
 		next.SubmissionID != row.SubmissionID || next.AssigneeType != row.AssigneeType || next.AssigneeID != row.AssigneeID ||
-		next.Priority != row.Priority
+		next.Priority != row.Priority || !bytes.Equal(row.PersistJSON, next.PersistJSON)
 	if !typedChanged && bytes.Equal(curMeta, newMeta) {
 		logAttempt(http.StatusOK, false, true)
 		serveFakeR1Row(w, s.documentOf(row), row)
@@ -537,6 +567,17 @@ func applyFakeR1Commit(s *fakeR1Service, id string, doc map[string]any, fromVers
 	}
 	if v, ok := doc["submission_id"].(string); ok {
 		row.SubmissionID = v
+	}
+	if v, ok := doc["parent_task_id"].(string); ok {
+		row.ParentTaskID = v
+	}
+	if v, ok := doc["persist"]; ok {
+		if v == nil {
+			row.PersistJSON = nil
+		} else if obj, isObj := v.(map[string]any); isObj {
+			b, _ := json.Marshal(obj)
+			row.PersistJSON = b
+		}
 	}
 	residual := map[string]any{}
 	for k, val := range doc {

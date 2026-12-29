@@ -388,9 +388,31 @@ func (input *WorkerMatrixInput) MatchesBody(body string) bool {
 	return input.Input.Content["body"] == body
 }
 
+// DigestReceiptID matches the coordination pointer to the durable native
+// session that accepted it. This settles only the inbox notification. It
+// does not acknowledge a digest delivery, a Task, or an execution control.
+func (input *WorkerMatrixInput) DigestReceiptID() string {
+	if input.Intent != "control" || input.Work != nil || (len(input.Execution) != 0 && string(input.Execution) != "null") ||
+		input.InputState != "native_committed" || input.NativeCommit == nil ||
+		input.Input.Type == GroupControlEvent || input.DirectExecutionControl() != nil {
+		return ""
+	}
+	packet, _ := input.Input.Content["org.agentteams.coordination"].(map[string]any)
+	meta, _ := packet["channel_meta"].(map[string]any)
+	event, _ := meta["teamharness_coordination"].(map[string]any)
+	id, _ := event["id"].(string)
+	if id == "" || event["kind"] != "assistant_digest" || input.NativeCommit.NativeRef != "coordination-assistant:"+id {
+		return ""
+	}
+	return id
+}
+
 // NeedsPending reports whether this input still needs inbox recovery. A stale
 // queue entry alone does not prove its message is still running.
 func (input *WorkerMatrixInput) NeedsPending() (bool, error) {
+	if input.DigestReceiptID() != "" {
+		return false, nil
+	}
 	if input.Intent == "control" && (input.Input.Type == GroupControlEvent || input.DirectExecutionControl() != nil) && len(input.Execution) != 0 {
 		var control WorkerMatrixGroupControl
 		if err := json.Unmarshal(input.Execution, &control); err != nil {

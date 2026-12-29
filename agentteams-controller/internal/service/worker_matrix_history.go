@@ -111,6 +111,11 @@ func (s *WorkerMatrixStore) reclaimMatrixPayload(ctx context.Context, eventKey s
 	var routing map[string]any
 	if input.Intent == "control" {
 		routing = map[string]any{}
+		if id := input.DigestReceiptID(); id != "" {
+			routing["org.agentteams.coordination"] = map[string]any{"channel_meta": map[string]any{
+				"teamharness_coordination": map[string]any{"kind": "assistant_digest", "id": id},
+			}}
+		}
 		for _, field := range []string{"action", "targets", "com.agentteams.control"} {
 			if value, ok := input.Input.Content[field]; ok {
 				routing[field] = value

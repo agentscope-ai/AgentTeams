@@ -42,6 +42,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -74,7 +75,12 @@ var taskMetaTypedKeys = map[string]bool{
 	// origin-family fields: server-owned, create-path only (b)).
 	"retry_of_task_id": true, "source_event_id": true, "final_recipient_type": true,
 	"final_recipient_id": true, "dispatch_agent_id": true,
-	// Persist watch: server-owned (POST /tasks/{id}/persist only).
+	// Persist watch: typed column persist_json. The client-facing meta
+	// commit path (controller PUT /tasks/{id}/meta) refuses persist changes;
+	// the controller state backend commits the controller-computed watch
+	// through this same meta commit (file-protocol parity with upstream
+	// #2095, where persist lives in meta.json), and POST /tasks/{id}/persist
+	// remains the validated direct-client route. See metaPersistUpdate.
 	"persist": true,
 }
 
@@ -229,6 +235,12 @@ func extractMetaCommitFields(t *Task, body map[string]any) (nextStatus State, ne
 	}
 	if v, ok := body["description"].(string); ok {
 		nextDesc = v
+	} else if v, ok := body["spec"].(string); ok {
+		// Protocol meta.json documents carry the description column as
+		// "spec" (the controller's file-backend key, e.g. task create/amend
+		// and the r1 state backend's commit body). Accept it when the row
+		// key is absent so the commit body may stay a protocol document.
+		nextDesc = v
 	}
 	if v, ok := body["task_kind"].(string); ok {
 		if v == "" {
@@ -273,6 +285,50 @@ func extractMetaCommitFields(t *Task, body map[string]any) (nextStatus State, ne
 	return nextStatus, nextTitle, nextDesc, nextKind, nextTeam, nextMain, nextAssigneeType, nextAssigneeID, nextSubmission, nextPriority, nil
 }
 
+// metaPersistUpdate resolves the protocol document's persist sub-object.
+//
+// Upstream #2095 stores the Persist watch inside meta.json; the DB row keeps
+// it in tasks.persist_json. The controller state backend commits the
+// controller-computed watch through CommitTaskMeta (the file-protocol
+// parity lane), so persist is writable here when present: an object
+// replaces the watch, null clears it, and an absent key leaves it
+// unchanged. Semantic equality keeps a no-op commit from rewriting the
+// column (and from bumping the version). The validated direct-client route
+// remains POST /tasks/{id}/persist (SetPersist); controller PUT /meta
+// refuses persist changes at the controller layer.
+func metaPersistUpdate(t *Task, body map[string]any) (json.RawMessage, bool, error) {
+	raw, ok := body["persist"]
+	if !ok {
+		return t.PersistJSON, false, nil
+	}
+	var next json.RawMessage
+	if raw != nil {
+		obj, isObj := raw.(map[string]any)
+		if !isObj {
+			return nil, false, invalidRequest("task: meta commit: persist must be an object or null")
+		}
+		encoded, err := json.Marshal(obj)
+		if err != nil {
+			return nil, false, invalidRequest("task: meta commit: persist is not encodable")
+		}
+		next = encoded
+	}
+	decode := func(buf json.RawMessage) any {
+		if len(buf) == 0 || string(buf) == "null" {
+			return nil
+		}
+		var v any
+		if err := json.Unmarshal(buf, &v); err != nil {
+			return nil
+		}
+		return v
+	}
+	if reflect.DeepEqual(decode(t.PersistJSON), decode(next)) {
+		return t.PersistJSON, false, nil
+	}
+	return next, true, nil
+}
+
 // CommitTaskMeta applies one CAS meta commit under a row lock. body is the
 // full task meta document, expectedVersion the tasks.version the client
 // read (the If-Match header value). Returns the updated task and its new
@@ -280,6 +336,11 @@ func extractMetaCommitFields(t *Task, body map[string]any) (nextStatus State, ne
 func (s *Store) CommitTaskMeta(ctx context.Context, id string, body map[string]any, expectedVersion int64, a Actor) (*Task, string, error) {
 	if idBody, ok := body["id"].(string); ok && strings.TrimSpace(idBody) != "" && idBody != id {
 		return nil, "", invalidRequest("task: meta commit: document id does not match the task")
+	}
+	// Protocol meta.json documents identify the task as task_id (the
+	// controller's document key); apply the same identity guard.
+	if idBody, ok := body["task_id"].(string); ok && strings.TrimSpace(idBody) != "" && idBody != id {
+		return nil, "", invalidRequest("task: meta commit: document task_id does not match the task")
 	}
 	// Shape guard (the metadata_json double-wrap incident, 11-27 probe):
 	// metadata_json is the service's storage column name, never a key of
@@ -309,6 +370,11 @@ func (s *Store) CommitTaskMeta(ctx context.Context, id string, body map[string]a
 		if projBody, ok := body["project_uid"].(string); ok && strings.TrimSpace(projBody) != "" && projBody != t.ProjectUID {
 			return invalidRequest("task: meta commit: document project_uid does not match the task")
 		}
+		if _, has := body["project_uid"]; !has {
+			if projBody, ok := body["project_id"].(string); ok && strings.TrimSpace(projBody) != "" && projBody != t.ProjectUID {
+				return invalidRequest("task: meta commit: document project_id does not match the task")
+			}
+		}
 		if expectedVersion > 0 && t.Version != expectedVersion {
 			return fmt.Errorf("task: meta commit %q: %w", id, ErrVersionConflict)
 		}
@@ -319,6 +385,10 @@ func (s *Store) CommitTaskMeta(ctx context.Context, id string, body map[string]a
 		}
 		if err := guardWorkerTaskMeta(t, a, nextStatus, nextKind, nextTeam, nextMain, nextAssigneeType, nextAssigneeID, nextPriority); err != nil {
 			return err
+		}
+		nextPersist, persistChanged, perr := metaPersistUpdate(t, body)
+		if perr != nil {
+			return perr
 		}
 		// Residual = every key not backed by a tasks column, stored
 		// verbatim. It REPLACES tasks.metadata_json (the body is the full
@@ -350,8 +420,8 @@ func (s *Store) CommitTaskMeta(ctx context.Context, id string, body map[string]a
 		typedChanged := nextStatus != t.Status || nextTitle != t.Title || nextDesc != t.Description ||
 			nextKind != t.TaskKind || nextTeam != t.TeamID || nextMain != t.MainTaskID ||
 			nextAssigneeType != t.AssigneeType || nextAssigneeID != t.AssigneeID ||
-			nextSubmission != t.SubmissionID || nextPriority != t.Priority
-		if !typedChanged && !metaChanged {
+			nextSubmission != t.SubmissionID || nextPriority != t.Priority || persistChanged
+		if !typedChanged && !metaChanged && !persistChanged {
 			// Nothing to write: return the current row untouched.
 			out = t
 			etag, verr := taskViewETag(t)
@@ -375,6 +445,18 @@ func (s *Store) CommitTaskMeta(ctx context.Context, id string, body map[string]a
 		if n, _ := res.RowsAffected(); n == 0 {
 			return fmt.Errorf("task: meta commit %q: %w", id, ErrVersionConflict)
 		}
+		// Persist lives in its own typed column; write it separately so the
+		// long-standing meta UPDATE (pinned by the sqlmock suite) keeps its
+		// shape. Same tx as the version bump above.
+		if persistChanged {
+			var persistArg any
+			if len(nextPersist) > 0 {
+				persistArg = string(nextPersist)
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE tasks SET persist_json = ? WHERE id = ?", persistArg, id); err != nil {
+				return fmt.Errorf("task: meta commit %q persist update: %w", id, err)
+			}
+		}
 		// Event + audit + outbox in the same tx; the notify publisher
 		// drops the uncatalogued kind gracefully (notify.go dispatch).
 		if err := insertEvent(ctx, tx, t, t.Status, nextStatus, "task.meta_committed", Action("meta_commit"), a, "", now); err != nil {
@@ -389,6 +471,9 @@ func (s *Store) CommitTaskMeta(ctx context.Context, id string, body map[string]a
 		t.Status, t.Title, t.Description = nextStatus, nextTitle, nextDesc
 		t.TaskKind, t.TeamID, t.MainTaskID = nextKind, nextTeam, nextMain
 		t.AssigneeType, t.AssigneeID, t.SubmissionID, t.Priority = nextAssigneeType, nextAssigneeID, nextSubmission, nextPriority
+		if persistChanged {
+			t.PersistJSON = nextPersist
+		}
 		if len(residual) > 0 {
 			t.MetadataJSON = json.RawMessage(newMeta)
 		} else {

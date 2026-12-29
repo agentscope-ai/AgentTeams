@@ -1080,7 +1080,7 @@ func (c *TuwunelClient) JoinRoom(ctx context.Context, roomID, userToken string) 
 		return fmt.Errorf("join room %s: %w", roomID, err)
 	}
 	if statusCode != http.StatusOK && statusCode != http.StatusCreated {
-		return fmt.Errorf("join room %s: HTTP %d: %s", roomID, statusCode, truncate(respBody, 500))
+		return fmt.Errorf("join room %s: %w", roomID, apiErrorFromBody(statusCode, respBody))
 	}
 	return nil
 }

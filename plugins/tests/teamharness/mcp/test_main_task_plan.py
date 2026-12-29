@@ -1,4 +1,4 @@
-"""Ordinary collaboration is scoped to a main Task, never an implicit Project."""
+"""Upgrade coverage for plans persisted before TaskFlow retirement."""
 
 import json
 from pathlib import Path
@@ -8,6 +8,23 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "teamharness/mcp"))
 import server
+
+
+@pytest.mark.parametrize("parent", [
+    {"projectId": "missing-project"}, {"mainTaskId": "main-a"}, {"mainTaskId": "missing-main"},
+])
+def test_no_standalone_delegation_or_managed_plan_bypass(plan, parent):
+    args, rooms = plan
+    root = Path(args["workspaceDir"]) / "shared/tasks"
+    path = root / "main-a/meta.json"
+    server._write_json(path, {**json.loads(path.read_text()), "task_plan": {"nodes": []}})
+    before = path.read_bytes()
+    result = invoke({**args, "action": "delegate_task", "payload": {
+        **parent, "taskId": "analysis-a", "assignedTo": "@analyst:test",
+        "roomId": "!main-a:test", "spec": "Separate work", "decisionClass": "r3",
+    }})
+    assert not result["ok"] and not rooms
+    assert not (root / "analysis-a").exists() and path.read_bytes() == before
 
 
 @pytest.fixture
@@ -53,37 +70,27 @@ def plan(tmp_path, monkeypatch):
     )
     monkeypatch.setenv("AGENTTEAMS_MATRIX_URL", "http://matrix")
     monkeypatch.setenv("AGENTTEAMS_WORKER_MATRIX_TOKEN", "test")
+    route = {"channel": "matrix", "target_session": "!source:test", "target_user": "@human:test"}
     args = {
         "role": "leader",
         "workspaceDir": str(tmp_path),
-        "action": "start_task",
-        "payload": {
-            "taskId": "main-a",
-            "teamId": "alpha",
-            "title": "Deliver a small feature",
-            "spec": "Preserve the original contract.",
-            "sourceRoomId": "!source:test",
-            "requester": "@human:test",
-            "replyRoute": {
-                "channel": "matrix",
-                "target_session": "!source:test",
-                "target_user": "@human:test",
-            },
-            "tasks": [
-                {
-                    "taskId": "analysis-a",
-                    "assignedTo": "@analyst:test",
-                    "spec": "Analyze.",
-                },
-                {
-                    "taskId": "dev-a",
-                    "assignedTo": "@dev:test",
-                    "spec": "Implement.",
-                    "dependsOn": ["analysis-a"],
-                },
-            ],
-        },
+        "action": "advance_task",
+        "payload": {"mainTaskId": "main-a", "replyRoute": route},
     }
+    server._write_json(tmp_path / "shared/tasks/main-a/meta.json", {
+        "task_id": "main-a", "task_kind": "main", "status": "planned",
+        "team_id": "alpha", "room_id": "!main-a:test", "source_room_id": "!source:test",
+        "requester": "@human:test", "reply_route": route,
+        "plan_type": "dag", "dispatch_mode": "automatic",
+        "tasks": [
+            {"task_id": "analysis-a", "parent_task_id": "main-a", "task_kind": "execution",
+             "title": "Analyze", "assigned_to": "@analyst:test", "status": "planned", "depends_on": [],
+             "spec": "# Original request\nPreserve the original contract.\n\n# Your assignment\nAnalyze."},
+            {"task_id": "dev-a", "parent_task_id": "main-a", "task_kind": "execution",
+             "title": "Develop", "assigned_to": "@dev:test", "status": "planned", "depends_on": ["analysis-a"],
+             "spec": "Implement."},
+        ],
+    })
     return args, calls
 
 
@@ -97,7 +104,7 @@ def test_native_completion_schema_advertises_the_required_report():
     assert "complete_task" in properties["report"]["description"]
 
 
-def test_main_task_starts_without_any_project(plan):
+def test_existing_main_task_advances_without_any_project(plan):
     args, rooms = plan
     result = invoke(args)
     assert result["ok"], json.dumps(result, ensure_ascii=False)
@@ -118,23 +125,34 @@ def test_main_task_starts_without_any_project(plan):
         in (root / "tasks/analysis-a/spec.md").read_text()
     )
     assert not (root / "tasks/dev-a/meta.json").exists()
-    assert rooms[0]["payload"]["taskId"] == "main-a"
+    assert not rooms
 
 
-def test_leader_plans_the_existing_pending_main_task(plan):
-    args, _ = plan
-    root = Path(args["workspaceDir"]) / "shared/tasks/main-a"
-    root.mkdir(parents=True)
-    original = {"task_id": "main-a", "task_kind": "main", "status": "planned",
-                "spec": args["payload"]["spec"], "tasks": [], "created_at": "2026-11-17T00:00:00Z",
-                "source_room_id": "!source:test", "requester": "@human:test", "reply_route": args["payload"]["replyRoute"]}
-    (root / "meta.json").write_text(json.dumps(original))
-    result = invoke(args)
-    assert result["ok"], result
-    main = json.loads((root / "meta.json").read_text())
-    assert main["created_at"] == original["created_at"]
-    assert main["status"] == "assigned"
-    assert len(main["tasks"]) == 2
+@pytest.mark.parametrize("role", ["leader", "worker", "remote-member", "manager"])
+def test_only_task_is_discovered_by_default(plan, monkeypatch, role):
+    monkeypatch.setenv("AGENTTEAMS_AGENT_ROLE", role)
+    monkeypatch.delenv("AGENTTEAMS_LEGACY_TASKFLOW", raising=False)
+    names = {tool["name"] for tool in server.list_tools()}
+    assert "task" in names and "taskflow" not in names
+    monkeypatch.setenv("AGENTTEAMS_LEGACY_TASKFLOW", "1")
+    legacy = [tool for tool in server.list_tools() if tool["name"] == "taskflow"]
+    assert bool(legacy) == (role != "manager")
+    if legacy:
+        assert "start_task" not in legacy[0]["inputSchema"]["properties"]["action"]["enum"]
+
+
+@pytest.mark.parametrize("task_id", ["main-a", "new-request"])
+def test_retired_creation_cannot_overwrite_existing_or_create_new_tasks(plan, task_id, monkeypatch):
+    args, rooms = plan
+    monkeypatch.setenv("AGENTTEAMS_LEGACY_TASKFLOW", "1")
+    root = Path(args["workspaceDir"]) / "shared/tasks"
+    before = (root / "main-a/meta.json").read_bytes()
+    result = invoke({**args, "action": "start_task",
+                     "payload": {"taskId": task_id, "spec": "new work", "tasks": [
+                         {"taskId": "child", "spec": "work", "assignedTo": "@dev:test"}]}})
+    assert not result["ok"] and "retired" in result["error"]
+    assert not rooms and sorted(p.name for p in root.iterdir()) == ["main-a"]
+    assert (root / "main-a/meta.json").read_bytes() == before
 
 
 def test_main_task_retry_preserves_assignments_and_uses_same_room(plan):
@@ -143,10 +161,8 @@ def test_main_task_retry_preserves_assignments_and_uses_same_room(plan):
     root = Path(args["workspaceDir"]) / "shared/tasks"
     before = (root / "analysis-a/meta.json").read_bytes()
     result = invoke(args)
-    assert result["ok"] and result["reused"], result
-    assert len(rooms) == 1 and (root / "analysis-a/meta.json").read_bytes() == before
-    args["payload"]["spec"] = "A different request"
-    assert not invoke(args)["ok"]
+    assert result["ok"] and not result["assignments"], result
+    assert not rooms and (root / "analysis-a/meta.json").read_bytes() == before
 
 
 def test_main_task_cannot_close_with_unaccepted_children(plan):
@@ -226,58 +242,24 @@ def test_completed_main_retries_project_sync_without_resending(plan, monkeypatch
 
 def test_two_main_tasks_in_one_project_have_separate_rooms_and_lifecycles(plan):
     args, rooms = plan
-    project = Path(args["workspaceDir"]) / "shared/projects/p/meta.json"
-    project.parent.mkdir(parents=True)
-    project.write_text(
-        json.dumps(
-            {
-                "project_id": "p",
-                "title": "Shared project",
-                "status": "active",
-                "tasks": [],
-            }
-        )
-    )
-    args["payload"]["projectId"] = "p"
-    assert invoke(args)["ok"]
-    second = {
-        **args,
-        "payload": {
-            **args["payload"],
-            "taskId": "main-b",
-            "tasks": [
-                {
-                    "taskId": "dev-b",
-                    "assignedTo": "@dev:test",
-                    "spec": "Independent task.",
-                }
-            ],
-        },
-    }
-    assert invoke(second)["ok"]
     root = Path(args["workspaceDir"]) / "shared/tasks"
-    a, b = [
-        json.loads((root / t / "meta.json").read_text()) for t in ("main-a", "main-b")
-    ]
-    assert a["project_id"] == b["project_id"] == "p"
-    assert a["room_id"] != b["room_id"]
-    assert {n["task_id"] for n in json.loads(project.read_text())["tasks"]} == {
-        "main-a",
-        "main-b",
-    }
-    assert len(rooms) == 2
-
-
-@pytest.mark.parametrize("mutation", ["cycle", "cross-main", "worker"])
-def test_invalid_task_plan_has_no_effects(plan, mutation):
-    args, rooms = plan
-    if mutation == "cycle":
-        args["payload"]["tasks"][0]["dependsOn"] = ["dev-a"]
-    if mutation == "cross-main":
-        args["payload"]["tasks"][0]["parentTaskId"] = "another-main"
-    if mutation == "worker":
-        args["role"] = "worker"
-    assert not invoke(args)["ok"] and not rooms
+    saved = json.loads((root / "main-a/meta.json").read_text())
+    saved["project_id"] = "p"
+    server._write_json(root / "main-a/meta.json", saved)
+    second = {**saved, "task_id": "main-b", "room_id": "!main-b:test",
+              "tasks": [{**saved["tasks"][0], "task_id": "dev-b", "parent_task_id": "main-b"}]}
+    server._write_json(root / "main-b/meta.json", second)
+    project = root.parent / "projects/p/meta.json"
+    server._write_json(project, {"project_id": "p", "status": "active",
+                                 "tasks": [{"task_id": "main-a"}, {"task_id": "main-b"}]})
+    before = project.read_bytes()
+    assert invoke(args)["ok"]
+    assert json.loads((root / "main-b/meta.json").read_text()) == second
+    assert invoke({**args, "payload": {"mainTaskId": "main-b"}})["ok"]
+    for child, main in (("analysis-a", "main-a"), ("dev-b", "main-b")):
+        assert json.loads((root / child / "meta.json").read_text())["main_task_id"] == main
+        assert json.loads((root / main / "meta.json").read_text())["room_id"] == f"!{main}:test"
+    assert not rooms and project.read_bytes() == before
 
 
 @pytest.mark.parametrize("scenario", ["race", "interrupted", "cancelled", "healthy"])
@@ -497,15 +479,14 @@ def test_assignment_retry_requires_a_durable_child_before_skipping(plan, monkeyp
     monkeypatch.setattr(server, "_pull_task", pull)
     monkeypatch.setattr(server, "_sync_task", sync)
     monkeypatch.setattr(server, "_send_delegate_notification", send)
+    remote["main-a"] = json.loads(path(args, "main-a").read_text())
     first = invoke(args)
     assert first["ok"] == (failure == "none")
     if failure != "none":
-        assert first["dispatch"]["retryable"]
+        assert first["retryable"]
         assert remote["main-a"]["tasks"][0]["status"] == "planned"
     for attempt in range(3):
         cold = {**args, "workspaceDir": str(tmp_path / f"retry-{attempt}")}
-        if attempt != 1:
-            cold.update(action="advance_task", payload={"mainTaskId": "main-a"})
         retry = invoke(cold)
         assert retry["ok"] == (failure != "persistent")
     assert set(notifications) == {remote["analysis-a"]["notifyTxn"]}

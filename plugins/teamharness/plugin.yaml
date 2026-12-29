@@ -74,7 +74,7 @@ mcp:
         - filesync
         - artifact
         - projectflow
-        - taskflow
+        - task
 adapters: []
 package:
   include:

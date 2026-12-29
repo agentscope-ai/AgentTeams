@@ -256,9 +256,14 @@ def _runtime_identity() -> str:
 def _visible_tool_names() -> list[str]:
     if _runtime_role() == "manager":
         return [name for name in TOOL_NAMES if name in {"health", "message", "filesync", "artifact", "task"}]
+    # Older clients can still drain persisted assignments through tools/call.
+    # Opt in to schema discovery only for the compatibility stdio session.
+    hidden = set()
     if _message_tool_blocked_for_runtime_role():
-        return [name for name in TOOL_NAMES if name != "message"]
-    return list(TOOL_NAMES)
+        hidden.add("message")
+    if os.getenv("AGENTTEAMS_LEGACY_TASKFLOW") != "1":
+        hidden.add("taskflow")
+    return [name for name in TOOL_NAMES if name not in hidden]
 
 def _message_tool_blocked_for_runtime_role() -> bool:
     return _runtime_role() in MESSAGE_TOOL_BLOCKED_ROLES

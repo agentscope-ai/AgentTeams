@@ -19,10 +19,18 @@ through the supported stdio client. This does not need an external MCP config:
 ```bash
 mcporter list --stdio python3 --stdio-arg /opt/agentteams/plugins/teamharness/mcp/server.py --json
 mcporter call --stdio python3 --stdio-arg /opt/agentteams/plugins/teamharness/mcp/server.py health --output json
-mcporter call --stdio python3 --stdio-arg /opt/agentteams/plugins/teamharness/mcp/server.py taskflow --args '{"action":"check_task","payload":{"taskId":"your-assigned-task"}}'
+mcporter call --stdio python3 --stdio-arg /opt/agentteams/plugins/teamharness/mcp/server.py task --args '{"action":"get","taskId":"your-assigned-task"}'
 ```
 
-Use the discovered taskflow schema for start/ACK/submit/accept/complete actions.
+Only for an existing legacy assignment or Project node, enable compatibility
+discovery for this single stdio process. You cannot create a legacy main task.
+As Leader, inspect an existing assignment with the example below. As Worker,
+use `ack_task` for your verified assignment if you lack a synchronized receipt.
+
+```bash
+AGENTTEAMS_LEGACY_TASKFLOW=1 mcporter call --stdio python3 --stdio-arg /opt/agentteams/plugins/teamharness/mcp/server.py taskflow --args '{"action":"check_task","payload":{"taskId":"your-assigned-task"}}'
+```
+
 Your runtime supplies its scope and credentials; do not import implementation
 modules or create credentials to bypass MCP.
 

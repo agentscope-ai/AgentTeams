@@ -38,7 +38,7 @@ python_test = <<~PY
       "params": {},
   })["result"]["tools"]
   names = [tool["name"] for tool in tools]
-  expected = ["health", "message", "roomflow", "filesync", "artifact", "projectflow", "taskflow", "build_review_context", "task"]
+  expected = ["health", "message", "roomflow", "filesync", "artifact", "projectflow", "build_review_context", "task"]
   if names != expected:
       raise AssertionError(f"unexpected tools: {names!r}")
 

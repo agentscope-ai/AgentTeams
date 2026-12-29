@@ -1,12 +1,12 @@
 ---
 name: teamharness-task-delegation
-description: "Use when you act as Leader to turn ready Quick Task or Project Work state into Worker task instructions, send assignment messages, check submitted results, and define completion/blocker report contracts. Do not use to create projects, create rooms, or execute Worker tasks."
+description: "Use as Leader only to resume an existing legacy plan or delegate and check explicit Project nodes. Use the common Task skill for managed work."
 ---
 
 # Task Delegation
 
-Use this skill when acting as Leader to create main-Task execution specs or explicit Project task specs, send
-assignment messages, and check submitted Worker results.
+Load `mcporter` for compatibility calls on verified legacy or Project assignments.
+For managed tasks, use `teamharness-task-management`.
 
 Each delegated task should have a task id, owner, scope, expected deliverables,
 acceptance criteria, and blocker reporting path. Write task instructions to the
@@ -24,13 +24,11 @@ Use this skill for:
 - checking a submitted Worker result
 - routing task assignment and completion messages
 
-Use `teamharness-project-management` for the combined taskflow start_task
-operation, main-task acceptance and final reporting. Create a Project only when
-the user explicitly requests one; ordinary team tasks never require a Project.
+Use `teamharness-project-management` for legacy acceptance and final reporting.
 
 ## Delegate Only Ready Execution Tasks
 
-Normally start_task and acceptance dispatch ready execution specs for you.
+Existing automatic plans dispatch ready execution specs for you.
 Do not send duplicate assignments. For a main-task plan, delegate_task carries
 mainTaskId and taskId; a coordinating parent is never executable. Dependencies
 must be accepted, not merely submitted. Existing Project DAG and Loop plans

@@ -22,40 +22,17 @@ These commands use your Controller identity. You cannot archive private chats,
 ordinary groups or Team rooms, and your Leader role cannot delete task rooms.
 Keep historical messages available through the existing conversation history.
 
-## Default: one main Task, executable subtasks
+## Existing legacy plans
 
 Answer ordinary direct replies without creating durable Task or Project state.
+For ordinary team work, use `teamharness-task-management` and the `task` tool.
+Reuse the registered main Task ID and original request with `plan`. Only create
+a Project when the user explicitly requests one.
 
-For ordinary team work, use `taskflow start_task`. Do not create a Project,
-including a hidden or temporary one. Only create a Project when the user
-explicitly requests one. Automatic cross-team Project creation is future work;
-do not infer that authorization from task complexity or member count.
-
-If the Manager registered a main task, reuse its ID and unchanged original
-spec. When the requester assigns work directly to you without a registered
-main task, choose a stable task ID and use the original request as the spec.
-In both cases pass the execution subtasks, owners, dependencies, and requester
-route to `start_task`. Successful dispatch makes the main task assigned;
-only a Worker's durable ACK makes it in progress.
-
-A main Task owns the original request, execution plan, task room, source reply
-route and final report. Each subtask is independently executable by one Worker.
-`parent_task_id` records parentage; `dependsOn` records execution prerequisites.
-Project membership is optional: `projectId` on start_task may reference an
-existing Project. Only the main Task is linked into that Project. Never close
-or wait for unrelated main tasks in the same Project when finishing this one.
-
-Call `taskflow` with role leader and an object payload:
-
-```json
-{"action":"start_task","payload":{"taskId":"delivery-001","title":"Bounded delivery","spec":"The complete original request and acceptance criteria.","sourceRoomId":"!source:matrix.local","requester":"@requester:matrix.local","tasks":[{"taskId":"delivery-001-analysis","assignedTo":"@analyst:matrix.local","spec":"Record the requested behavior and acceptance cases."},{"taskId":"delivery-001-implementation","assignedTo":"@developer:matrix.local","dependsOn":["delivery-001-analysis"],"spec":"Implement the accepted contract and submit actual verification evidence."}]}}
-```
-
-This single call validates the plan, creates/reuses the main Task room, saves
-all execution specs and dispatches ready subtasks. End after successful dispatch;
-do not poll or send duplicate assignments. Exact retries preserve the room and
-accepted work. Later specs must have their actual owners and contracts; resolve
-material ambiguities with the user instead of inventing a plan.
+If you need to finish an existing legacy plan or a Project node, load
+`mcporter` for compatibility calls. Preserve the original main Task ID, room,
+ownership, requester route and accepted work. Use `advance_task` only to
+dispatch ready nodes already persisted in that legacy plan.
 
 On `task_submitted`, use your runtime-prepared check_task receipt, review the
 exact submission, and call `taskflow accept_task_result` with
@@ -132,7 +109,7 @@ JSON string.
 ## Explicit Project work only
 
 Use these creation operations only when the user explicitly requested a Project.
-Ordinary team tasks use start_task above, even when they have multiple members.
+Ordinary team tasks use the common Task tool, even when they have multiple members.
 
 When API coordination is enabled and every execution task can be specified up
 front, set `dispatchMode: "automatic"` on `start_project` and include `spec` and
@@ -251,7 +228,7 @@ value when `replyRoute` is not provided.
 
 Use `create_quick_project` only for an explicitly requested single-node Project
 after a manual handoff to its Matrix Task room. For an ordinary Task request,
-use `taskflow start_task`. This legacy Project action is a shortcut for:
+use the common `task` tool. This legacy Project action is a shortcut for:
 
 ```text
 create_project + plan single-node DAG + assigned task spec

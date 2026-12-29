@@ -1,4 +1,4 @@
-"""Finite collaboration plans belong to main Tasks; Project is optional membership."""
+"""Drain already persisted legacy plans. New plans use the Task API."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from mcp.common.config import _runtime_team_name
 from mcp.common.io import _atomic_write_text, _read_json, _utc_timestamp
 from mcp.common.paths import _task_dir, _task_state_path, _project_state_path
 from mcp.common.payload import _safe_id
-from mcp.project.state import _normalize_tasks, _validate_task_graph, _ready_nodes
+from mcp.project.state import _ready_nodes
 
 
 def _load_main_plan(arguments: dict[str, Any], main_id: str) -> dict[str, Any]:
@@ -20,6 +20,8 @@ def _load_main_plan(arguments: dict[str, Any], main_id: str) -> dict[str, Any]:
     main = _load_authoritative_task(arguments, main_id)
     if main.get("task_kind") != "main" or main.get("task_id") != main_id:
         raise ValueError("mainTaskId must identify an existing coordinating main task")
+    if "task_plan" in main or main.get("task_plan_id"):
+        raise ValueError("Controller-managed plan: use the Task tool")
     return main
 
 
@@ -176,203 +178,6 @@ def _advance_main_task(
     return {"ok": True, "assignments": assignments}
 
 
-def _start_task(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
-    main_id = _safe_id(payload.get("taskId"), "taskId")
-    project_id = str(payload.get("projectId") or "")
-    if project_id:
-        project_id = _safe_id(project_id, "projectId")
-        if not refs.resolve("_pull_project")(arguments, project_id):
-            raise ValueError("cannot read optional project membership (retry)")
-        project = _read_json(_project_state_path(arguments, project_id))
-        if not project or project.get("status") not in {"active", "running"}:
-            raise ValueError(
-                "projectId must identify an existing active Project; start_task never creates Projects"
-            )
-    spec = payload.get("spec")
-    if not isinstance(spec, str) or not spec.strip():
-        raise ValueError("start_task requires the original request in spec")
-    raw = payload.get("tasks")
-    if (
-        not isinstance(raw, list)
-        or not raw
-        or any(not isinstance(n, dict) for n in raw)
-    ):
-        raise ValueError("start_task requires execution subtasks in tasks")
-    if any(n.get("task_kind", n.get("taskKind", "execution")) != "execution" for n in raw):
-        raise ValueError("a coordinating main task cannot be an execution subtask")
-    nodes = _normalize_tasks(raw, {})
-    # The first version supports one coordinating main with execution leaves.
-    # Parentage and dependency are separate, not inferred from the DAG edges.
-    for node in nodes:
-        if node["task_id"] == main_id or node.get("parent_task_id", main_id) != main_id:
-            raise ValueError("every execution task must belong to this main task")
-        if (
-            not node.get("assigned_to")
-            or not node.get("spec")
-            or node["status"] != "planned"
-        ):
-            raise ValueError(
-                "every execution task requires spec, assignedTo and initial planned status"
-            )
-        node.pop("parent_task_id", None)
-    _validate_task_graph(nodes)
-    for node in nodes:
-        node["parent_task_id"] = main_id
-        node["task_kind"] = "execution"
-        node["spec"] = (
-            "# Original request\n"
-            + spec.strip()
-            + "\n\n# Your assignment\n"
-            + node["spec"]
-        )
-    if os.getenv("TEAMHARNESS_COORDINATION_URL"):
-        from mcp.transport.coordination import native_team_members
-
-        members = native_team_members(
-            str(payload.get("teamId") or _runtime_team_name())
-        )
-        eligible = {
-            v
-            for m in members
-            if m.get("nativeCoordinationSupported") is True
-            for v in (m.get("name"), m.get("matrixUserID"))
-            if v
-        }
-        if any(n["assigned_to"] not in eligible for n in nodes):
-            raise ValueError(
-                "native coordination is unavailable for one or more assignees"
-            )
-    from mcp.artifact.sync import _load_authoritative_task_optional
-
-    existing = _load_authoritative_task_optional(arguments, main_id)
-    pending = bool(existing and existing.get("status") == "planned" and not existing.get("tasks"))
-    if pending and existing.get("spec") != spec:
-        raise ValueError("planning must preserve the original assigned request")
-    if existing and not pending:
-
-        def shape(items):
-            return [
-                {
-                    k: n.get(k)
-                    for k in (
-                        "task_id",
-                        "title",
-                        "assigned_to",
-                        "depends_on",
-                        "parent_task_id",
-                        "spec",
-                    )
-                }
-                for n in items
-            ]
-
-        if (
-            existing.get("task_kind") != "main"
-            or shape(existing.get("tasks", [])) != shape(nodes)
-            or existing.get("project_id", "") != project_id
-            or existing.get("requester", "") != payload.get("requester", "")
-            or existing.get("source_room_id", "") != payload.get("sourceRoomId", "")
-            or existing.get("reply_route", {}) != payload.get("replyRoute", {})
-        ):
-            raise ValueError(
-                "start_task retry must preserve the original plan, membership and requester"
-            )
-        main = existing
-    else:
-        for node in nodes:
-            if (
-                _load_authoritative_task_optional(arguments, node["task_id"])
-                is not None
-            ):
-                raise ValueError("subtask ID already exists: " + node["task_id"])
-        from mcp.room.matrix import _assignee_matrix_id
-
-        invite = list(
-            dict.fromkeys(_assignee_matrix_id(n["assigned_to"]) for n in nodes)
-        )
-        if "" in invite:
-            raise ValueError("assignedTo must resolve to a full Matrix identity")
-        # Room identity is the main Task, even when an optional Project exists.
-        room = refs.resolve("_roomflow")(
-            {
-                **arguments,
-                "action": "create_task_room",
-                "payload": {
-                    **payload,
-                    "projectId": "",
-                    "taskId": main_id,
-                    "invite": invite,
-                },
-            }
-        )
-        if not room.get("ok"):
-            return room
-        main = {
-            **(existing or {}),
-            "task_id": main_id,
-            "task_kind": "main",
-            "title": (existing or {}).get("title") or payload.get("title") or main_id,
-            "team_id": payload.get("teamId") or _runtime_team_name(),
-            "status": "planned",
-            "assigned_to": (existing or {}).get("assigned_to") or refs.resolve("_runtime_identity")(),
-            "project_id": project_id,
-            "plan_type": "dag",
-            "dispatch_mode": "automatic",
-            "room_id": room["roomId"],
-            "source_room_id": (existing or {}).get("source_room_id") or payload.get("sourceRoomId", ""),
-            "requester": (existing or {}).get("requester") or payload.get("requester", ""),
-            "reply_route": (existing or {}).get("reply_route") or payload.get("replyRoute", {}),
-            "requester_reply_route": (existing or {}).get("requester_reply_route") or payload.get("requesterReplyRoute", {}),
-            "created_at": (existing or {}).get("created_at") or _utc_timestamp(),
-            "tasks": nodes,
-            "spec_path": f"shared/tasks/{main_id}/spec.md",
-        }
-        directory = _task_dir(arguments, main_id)
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "spec.md").write_text(spec.strip() + "\n", encoding="utf-8")
-        refs.resolve("_write_task")(arguments, main)
-        if not refs.resolve("_sync_task")(arguments, main_id):
-            return {
-                "ok": False,
-                "retryable": True,
-                "error": "main task could not be synchronized; no assignments sent",
-            }
-    if project_id:
-        # Only the main task belongs in the optional Project's aggregation.
-        if not refs.resolve("_pull_project")(arguments, project_id):
-            raise ValueError("cannot refresh optional project membership (retry)")
-        project = _read_json(_project_state_path(arguments, project_id))
-        if not any(n.get("task_id") == main_id for n in project.get("tasks", [])):
-            project.setdefault("tasks", []).append(
-                {
-                    "task_id": main_id,
-                    "title": main["title"],
-                    "status": main["status"],
-                    "depends_on": [],
-                }
-            )
-            refs.resolve("_write_json")(
-                _project_state_path(arguments, project_id), project
-            )
-            if not refs.resolve("_sync_project")(arguments, project_id):
-                raise ValueError("optional project membership sync failed (retry)")
-    dispatch = _advance_main_task(arguments, main)
-    saved = _read_json(_task_state_path(arguments, main_id))
-    receipt = {
-        **saved,
-        "tasks": [{k: v for k, v in n.items() if k != "spec"} for n in saved["tasks"]],
-    }
-    return {
-        "ok": dispatch["ok"],
-        "tool": "taskflow",
-        "action": "start_task",
-        "task": receipt,
-        "roomId": main["room_id"],
-        "reused": bool(existing),
-        "dispatch": dispatch,
-    }
-
-
 def _complete_task(
     arguments: dict[str, Any], payload: dict[str, Any]
 ) -> dict[str, Any]:
@@ -479,8 +284,6 @@ def _main_task_action(
     if refs.resolve("_role")(arguments) != "leader":
         raise ValueError("main task orchestration requires leader role")
     action = arguments["action"]
-    if action == "start_task":
-        return _start_task(arguments, payload)
     if action == "complete_task":
         return _complete_task(arguments, payload)
     main_id = _safe_id(payload.get("mainTaskId"), "mainTaskId")

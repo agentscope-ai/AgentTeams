@@ -1,9 +1,11 @@
 ---
 name: teamharness-task-execution
-description: "Use when you act as Worker: receive TASK_ASSIGNED, acknowledge the task, work inside shared/tasks/{task-id}/, submit with taskflow submit_task, publish deliverables through submit_task, and report TASK_COMPLETED or blockers in the Task room."
+description: "Use only to finish a verified legacy or Project assignment. For managed work use the common Task protocol."
 ---
 
-# Task Execution
+# Legacy Task Execution
+
+Load `mcporter` for compatibility calls. Never use this path for `task/v1`.
 
 Use this skill when executing assigned work as a Worker, remote member, or
 Leader executing your own subtask. Keep your runtime identity; acknowledge

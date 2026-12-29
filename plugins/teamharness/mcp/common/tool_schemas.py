@@ -557,7 +557,6 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "action": {
                     "type": "string",
                     "enum": [
-                        "start_task",
                         "advance_task",
                         "accept_task_result",
                         "complete_task",
@@ -625,7 +624,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "spec": {
                     "type": "string",
-                    "description": "Original request for start_task; execution contract for delegate_task.",
+                    "description": "Execution contract for delegate_task on an existing plan.",
                 },
                 "summary": {
                     "type": "string",

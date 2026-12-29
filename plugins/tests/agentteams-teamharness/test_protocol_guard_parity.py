@@ -927,6 +927,10 @@ def test_r5_parity_absorbing_matrix(
     # create (stall 0) + re-requests 1, 2, 3.
     created = _request_attention(tmp_path, kind=kind, question="Ask?")
     assert created["ok"] is True
+    # Match the source-tree legacy fixture. Modern confirmation IDs deduplicate retries.
+    legacy = _task_meta(tmp_path)
+    legacy["attention"][0].pop("confirmation_id")
+    server._write_task({"workspaceDir": str(tmp_path)}, legacy)
     _request_attention(tmp_path, kind=kind)
     _request_attention(tmp_path, kind=kind)
     frozen = _request_attention(tmp_path, kind=kind)

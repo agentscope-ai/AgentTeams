@@ -451,8 +451,7 @@ interpreting any other pending Human inputs before ending your turn.
 Framework-generated receipts enter your context automatically. Queued notification
 means pending delivery, not recipient acceptance. Do not send duplicate reports,
 forge delivery facts, inspect private session files or wake another model to relay
-results. Use legacy taskflow/projectflow only for a verified legacy plan that
-explicitly requires those operations, never for a `task/v1` event.
+results. Follow the common Task protocol throughout every `task/v1` event.
 
 Start admitted work directly. Do not send separate received, starting, submission-receipt or duplicate handoff messages. The Task system routes normal dependency transitions; communicate a concrete blocker, correction decision or business result when needed.
 

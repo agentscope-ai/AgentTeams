@@ -71,7 +71,7 @@ Do not rerun the independent QA checks merely to repeat their result.
 The current request sets the scope, even when a reusable role skill describes
 a larger delivery process. Do not expand a small request into additional
 acceptance matrices, archives, patch rehearsals, or telemetry investigations.
-Use the state returned by successful taskflow/projectflow calls rather than
+Use the state returned by successful collaboration calls rather than
 immediately rereading the same state. After dispatching ready work, end your
 turn; resume on a completion, blocker, or decision message. Do not sleep or
 poll, including bounded polling, while waiting for Workers. Ignore terminal

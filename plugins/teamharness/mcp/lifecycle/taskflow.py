@@ -416,7 +416,9 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             from mcp.common.config import _runtime_team_name
             result = Recovery().checkpoint(task_id, _runtime_team_name(), checkpoint)
             return {"ok": True, "tool": "taskflow", "action": action, "synced": True, **result}
-        if action in {"start_task", "advance_task", "complete_task", "accept_task_result"}:
+        if action == "start_task":
+            raise ValueError("start_task retired: use task create for a new request or task plan on the registered main Task")
+        if action in {"advance_task", "complete_task", "accept_task_result"}:
             from .plans import _main_task_action
             return _main_task_action(arguments, payload)
         # the lifecycle write API read-before-read: taskflow has no create action; every
@@ -478,6 +480,8 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("delegate subtasks instead of their coordinating parent task")
             nodes = project.get("tasks", []) + (project.get("loop", {}).get("tasks", []) if isinstance(project.get("loop"), dict) else [])
             by_id = {node.get("task_id"): node for node in nodes}
+            if not main_task_id and (not project or project.get("project_id") != project_id):
+                raise ValueError("delegate_task requires an existing Project or legacy plan")
             blocked_by = [dep for dep in by_id.get(task_id, {}).get("depends_on", []) if by_id.get(dep, {}).get("status") != "completed"]
             # Loop readiness is iteration-aware; retain its existing dispatch
             # protocol rather than applying the finite-DAG status shortcut.

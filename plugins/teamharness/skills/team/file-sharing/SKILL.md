@@ -37,7 +37,8 @@ mention the `shared/...` artifact paths and say they are available from the
 shared workspace or platform object-storage view. Do not tell the requester to
 open a chat file card unless the file was actually published to a Matrix room.
 
-For important task outputs, write the files under `shared/tasks/{task-id}/` and
+For managed Tasks, submit output-relative files with `task submit`.
+Only for legacy assignments, write files under `shared/tasks/{task-id}/` and
 list them in `taskflow submit_task` `deliverables`. Worker task deliverables
 must not include `shared/projects/...` paths. For important project reports,
 the Leader writes `shared/projects/{project-id}/result.md` from accepted

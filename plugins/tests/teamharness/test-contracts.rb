@@ -175,7 +175,7 @@ assert(team_prompt.include?("teamharness-communication") && team_prompt.include?
 worker_prompt = read(plugin_root / agent_prompts.fetch("worker"))
 assert(worker_prompt.include?("NO_REPLY") && worker_prompt.include?("ping-pong"), "worker prompt must suppress ping-pong")
 assert(worker_prompt.include?("Direct Checks"), "worker prompt must define direct checks")
-assert(worker_prompt.include?("Do not use taskflow"), "worker prompt must avoid taskflow for direct checks")
+assert(!worker_prompt.include?("taskflow"), "worker prompt must avoid taskflow for direct checks")
 remote_prompt = read(plugin_root / agent_prompts.fetch("remoteMember"))
 assert(
   remote_prompt.include?("not") && remote_prompt.include?("AgentTeams-managed Worker"),
@@ -275,7 +275,7 @@ assert(roomflow_skill.include?("TASK：<projectId>"), "roomflow skill must docum
 assert(normalized(roomflow_skill).include?("Different projects from the same DingTalk group or same person still get different task rooms"), "roomflow skill must document project-scoped task-room reuse")
 assert(coordination_skill.include?("Choose Loop"), "coordination skill must retain Loop mode")
 assert(coordination_skill.include?("Do not pre-expand repeated Loop rounds"), "coordination skill must avoid flattening Loop into a large DAG")
-assert(project_skill.include?("taskflow start_task") && normalized(project_skill).include?('Use `create_quick_project` only for an explicitly requested single-node Project'), "project skill must reserve the legacy quick action for explicit Projects")
+assert(!project_skill.include?("start_task") && normalized(project_skill).include?('Use `create_quick_project` only for an explicitly requested single-node Project'), "project skill must reserve the legacy quick action for explicit Projects")
 assert(project_skill.include?("ordinary direct replies"), "project skill must exclude ordinary direct replies")
 assert(project_skill.include?("meta.json"), "project skill must use CoPaw meta.json state")
 assert(project_skill.include?("resolve_project"), "project skill must document project context resume")
@@ -305,7 +305,7 @@ assert(project_skill.include?("Task room coordination") && project_skill.include
 assert(!project_skill.include?("Loop planning, pause/resume/complete"), "project skill must not mark Loop planning as future")
 assert(delegation_skill.include?("ready project node"), "delegation skill must be scoped to ready project nodes")
 assert(delegation_skill.include?("ordinary conversation"), "delegation skill must not turn ordinary conversation into tasks")
-assert(delegation_skill.include?("start_task and acceptance dispatch ready execution specs") && delegation_skill.include?("Do not send duplicate assignments"), "delegation skill must avoid duplicate dispatch after automatic Task assignment")
+assert(!delegation_skill.include?("start_task") && delegation_skill.include?("Do not send duplicate assignments"), "delegation skill must avoid duplicate dispatch after automatic Task assignment")
 assert(delegation_skill.include?("automatically sends the") && delegation_skill.include?("Worker assignment notification with `m.mentions`"), "delegation skill must leave assignment notification to the task system")
 assert(delegation_skill.include?("`teamharness-roomflow` owns task-room creation"), "delegation skill must leave room setup details to roomflow")
 assert(!delegation_skill.include?("roomBindingScope: \"sender\""), "delegation skill must not duplicate roomflow sender binding details")
@@ -335,7 +335,7 @@ server = manifest.fetch("mcp").fetch("servers").fetch(0)
 assert(server.fetch("id") == "teamharness", "MCP server id must be teamharness")
 assert(server.fetch("transport") == "stdio", "TeamHarness MCP must use stdio")
 assert(
-  server.fetch("tools") == %w[health message roomflow filesync artifact projectflow taskflow],
+  server.fetch("tools") == %w[health message roomflow filesync artifact projectflow task],
   "unexpected MCP tools: #{server.fetch("tools").inspect}"
 )
 

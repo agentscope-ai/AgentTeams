@@ -71,7 +71,7 @@ mcp:
         - filesync
         - artifact
         - projectflow
-        - taskflow
+        - task
 adapters:
   - id: openclaw
     path: adapters/openclaw

@@ -1285,3 +1285,37 @@ func TestK8sStatus_ReadyCondition(t *testing.T) {
 		})
 	}
 }
+
+func TestK8sCreateCodexProfiles(t *testing.T) {
+	for _, rt := range []string{RuntimeCodex, RuntimeQwenPaw} {
+		b := newTestK8sBackend()
+		b.config.CodexAppArmorProfile = "agentteams-bwrap"
+		b.config.CodexSeccompProfile = "profiles/codex.json"
+		ctx := context.Background()
+		if _, err := b.Create(ctx, CreateRequest{Name: "alice", Runtime: rt}); err != nil {
+			t.Fatal(err)
+		}
+		pod, err := b.client.Pods("agentteams").Get(ctx, "agentteams-worker-alice", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc := pod.Spec.Containers[0].SecurityContext
+		if rt != RuntimeCodex {
+			if sc != nil && (sc.AppArmorProfile != nil || sc.SeccompProfile != nil) {
+				t.Fatal("profile leaked to another runtime")
+			}
+			continue
+		}
+		if sc == nil || sc.AppArmorProfile == nil || sc.AppArmorProfile.Type != corev1.AppArmorProfileTypeLocalhost || *sc.AppArmorProfile.LocalhostProfile != "agentteams-bwrap" || sc.SeccompProfile == nil || sc.SeccompProfile.Type != corev1.SeccompProfileTypeLocalhost || *sc.SeccompProfile.LocalhostProfile != "profiles/codex.json" {
+			t.Fatalf("bad security context: %+v", sc)
+		}
+	}
+}
+func TestCodexProfilesPreserveTemplate(t *testing.T) {
+	pod := &corev1.Pod{Spec: corev1.PodSpec{SecurityContext: &corev1.PodSecurityContext{SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}}, Containers: []corev1.Container{{Name: "sidecar"}, {Name: "worker", SecurityContext: &corev1.SecurityContext{AppArmorProfile: &corev1.AppArmorProfile{Type: corev1.AppArmorProfileTypeRuntimeDefault}}}}}}
+	applyCodexProfiles(pod, "example", "local.json")
+	sc := pod.Spec.Containers[1].SecurityContext
+	if pod.Spec.Containers[0].SecurityContext != nil || sc.AppArmorProfile.Type != corev1.AppArmorProfileTypeRuntimeDefault || sc.SeccompProfile != nil {
+		t.Fatal("replaced template or modified sidecar")
+	}
+}

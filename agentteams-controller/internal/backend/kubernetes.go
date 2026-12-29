@@ -27,6 +27,8 @@ const defaultK8sNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/n
 
 // K8sConfig holds Kubernetes backend configuration.
 type K8sConfig struct {
+	CodexAppArmorProfile   string
+	CodexSeccompProfile    string
 	QwenChatGPTImage       string
 	DSHChatGPTImage        string
 	QoderSubscriptionImage string
@@ -438,6 +440,9 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 		HostAliases:        buildHostAliases(req.ExtraHosts),
 	})
 
+	if req.Runtime == RuntimeCodex && req.DeployMode != v1beta1.DeployModeRemote {
+		applyCodexProfiles(pod, k.config.CodexAppArmorProfile, k.config.CodexSeccompProfile)
+	}
 	if req.Owner != nil {
 		if k.scheme == nil {
 			return nil, fmt.Errorf("kubernetes backend: scheme is required when CreateRequest.Owner is set")
@@ -893,4 +898,28 @@ func detectK8sNamespace() string {
 
 func boolPtr(v bool) *bool {
 	return &v
+}
+
+// Preserve explicit security policy at either level of the Pod template.
+// The controller accepts only names of profiles installed by node operators.
+func applyCodexProfiles(pod *corev1.Pod, armor, seccomp string) {
+	ps := pod.Spec.SecurityContext
+	for i := range pod.Spec.Containers {
+		c := &pod.Spec.Containers[i]
+		if c.Name != "worker" {
+			continue
+		}
+		sc := c.SecurityContext
+		if sc == nil {
+			sc = &corev1.SecurityContext{}
+		}
+		if armor != "" && sc.AppArmorProfile == nil && (ps == nil || ps.AppArmorProfile == nil) && pod.Annotations["container.apparmor.security.beta.kubernetes.io/worker"] == "" {
+			sc.AppArmorProfile = &corev1.AppArmorProfile{Type: corev1.AppArmorProfileTypeLocalhost, LocalhostProfile: &armor}
+			c.SecurityContext = sc
+		}
+		if seccomp != "" && sc.SeccompProfile == nil && (ps == nil || ps.SeccompProfile == nil) {
+			sc.SeccompProfile = &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeLocalhost, LocalhostProfile: &seccomp}
+			c.SecurityContext = sc
+		}
+	}
 }

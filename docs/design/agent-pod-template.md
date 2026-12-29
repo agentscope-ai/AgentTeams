@@ -114,3 +114,30 @@ default level will show one of:
 **RBAC**: The default Helm-installed controller `ClusterRole` already grants
 `get` on `configmaps`. For hand-rolled Deployments, ensure that verb is
 present.
+
+## Codex shell startup on Kubernetes
+
+A running agent Pod can still fail to start shell commands. Reproduce in
+each affected Manager and Worker with the same sandbox and a harmless command:
+
+```sh
+kubectl exec -n "$namespace" "$pod" -c worker -- codex sandbox -c 'sandbox_mode="workspace-write"' -- /bin/true
+```
+
+For namespace creation or proc mount permission errors, inspect the effective
+Pod and container security contexts, node user namespace support, container
+runtime and kernel audit denials. A message alone cannot identify the policy.
+The Docker startup path does not configure Kubernetes nodes.
+
+For local Codex agents, Helm accepts controller.codexAppArmorProfile (a loaded
+AppArmor profile name) and controller.codexSeccompProfile (a kubelet-relative
+seccomp file path). Both are optional and use Kubernetes Localhost profiles.
+Use only profiles vetted and installed on every eligible node. For example,
+the repository includes agentteams-controller/config/apparmor/agentteams-bwrap
+for evaluation on AppArmor nodes. It does not supply a universal seccomp
+policy. Missing profiles can prevent container startup. Check node and API
+support before enabling either setting.
+
+The settings apply on Pod creation. Explicit Pod or container policy in
+the overlay takes precedence. Recreate a test agent and rerun the probe
+before rolling out to other agents. Keep the Codex workspace sandbox enabled.

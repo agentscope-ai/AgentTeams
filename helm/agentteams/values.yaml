@@ -225,6 +225,9 @@ unifiedEntry:
 
 # ── Controller (CRD reconciler + worker lifecycle + gateway + credentials) ─
 controller:
+  # Preinstalled Localhost profiles for local Codex Manager and Worker Pods only.
+  codexAppArmorProfile: ""
+  codexSeccompProfile: ""
   assistantTopicAutoArchiveDays: 15  # 0 disables independent conversation archiving
   taskRoomAutoArchiveDays: 15  # 0 disables automatic archiving
   replicaCount: 1               # increase for HA with leader election

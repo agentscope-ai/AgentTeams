@@ -70,6 +70,8 @@ type secureInputSpec struct {
 
 type secureInput struct {
 	nativeBusy, started bool
+	persisted           bool
+	ConfirmedAt         time.Time `json:"confirmedAt,omitzero"`
 	secureInputSpec
 	ID             string    `json:"id"`
 	Target         string    `json:"target"`
@@ -81,6 +83,8 @@ type secureInput struct {
 	key            *rsa.PrivateKey
 	mcpTarget      secureMCPTarget
 	binding        inputBinding
+	loginTarget    nativeDestination
+	loginAttempt   uint64
 }
 
 type secureMCPTarget struct {
@@ -153,10 +157,11 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var binding inputBinding
+	var loginTarget nativeDestination
 	var endpoint string
 	if adapter := subscriptionFor(spec.Provider); adapter != nil {
 		var err error
-		binding, _, err = s.nativeTarget(r.Context(), spec)
+		binding, loginTarget, err = s.nativeTarget(r.Context(), spec)
 		if err != nil {
 			httputil.WriteError(w, 409, "select an existing compatible member")
 			return
@@ -270,6 +275,7 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 	req := &secureInput{secureInputSpec: spec, ID: id, Endpoint: endpoint, CredentialType: target.authType,
 		Status: "pending", ExpiresAt: time.Now().Add(ttl), key: key, mcpTarget: target}
 	req.binding = binding
+	req.loginTarget = loginTarget
 	req.Target = spec.Name
 	if spec.Field != "" {
 		req.Target += " · " + spec.Field
@@ -384,6 +390,9 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	req := s.entries[id]
 	if req == nil || !time.Now().Before(req.ExpiresAt) {
 		s.mu.Unlock()
+		if s.serveLoginReceipt(w, r, caller, id) {
+			return
+		}
 		httputil.WriteError(w, 410, "request expired")
 		return
 	}
@@ -396,13 +405,19 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" {
 		view := *req
 		s.mu.Unlock()
+		if err := s.saveLoginReceipt(r.Context(), view); err != nil {
+			httputil.WriteError(w, 503, "login receipt unavailable")
+			return
+		}
 		if recipient && view.key != nil {
 			view.PublicKey, _ = x509.MarshalPKIXPublicKey(&view.key.PublicKey)
 		}
 		httputil.WriteJSON(w, 200, view)
 		return
 	}
-	if nativeInput(req.Provider) && req.Status == "pending" {
+	// The watcher can settle a ticket just before the returning client checks
+	// status. Allow a live read on the original ticket until its deadline.
+	if nativeInput(req.Provider) && (req.Status == "pending" || (req.deviceLogin() && req.Status == "saved" && action == "status")) {
 		if req.nativeBusy {
 			s.mu.Unlock()
 			httputil.WriteError(w, 409, "login operation in progress")
@@ -439,7 +454,7 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if mutate {
 				req.nativeBusy = true
 			}
-			if action == "start" {
+			if action == "start" && !req.deviceLogin() {
 				req.started = true
 			}
 			view := *req
@@ -456,7 +471,12 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if mutate {
 				req.nativeBusy = false
 			}
-			if err == nil && (action == "cancel" || action == "logout" || result.Authenticated) {
+			if err == nil && action == "start" && req.deviceLogin() {
+				req.loginAttempt++
+				req.started = true
+			} else if err == nil && action == "status" && result.Authenticated && req.deviceLogin() {
+				req.confirmDeviceLogin(view)
+			} else if err == nil && (action == "cancel" || action == "logout" || result.Authenticated) {
 				req.started = false
 			}
 			if err == nil && action == "cancel" {
@@ -470,6 +490,11 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				httputil.WriteError(w, 410, "request expired")
 			} else if err != nil {
 				httputil.WriteError(w, 409, "native login unavailable")
+			} else if action == "start" && view.deviceLogin() && view.started {
+				s.watchDeviceLogin(id, view.loginAttempt, s.nativeAction)
+				httputil.WriteJSON(w, 200, result)
+			} else if saveErr := s.saveLoginReceipt(ctx, view); saveErr != nil {
+				httputil.WriteError(w, 503, "login receipt unavailable")
 			} else if action == "cancel" {
 				httputil.WriteJSON(w, 200, view)
 			} else {
@@ -606,4 +631,14 @@ func (s *secureInputs) expireLogin(id string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	_, _ = s.nativeAction(ctx, &view, "cancel", "")
+}
+
+// Called under the ticket lock after a status read outside the lock. A stale
+// read must never override a cancellation or complete a subsequent attempt.
+func (req *secureInput) confirmDeviceLogin(view secureInput) {
+	if !view.started || !req.started || req.nativeBusy || req.loginAttempt != view.loginAttempt || req.Status != "pending" || !time.Now().Before(req.ExpiresAt) {
+		return
+	}
+	req.Status, req.started, req.key = "saved", false, nil
+	req.ConfirmedAt = time.Now().UTC()
 }

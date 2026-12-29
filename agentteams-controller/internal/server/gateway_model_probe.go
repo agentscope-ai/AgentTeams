@@ -138,12 +138,14 @@ func (h *gatewayAssets) probeModel(parent context.Context, req gatewayAssetReque
 	if viaGateway {
 		return h.probeSavedModel(ctx, config.ProviderName, config.Model, payload)
 	}
-	return runModelProbe(ctx, endpoint, config.Model, payload, headers, "")
+	return runModelProbe(ctx, endpoint, config.Model, payload, headers, "", 0)
 }
 
 const modelProbeRouteHeader = "X-AgentTeams-Model-Probe"
 
-func (h *gatewayAssets) probeSavedModel(ctx context.Context, provider, model string, payload map[string]any) (result any, err error) {
+var errProbeRouteNotReady = assetError(http.StatusBadGateway, "gateway did not match the saved model probe route. Check gateway route synchronization.")
+
+func (h *gatewayAssets) probeSavedModel(ctx context.Context, provider, model string, payload map[string]any) (any, error) {
 	target, err := url.Parse(h.gatewayURL)
 	if err != nil || target.Hostname() == "" || (target.Scheme != "http" && target.Scheme != "https") || target.User != nil || target.RawQuery != "" || target.Fragment != "" {
 		return nil, assetError(503, "gateway URL not configured")
@@ -156,6 +158,18 @@ func (h *gatewayAssets) probeSavedModel(ctx context.Context, provider, model str
 		return nil, assetError(503, "gateway probe credentials unavailable")
 	}
 
+	// An acknowledged Ingress can remain absent from the gateway's active
+	// routes. Reconcile once with a fresh identity only after the first route
+	// was removed and every response was an empty, unmarked routing 404.
+	// Leave room for inference within the Dashboard's 10s request budget.
+	result, err := h.probeWithTemporaryRoute(ctx, *target, key, provider, model, payload, 2*time.Second)
+	if err == errProbeRouteNotReady && ctx.Err() == nil {
+		return h.probeWithTemporaryRoute(ctx, *target, key, provider, model, payload, 4*time.Second)
+	}
+	return result, err
+}
+
+func (h *gatewayAssets) probeWithTemporaryRoute(ctx context.Context, target url.URL, key, provider, model string, payload map[string]any, propagation time.Duration) (result any, err error) {
 	// Higress retains the upstream secret. Isolate the request from production
 	// routes and prove it reached the requested provider before accepting a result.
 	id := strings.ToLower(rand.Text())
@@ -184,10 +198,10 @@ func (h *gatewayAssets) probeSavedModel(ctx context.Context, provider, model str
 	headers := map[string]string{
 		"Content-Type": "application/json", "Authorization": "Bearer " + key, modelProbeRouteHeader: id,
 	}
-	return runModelProbe(ctx, target.String(), model, payload, headers, id)
+	return runModelProbe(ctx, target.String(), model, payload, headers, id, propagation)
 }
 
-func runModelProbe(ctx context.Context, endpoint, model string, payload map[string]any, headers map[string]string, marker string) (any, error) {
+func runModelProbe(ctx context.Context, endpoint, model string, payload map[string]any, headers map[string]string, marker string, propagation time.Duration) (any, error) {
 	body, _ := json.Marshal(payload)
 	request, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -204,11 +218,22 @@ func runModelProbe(ctx context.Context, endpoint, model string, payload map[stri
 		scope = "saved_connection"
 		// The Console acknowledges a route before it propagates to Envoy.
 		// Only retry unmatched responses. The selected provider is called once.
-		until := time.Now().Add(5 * time.Second)
+		until := started.Add(propagation)
 		for err == nil && res.Header.Get(modelProbeRouteHeader) != marker {
+			// A missing response marker alone does not prove that inference
+			// never ran. Do not replay a potentially billable request.
+			missing := res.StatusCode == http.StatusNotFound && res.Header.Get(modelProbeRouteHeader) == ""
+			if missing {
+				var b [1]byte
+				n, readErr := io.ReadFull(res.Body, b[:])
+				missing = n == 0 && readErr == io.EOF
+			}
 			res.Body.Close()
-			if time.Now().After(until) {
+			if !missing {
 				return nil, assetError(502, "gateway did not confirm the saved model probe route")
+			}
+			if time.Now().After(until) {
+				return nil, errProbeRouteNotReady
 			}
 			select {
 			case <-ctx.Done():
@@ -242,11 +267,24 @@ func runModelProbe(ctx context.Context, endpoint, model string, payload map[stri
 					message = "saved model connection generated content through the gateway"
 				}
 			}
+		} else if res.StatusCode == http.StatusTooManyRequests && modelQuotaExhausted(value) {
+			return map[string]any{
+				"success": false, "code": "insufficient_quota",
+				"message": "model upstream returned HTTP 429: insufficient API quota; check the API project's credits and spending limit",
+				"model":   model, "latencyMs": time.Since(started).Milliseconds(), "scope": scope,
+			}, nil
 		} else {
 			message = fmt.Sprintf("model upstream returned HTTP %d; check endpoint, model, credential and quota", res.StatusCode)
 		}
 	}
 	return map[string]any{"success": success, "message": message, "model": model, "latencyMs": time.Since(started).Milliseconds(), "scope": scope}, nil
+}
+
+// Only expose a fixed diagnostic. Provider messages can contain private data.
+func modelQuotaExhausted(value map[string]any) bool {
+	detail := object(value["error"])
+	code := textField(detail["code"])
+	return code == "credit_balance_exhausted" || code == "insufficient_quota" || textField(detail["type"]) == "insufficient_quota"
 }
 
 func hasModelText(value any) bool {

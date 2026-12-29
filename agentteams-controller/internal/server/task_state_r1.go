@@ -149,29 +149,29 @@ func r1ReconstructDocument(residual json.RawMessage, f r1TypedFields) ([]byte, e
 		"main_task_id":  f.MainTaskID,
 		"submission_id": f.SubmissionID,
 		// Coordination identity keys (service-authoritative task document).
-		"project_id":               f.ProjectUID,
-		"assigned_to":              f.AssigneeID,
-		"result_status":            f.ResultStatus,
-		"parent_task_id":           f.ParentTaskID,
-		"executing_team_id":        f.ExecutingTeamID,
-		"scope_type":               f.ScopeType,
-		"scope_id":                 f.ScopeID,
-		"assignee_type":            f.AssigneeType,
-		"creator_type":             f.CreatorType,
-		"creator_id":               f.CreatorID,
-		"blocked_reason":           f.BlockedReason,
-		"acceptance_ref":           f.AcceptanceRef,
-		"cancel_reason":            f.CancelReason,
-		"replacement_task_id":      f.ReplacementTaskID,
-		"decision_status":          f.DecisionStatus,
-		"lease_holder_type":        f.LeaseHolderType,
-		"lease_holder_id":          f.LeaseHolderID,
-		"retry_of_task_id":         f.RetryOfTaskID,
-		"source_event_id":          f.SourceEventID,
-		"final_recipient_type":     f.FinalRecipientType,
-		"final_recipient_id":       f.FinalRecipientID,
-		"dispatch_agent_id":        f.DispatchAgentID,
-		"review_status":            f.ReviewStatus,
+		"project_id":           f.ProjectUID,
+		"assigned_to":          f.AssigneeID,
+		"result_status":        f.ResultStatus,
+		"parent_task_id":       f.ParentTaskID,
+		"executing_team_id":    f.ExecutingTeamID,
+		"scope_type":           f.ScopeType,
+		"scope_id":             f.ScopeID,
+		"assignee_type":        f.AssigneeType,
+		"creator_type":         f.CreatorType,
+		"creator_id":           f.CreatorID,
+		"blocked_reason":       f.BlockedReason,
+		"acceptance_ref":       f.AcceptanceRef,
+		"cancel_reason":        f.CancelReason,
+		"replacement_task_id":  f.ReplacementTaskID,
+		"decision_status":      f.DecisionStatus,
+		"lease_holder_type":    f.LeaseHolderType,
+		"lease_holder_id":      f.LeaseHolderID,
+		"retry_of_task_id":     f.RetryOfTaskID,
+		"source_event_id":      f.SourceEventID,
+		"final_recipient_type": f.FinalRecipientType,
+		"final_recipient_id":   f.FinalRecipientID,
+		"dispatch_agent_id":    f.DispatchAgentID,
+		"review_status":        f.ReviewStatus,
 	}
 	for k, v := range overlay {
 		if v != "" {
@@ -374,6 +374,7 @@ func (b *r1TaskStateBackend) CommitTaskMeta(ctx context.Context, key string, nex
 	if err != nil {
 		return "", err
 	}
+	next = r1DocumentPersist(next)
 	headers := http.Header{}
 	if expectedVersion != "" {
 		// If-Match = the tasks.version token ReadTask returned (base-10 string);
@@ -417,6 +418,31 @@ func (b *r1TaskStateBackend) CommitTaskMeta(ctx context.Context, key string, nex
 	default:
 		return "", fmt.Errorf("taskstate: r1 commit %s: %s: %s", id, resp.Status, strings.TrimSpace(string(body)))
 	}
+}
+
+// r1DocumentPersist normalizes the protocol document for the r1 meta commit.
+// The controller state backend always commits a whole document rebuilt from
+// ReadTask, so an absent "persist" key means the caller cleared the watch
+// (SetPersist mode=off calls clearPersist, which deletes the key). The
+// service meta commit reads an absent key as "unchanged" (direct PUT /meta
+// never changes persist, upstream #2095 parity) and only clears on an
+// explicit null, so the r1 backend spells the clear out explicitly. Documents
+// that already carry the key are sent unchanged. A non-object document is
+// returned as-is; the service rejects it with its own validation error.
+func r1DocumentPersist(next []byte) []byte {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(next, &doc) != nil || doc == nil {
+		return next
+	}
+	if _, ok := doc["persist"]; ok {
+		return next
+	}
+	doc["persist"] = json.RawMessage("null")
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return next
+	}
+	return out
 }
 
 // r1CompleteThenCommit is the two-step completion of the R1 backend.

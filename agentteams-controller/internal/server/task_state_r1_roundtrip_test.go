@@ -239,3 +239,86 @@ func TestR1BackendPersistSpecRoundTrip(t *testing.T) {
 		t.Fatalf("persist after commit = %v, want goal g2/gen-2", doc2["persist"])
 	}
 }
+
+func TestR1BackendPersistClearRoundTrip(t *testing.T) {
+	fs := newFakeR1Service(t)
+	fs.seedDocument("t-1", map[string]any{
+		"task_id": "t-1", "title": "T1", "spec": "s", "status": "assigned",
+		"task_kind": "main", "team_id": "team-x",
+		"persist": map[string]any{"mode": "follow_up", "goal": "g1", "generation": "gen-1"},
+	}, 1)
+	cl, err := taskforge.NewClient(fs.URL(), "test-secret")
+	if err != nil {
+		t.Fatalf("taskforge.NewClient: %v", err)
+	}
+	b := newR1TaskStateBackend(&R1Dependencies{Client: cl, Audience: "agentteams-service"}, newTaskStateMemoryStore())
+	ctx := context.Background()
+	key := "teams/team-x/shared/tasks/t-1/meta.json"
+
+	raw, version, err := b.ReadTask(ctx, key)
+	if err != nil {
+		t.Fatalf("ReadTask: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := doc["persist"].(map[string]any); p == nil || p["generation"] != "gen-1" {
+		t.Fatalf("seed persist = %v, want generation gen-1", doc["persist"])
+	}
+
+	// The controller SetPersist mode=off path: clearPersist deletes the key
+	// from the rebuilt document. The service treats an absent key as
+	// "unchanged", so the r1 backend must spell the clear out as null.
+	delete(doc, "persist")
+	next, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newVersion, err := b.CommitTaskMeta(ctx, key, next, version)
+	if err != nil {
+		t.Fatalf("CommitTaskMeta(clear): %v", err)
+	}
+	if newVersion == version {
+		t.Fatalf("version did not advance on persist clear: %q", newVersion)
+	}
+	raw2, version2, err := b.ReadTask(ctx, key)
+	if err != nil {
+		t.Fatalf("ReadTask after clear: %v", err)
+	}
+	if version2 != newVersion {
+		t.Fatalf("version after clear = %q, want %q", version2, newVersion)
+	}
+	var doc2 map[string]any
+	if err := json.Unmarshal(raw2, &doc2); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := doc2["persist"].(map[string]any); p != nil {
+		t.Fatalf("persist not cleared by r1 meta commit: %v", doc2["persist"])
+	}
+
+	// A later commit on the now watchless row keeps persist cleared.
+	doc2["spec"] = "s2"
+	next2, err := json.Marshal(doc2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newVersion2, err := b.CommitTaskMeta(ctx, key, next2, version2)
+	if err != nil {
+		t.Fatalf("CommitTaskMeta after clear: %v", err)
+	}
+	raw3, _, err := b.ReadTask(ctx, key)
+	if err != nil {
+		t.Fatalf("ReadTask after second commit: %v", err)
+	}
+	var doc3 map[string]any
+	if err := json.Unmarshal(raw3, &doc3); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := doc3["persist"].(map[string]any); p != nil {
+		t.Fatalf("persist reappeared after unrelated commit: %v", doc3["persist"])
+	}
+	if doc3["spec"] != "s2" {
+		t.Fatalf("spec after second commit = %v, want s2 (version %s)", doc3["spec"], newVersion2)
+	}
+}

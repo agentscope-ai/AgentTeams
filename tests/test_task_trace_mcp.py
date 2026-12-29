@@ -36,7 +36,7 @@ def test_mcp_client_injects_each_call_without_mutating_meta(monkeypatch):
             with tracer.start_as_current_span(task):
                 token = telemetry._correlation.set({"agentteams.task.id": task})
                 try:
-                    await ClientSession().call_tool("taskflow", {}, meta=original)
+                    await ClientSession().call_tool("task", {}, meta=original)
                 finally:
                     telemetry._correlation.reset(token)
 
@@ -60,7 +60,7 @@ def test_mcp_server_restores_and_clears_identity_for_every_call(monkeypatch):
         carrier = transport.carrier()
         telemetry._correlation.reset(token)
         expected = root.get_span_context().trace_id
-    with transport.mcp_request({transport.MATRIX_TRACE_KEY: carrier}, "taskflow"):
+    with transport.mcp_request({transport.MATRIX_TRACE_KEY: carrier}, "task"):
         assert trace.get_current_span().get_span_context().trace_id == expected
         assert telemetry._correlation.get()["agentteams.task.id"] == "one"
         spec = importlib.util.spec_from_file_location("matrix_mentions", ROOT / "plugins/teamharness/mcp/room/mention.py")

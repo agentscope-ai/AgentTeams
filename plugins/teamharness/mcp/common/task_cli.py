@@ -115,6 +115,15 @@ TASK_SCHEMA["inputSchema"]["properties"]["replacementNodes"]["items"]["propertie
 }
 
 
+def worker_instructions(text: str) -> str:
+    """Project the installed Task skill without intake or review instructions."""
+    sections = re.split(r"^## ", text, flags=re.MULTILINE)
+    selected = [part for part in sections[1:] if part.splitlines()[0] in {"Execute as Worker", "Read artifacts"}]
+    if len(selected) != 2:
+        raise ValueError("Task skill is missing Worker instructions")
+    return (sections[0].split("# Task Collaboration", 1)[-1] + "".join("## " + part for part in selected)).strip()
+
+
 def schema(role: str) -> dict:
     """Present each runtime role's operations; API authorization remains final."""
     allowed = {
@@ -148,6 +157,15 @@ def schema(role: str) -> dict:
             "If an accepted result is itself defective, use rework from its Task room, your dedicated Leader inbox or the prepared final acceptance, with the exact execution taskId, submissionId, correction spec and note. The system reruns the affected steps on the saved graph."
         )
     properties = result["inputSchema"]["properties"]
+    if role in {"worker", "remote-member"}:
+        result["description"] = (
+            "Use the prepared begin receipt or begin your assigned execution once. "
+            "Keep inputs read-only. Write outputs under outputDirectory and temporary files under scratchDirectory. "
+            "Submit verified results and relative filenames. Report failed checks as REVISION_NEEDED. "
+            "Use files_read for bounded text and files_get for a verified local path."
+        )
+        properties["taskId"]["description"] = "Public Task ID for this operation."
+        properties["report"]["description"] = "Optional detailed submission report."
     fields = {"action", "taskId"}
     for action in allowed:
         required, optional, repeated = _ACTIONS[action]

@@ -23,7 +23,7 @@ def packet(monkeypatch, tmp_path):
     control = {"session_id": "coordination-task:leaf:delivery", "channel_meta": {
         "sender_id": "@lead:test", "agent_matrix_user_id": "@worker:test", "room_id": "!room:test",
         "teamharness_coordination": event}, "input": [{"content": [{"text": "Canonical assignment"}]}]}
-    receipt = {"status": "running", "actor": "@lead:test", "recipient": "@worker:test", "room_id": "!room:test", "control": control}
+    receipt = {"protocol": "task/v1", "status": "running", "actor": "@lead:test", "recipient": "@worker:test", "room_id": "!room:test", "control": control}
     task = {"task_id": "leaf", "main_task_id": "main", "project_id": "", "status": "assigned",
         "notifyTxn": "delivery", "assigned_to": "@worker:test"}
     plan = {"task_kind": "main", "status": "in_progress", "tasks": [{"task_id": "leaf", "status": "completed"}]}
@@ -32,6 +32,14 @@ def packet(monkeypatch, tmp_path):
             return receipt
         return task if path.startswith("tasks/leaf/") else plan
     return {"org.agentteams.coordination": copy.deepcopy(control)}, receipt, task, plan, fetch
+
+
+def test_old_task_receipt_cannot_be_reactivated_by_wire_metadata(packet):
+    content, receipt, *_ = packet
+    receipt.pop("protocol")
+    content["org.agentteams.coordination"]["protocol"] = "task/v1"
+    with pytest.raises(protocol.IgnoredNotification, match="unsupported Task protocol"):
+        receive(packet)
 
 
 def receive(packet, **kwargs):

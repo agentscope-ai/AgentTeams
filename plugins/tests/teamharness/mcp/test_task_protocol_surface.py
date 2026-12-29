@@ -103,3 +103,12 @@ def test_report_arguments_are_preserved_without_overriding_explicit_payload():
     from mcp.common.payload import _payload
     assert _payload({"report": "Final evidence"})["report"] == "Final evidence"
     assert _payload({"report": "outer", "payload": {"report": "inner"}})["report"] == "inner"
+
+
+@pytest.mark.parametrize("role", ["worker", "standalone", "remote-member"])
+def test_worker_cannot_call_unlisted_task_actions(monkeypatch, role):
+    monkeypatch.setenv("AGENTTEAMS_AGENT_ROLE", role)
+    monkeypatch.setattr(server, "_task", lambda args: pytest.fail("unexpected CLI call"))
+    assert {tool["name"] for tool in server.list_tools()} == {"health", "filesync", "artifact", "task"}
+    for action in ("plan", "create", "cancel", "accept", "force_finish", "submit_task"):
+        assert invoke("task", {"action": action, "role": "leader"})["error"] == "forbidden_action"

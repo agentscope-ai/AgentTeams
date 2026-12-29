@@ -693,8 +693,8 @@ func TestCoordinationPlanHintsUseCanonicalState(t *testing.T) {
 	}
 	e.Kind = "task_submitted"
 	input := coordinationPayload(e)["input"].([]any)[0].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
-	if !strings.Contains(input, "manual DAG or Loop") {
-		t.Fatal("Loop received automatic finite continuation instructions")
+	if !strings.Contains(input, "common task tool") || strings.Contains(input, "check_task") {
+		t.Fatal("Review must use the common Task protocol even with Project metadata")
 	}
 }
 

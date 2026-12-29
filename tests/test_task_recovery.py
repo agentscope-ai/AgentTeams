@@ -699,12 +699,12 @@ class RecoveryTests(unittest.TestCase):
 
 
 
-    def test_managed_resume_uses_common_protocol_without_changing_legacy_guidance(self):
+    def test_resume_uses_only_common_protocol(self):
         managed = {**self.task, 'task_plan_id': 'current-plan'}
         self.assertIn('common task protocol', Recovery.resume_text(managed))
         self.assertIn('Check prior receipts', Recovery.resume_text(managed))
         self.assertNotIn('taskflow.checkpoint_task', Recovery.resume_text(managed))
-        self.assertIn('taskflow.checkpoint_task', Recovery.resume_text(self.task))
+        self.assertEqual(Recovery.resume_text(managed), Recovery.resume_text(self.task))
 
     def test_managed_resume_keeps_business_progress_without_repeating_control_snapshots(self):
         import json

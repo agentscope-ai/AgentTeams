@@ -32,7 +32,7 @@ export function registerNativeTask(api, native = {}) {
   const role = process.env.AGENTTEAMS_AGENT_ROLE || "worker";
   const skill = readFileSync(join(taskRoot, "skills/team/task-management/SKILL.md"), "utf8");
   const schema = native.schema || JSON.parse(execFileSync("python3", [bridge], {
-    ...options, input: JSON.stringify({ operation: "schema", role }),
+    ...options, input: JSON.stringify({ operation: "schema", role, includeInstructions: true }),
   }));
 
   api.registerTool({ contextVersion: 2, create(ctx) {
@@ -89,7 +89,7 @@ export function registerNativeTask(api, native = {}) {
     if (frame.unresolvedEffects) return { toolsAllow: [], prependSystemContext: "Native tool outcome requires verification before continuing." };
     const prepared = frame.prepared;
     const fragments = [];
-    frame.systemContract = prepared ? skill : role === "manager" ? skill.split("## Plan as Leader")[0].trim() : "";
+    frame.systemContract = prepared ? (schema.workerInstructions || skill) : role === "manager" ? skill.split("## Plan as Leader")[0].trim() : "";
     fragments.push(frame.systemContract);
     if (prepared?.fact) fragments.push(prepared.fact, JSON.stringify(
       await call({ operation: "model_context", context: prepared.context }),

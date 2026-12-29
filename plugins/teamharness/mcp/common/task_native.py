@@ -218,7 +218,12 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
             raise ValueError("trusted native source metadata required")
         return receipts.creation_sources(meta)
     if operation == "schema":
-        return task_cli.schema(native_role(payload.get("role")))
+        role = native_role(payload.get("role"))
+        result = task_cli.schema(role)
+        if payload.get("includeInstructions") and role in {"worker", "remote-member"}:
+            skill = Path(__file__).resolve().parents[2] / "skills/team/task-management/SKILL.md"
+            result["workerInstructions"] = task_cli.worker_instructions(skill.read_text(encoding="utf-8"))
+        return result
     if operation == "model_context":
         if not isinstance(payload.get("context"), dict):
             raise ValueError("prepared Task context required")

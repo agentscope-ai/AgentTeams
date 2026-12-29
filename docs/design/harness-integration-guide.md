@@ -157,7 +157,9 @@ MCP 连接会话与任务、聊天及原生 Agent 会话分别管理。HTTP MCP 
 
 透传公共任务上下文的执行说明。Worker 用原始需求理解上下文，按当前节点的委派范围交付。简单读写优先使用原生文件工具，节点需要运行命令或补丁时由对应工具执行并按其风险策略审批。
 
-基于 `task_native.py` 的 `schema` 和 `task` 接入，复用公共角色 schema 及 CLI 语义。注册时调用 `{"operation":"schema","role":"leader"}` 取得角色 schema。调用工具时传 `operation="task"`、模型参数对象 `arguments` 和框架对象 `context`，后者包含真实 `role`、当前阶段作用域及建单所需的来源绑定。固定工具的身份须关联实际 SDK 注册与受信桥接进程。它使用任务系统已有权限。Shell、其他 MCP 和文件工具依原有权限执行。托管执行和协调回合限制旧 TaskFlow、ProjectFlow、FileSync，普通消息能力用于沟通。
+基于 `task_native.py` 的 `schema` 和 `task` 接入，复用公共角色 schema 及 CLI 语义。注册时调用 `{"operation":"schema","role":"leader"}` 取得角色 schema。调用工具时传 `operation="task"`、模型参数对象 `arguments` 和框架对象 `context`，后者包含真实 `role`、当前阶段作用域及建单所需的来源绑定。固定工具的身份须关联实际 SDK 注册与受信桥接进程。它使用任务系统已有权限。Shell、其他 MCP 和文件工具依原有权限执行。TaskFlow 已移除。所有任务通过 `task` 执行，不再提供旧工具发现、调用或恢复入口。Project 保留独立的管理能力。更新前先在原版本处理完需要保留的在途工作，历史文件继续保存在原存储中。
+
+Worker 和 remote-member 的 TeamHarness MCP 列表仅包含 `health`、`filesync`、`artifact`、`task`。任务通过 `begin` 和 `submit` 执行，普通会话的文件同步不能代替任务提交。使用 `{"operation":"schema","role":"worker","includeInstructions":true}` 返回的 `workerInstructions` 注入执行说明。Python 适配器也可以用 `task_cli.worker_instructions(text)` 投影公共 Task Skill。验收时检查最终发给模型的工具描述和上下文，不得出现 Manager 接单或 Leader 规划、审核、结单指令。
 
 | 操作 | 角色 | 必填 / 条件必填 | 可选 |
 | --- | --- | --- | --- |

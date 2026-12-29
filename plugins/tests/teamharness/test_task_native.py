@@ -921,3 +921,15 @@ def test_rework_from_leader_inbox_requires_current_parent_acceptance(bridge, mon
             bridge.invoke(payload, call=call)
         main.update(original)
     assert writes == ['rework']
+
+
+@pytest.mark.parametrize("role", ["worker", "remote-member", "standalone"])
+def test_worker_context_only_contains_execution_and_artifact_guidance(bridge, role):
+    schema = bridge.invoke({"operation": "schema", "role": role, "includeInstructions": True})
+    instructions = schema.pop("workerInstructions")
+    assert "## Execute as Worker" in instructions and "## Read artifacts" in instructions
+    assert "outputDirectory" in instructions and "scratchDirectory" in instructions
+    for section in ("## Manager intake", "## Plan as Leader", "## Review as Leader", "## Complete as Leader"):
+        assert section not in instructions
+    assert not any(term in json.dumps(schema) for term in ("force_finish", "replacementNodes", "Manager/Leader", "taskflow"))
+    assert schema == bridge.invoke({"operation": "schema", "role": role})

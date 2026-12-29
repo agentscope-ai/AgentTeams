@@ -139,7 +139,12 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
     elif name == "projectflow":
         payload = _projectflow(args)
     elif name == "task":
-        payload = model_get(args, _task) if args.get("action") == "get" else _task(args)
+        actions = _task_schema(_runtime_role())["inputSchema"]["properties"]["action"]["enum"]
+        if args.get("action") not in actions:
+            payload = {"ok": False, "error": "forbidden_action", "tool": name,
+                       "message": "Task action is unavailable to this role"}
+        else:
+            payload = model_get(args, _task) if args.get("action") == "get" else _task(args)
     elif name == "build_review_context":
         payload = build_review_context(args)
     else:
@@ -165,6 +170,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
 def _normalize_role(role: str) -> str:
     value = (role or "").strip().replace("_", "-").lower()
     return {
+        "standalone": "worker",
         "team-leader": "leader",
         "teamleader": "leader",
         "team-leader-agent": "leader",

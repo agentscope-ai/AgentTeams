@@ -215,7 +215,7 @@ A runner operating under workspace governance will refuse injected work — trea
 ## Related surfaces
 
 - Adapter precedent and the natural home for runner installation / hook work: `plugins/teamharness/adapters/claude-code/`.
-- Team-level task contract: `plugins/teamharness/skills/team/task-delegation/` and `task-execution/`.
+- Team-level task contract: `plugins/teamharness/skills/team/task-management/`.
 - Completion / attention events: `docs/design/task-completion-notification.md`.
 - Secrets rule: `docs/design/member-runtime-config-contract.md`.
 - Remote-member role: `plugins/teamharness/prompts/agent/remote-member.md`.

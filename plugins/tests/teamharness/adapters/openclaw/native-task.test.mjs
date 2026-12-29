@@ -65,6 +65,9 @@ test("retains actual sent facts, hides protocol-only replies and omits automatic
   const plugin = install(async () => ({ phaseComplete: true, receiptId: "submission", fact: "Submission saved",
     result: { task: { id: "own", status: "completed", spec: "Duplicated task snapshot" } }, extraReceipts: [extra] }));
   const prompt = await plugin.hooks.get("before_prompt_build")({}, { channelContext: { chat: { agentteamsTask: frame } } });
+  assert(prompt.prependSystemContext.includes("## Execute as Worker"));
+  assert(!prompt.prependSystemContext.includes("## Manager intake"));
+  assert(!prompt.prependSystemContext.includes("## Plan as Leader"));
   assert(!prompt.prependSystemContext.includes("Entire upstream HTML"));
   assert(prompt.prependSystemContext.includes("/verified/input.html"));
   const output = await plugin.factory({ sessionId: "own", toolBindings: { agentteamsTask: frame } }).execute("call", {});

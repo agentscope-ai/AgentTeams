@@ -27,13 +27,13 @@ def test_active_execution_does_not_bypass_durable_canonical_unknown():
         'mode': 'admit', 'arguments': {'action': 'get', 'taskId': 'T', 'team': 'own'}})
 
 
-def test_managed_recovery_uses_only_public_protocol_while_legacy_guidance_is_retained():
+def test_recovery_uses_only_public_protocol_regardless_of_plan_metadata():
     task = {'task_id': 'T', 'task_plan_id': 'plan', 'status': 'in_progress', 'execution': {'generation': 2}}
     managed = Recovery.resume_text(task)
     assert 'common task protocol' in managed
     assert 'taskflow.checkpoint_task' not in managed
     task.pop('task_plan_id')
-    assert 'taskflow.checkpoint_task' in Recovery.resume_text(task)
+    assert Recovery.resume_text(task) == managed
 
 
 def test_execution_admission_returns_same_common_receipt_projection():

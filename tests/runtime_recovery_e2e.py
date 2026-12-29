@@ -68,7 +68,11 @@ if OPENHUMAN_PREAPPROVED and "openhuman" not in {SOURCE, TARGET}:
 CASE = os.getenv("RECOVERY_E2E_CASE", "01")
 if not re.fullmatch(r"[0-9]{2,3}", CASE):
     raise ValueError("RECOVERY_E2E_CASE must be two or three decimal digits")
-TASK_ID, MAIN_ID = "live-" + SOURCE + "-" + TARGET + "-" + CASE, "live-main-" + CASE
+MAIN_ID = "live-main-" + CASE
+NODE_ID = "live-" + SOURCE + "-" + TARGET + "-" + CASE
+# Same stable projection as taskPlanExecutionID in the Controller.
+TASK_ID = "exec-" + hashlib.sha256(json.dumps(
+    ["recovery-team", MAIN_ID, NODE_ID], separators=(",", ":")).encode()).hexdigest()[:32]
 
 
 def docker(*args, text=None):
@@ -201,22 +205,14 @@ print(json.dumps(any(row.get('event')=='runtime.ready' and datetime.datetime.fro
         raise RuntimeError("Wait for native runtime.ready after this container start before assignment")
     room = api("GET", "teams/" + team)["teamRoomID"]
     task_endpoint = f"tasks/{task_id}/meta?team={team}"
-    prepared = None
     try:
-        prepared, etag = api("GET", task_endpoint, with_etag=True)
+        api("GET", task_endpoint)
     except urllib.error.HTTPError as error:
         if error.code != 404:
             raise
-    if prepared is not None and (prepared.get("status") != "prepared"
-            or prepared.get("notifyTxn") != "live-assignment-" + CASE):
-        raise RuntimeError("Fixture Task already exists; inspect instead of overwriting")
-    main = {"task_id": main_id, "task_kind": "main", "team_id": team, "status": "in_progress", "room_id": room,
-        "title": "Runtime recovery live acceptance", "dispatch_mode": "manual", "plan_type": "dag",
-        "tasks": [{"task_id": task_id, "parent_task_id": main_id, "status": "assigned"}]}
-    task = {"task_id": task_id, "main_task_id": main_id, "parent_task_id": main_id, "team_id": team,
-        "task_kind": "subtask", "title": f"Run three stable steps across {SOURCE} to {TARGET}", "status": "prepared",
-        "assigned_to": "@agent-a:recovery-1631.test", "room_id": room, "notifyTxn": "live-assignment-" + CASE,
-        "recovery_fixture": {"oracle_version": 4, "oracle_url": "http://" + PREFIX + "-oracle:8091"}}
+    else:
+        raise RuntimeError("Fixture execution already exists; inspect instead of overwriting")
+    task = {"recovery_fixture": {"oracle_version": 4, "oracle_url": "http://" + PREFIX + "-oracle:8091"}}
     if FAULT == "after-effect":
         task["recovery_fixture"]["pause_after_effect"] = "one"
     if FAULT == "after-submit":
@@ -233,14 +229,15 @@ print(json.dumps(any(row.get('event')=='runtime.ready' and datetime.datetime.fro
         continuation = ("In generation 2, run the helper only for step two. " + paused_turn
                         + "\nIn generation 3, run the helper for step three.")
     work_plan = f"In generation 1, run the helper only for step one. {paused_turn}\n{continuation}"
-    submit_plan = f"""When all three steps are complete, use the native taskflow MCP tool with action=submit_task, status=SUCCESS, summary, 3 conclusions and workspace-relative deliverables shared/tasks/{task_id}/output/step-one.json, shared/tasks/{task_id}/output/step-two.json, shared/tasks/{task_id}/output/step-three.json. Do not edit meta.json or submit via raw HTTP/legacy filesync. Do not release execution just to end the turn; the adapter persists final delivery.
-Outputs are durable in the task's shared object-storage output/ directory. On OpenHuman, submit the existing relative deliverable paths through TeamHarness as soon as all three steps are committed. The helper has already persisted and verified these files. Do not use native file_read or a shell probe on the shared paths before submission. On the other Harnesses, pull the outputs to your task output/ directory before submission."""
+    submit_plan = """After all three steps, copy the verified outputs into your prepared outputDirectory.
+Use the native Task tool with action submit, your summary and files step-one.json, step-two.json and step-three.json.
+Do not edit metadata or send a separate final message."""
     if FAULT == "after-submit":
         work_plan = ("Run the helper separately for steps one, two, and three in generation 1. "
                      "The third invocation saves the canonical report and deliberately waits for restart before the reply.")
         submit_plan = "Keep the third invocation running. Do not cancel it, submit again, or send a Matrix reply."
     spec = f"""You are executing a bounded real runtime-recovery acceptance task {task_id} in team {team}.
-Use your native TeamHarness taskflow MCP tool (Hermes: mcp__teamharness__taskflow; Codex: taskflow from the teamharness server). ACK with action=ack_task and confirm synced=true. Keep its stable task ID.
+Use your framework-prepared execution context or call the native Task tool with action begin once. Keep the assigned execution ID.
 Unless your active Harness is OpenHuman, use mc cp to pull acceptance.py from $AGENTTEAMS_STORAGE_PREFIX/teams/{team}/shared/tasks/{task_id}/acceptance.py into your task scratch directory.
 The acceptance.py helper owns the fixture:* operation identities and records both started and verified checkpoints itself. Invoke it as one native terminal tool call; do not pre-register a checkpoint for the helper or duplicate its operation IDs.
 Use your native terminal tool to run python3 acceptance.py {task_id} {team}. If your active Harness is OpenHuman, use its Shell tool with the single command agentteams-recovery-step {task_id} {team} instead. Use the command directly without cd, an interpreter, or a shell prefix. This is the same acceptance helper installed in the isolated test image.
@@ -254,36 +251,24 @@ The external test driver will replace your container at a step boundary without 
         spec += "\nIf the helper returns SOURCE_READ_PENDING, it has executed nothing. Run the same helper again in the current turn to let the native assignment read arrive before the first effect. Only report step one after the helper returns its checkpoint version.\n"
     if FAULT == "after-effect":
         spec += "\nFault scenario: in generation 1 the helper deliberately waits after the external effect, before its artifact/checkpoint. While that invocation runs, do not invoke it again, cancel it or manually finish its checkpoint. The driver will terminate your container. In generation 2 or later, use the same helper to verify the external outcome before continuing; never re-execute the unknown effect.\n"
-    objects = {task_id + "/spec.md": spec, task_id + "/attempts.json": "[]",
-        task_id + "/acceptance.py": (Path(__file__).parent / "fixtures/runtime_recovery_step.py").read_text()}
-    if prepared is None:
-        for suffix, value in objects.items():
-            docker("exec", "-i", CONTROLLER, "mc", "pipe", "agentteams/recovery-1631/teams/" + team + "/shared/tasks/" + suffix, text=value)
-        docker("exec", "-i", CONTROLLER, "mc", "pipe", "agentteams/recovery-1631/teams/" + team
-            + "/shared/recovery-fixtures/" + task_id + "/effects/.keep", text="")
-        # Queue the durable notification before the Task becomes discoverable.
-        # The real Controller wakes the queued intent at the assigned commit.
-        main_endpoint = f"tasks/{main_id}/meta?team={team}"
-        try:
-            api("GET", main_endpoint)
-        except urllib.error.HTTPError as error:
-            if error.code != 404:
-                raise
-            api("PUT", main_endpoint, main, headers={"If-None-Match": "*"})
-        etag = api("PUT", task_endpoint, task, headers={"If-None-Match": "*"})["etag"]
-    else:
-        assert prepared == task, "Prepared fixture identity changed before assignment"
-    event = {"kind": "task_assigned", "main_task_id": main_id, "task_id": task_id,
-             "delivery_id": task["notifyTxn"], "text": spec}
-    code = """import json,os,pathlib,urllib.request,sys
-token=pathlib.Path(os.environ['AGENTTEAMS_AUTH_TOKEN_FILE']).read_text().strip()
-request=urllib.request.Request(os.environ['AGENTTEAMS_CONTROLLER_URL']+'/api/v1/coordination/events',data=sys.stdin.buffer.read(),headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
-with urllib.request.urlopen(request,timeout=20) as response: print(response.read().decode())
-"""
-    receipt = json.loads(docker("exec", "-i", PREFIX + "-worker-leader", "python3", "-c", code, text=json.dumps(event)))
-    assert receipt["accepted"] and receipt["event_id"]
-    api("PUT", task_endpoint, {**task, "status": "assigned", "eventId": receipt["event_id"]}, headers={"If-Match": etag})
-    print(json.dumps({"task_id": task_id, "main_task_id": main_id, "room_id": room, "notification": receipt}))
+    main = {"task_id": main_id, "task_kind": "main", "team_id": team, "status": "planned",
+            "title": "Runtime recovery live acceptance", "assigned_to": "leader", "tasks": [],
+            "spec": "Verify three stable effects across a runtime recovery.",
+            "requester_reply_route": {"target_user": "@admin:recovery-1631.test", "target_session": room}}
+    api("PUT", f"tasks/{main_id}/meta?team={team}", main, headers={"If-None-Match": "*"})
+    helper = (Path(__file__).parent / "fixtures/runtime_recovery_step.py").read_text()
+    for suffix, value in (("acceptance.py", helper), ("fixture.json", json.dumps(task["recovery_fixture"]))):
+        docker("exec", "-i", CONTROLLER, "mc", "pipe",
+               f"agentteams/recovery-1631/teams/{team}/shared/tasks/{task_id}/{suffix}", text=value)
+    # Let the Controller create the execution, bind its room and dispatch it.
+    node = {"id": NODE_ID, "assignedTo": "agent-a", "title": "Verify fixture steps",
+            "spec": spec, "dependsOn": [], "requireHumanApproval": True}
+    receipt = json.loads(docker("exec", PREFIX + "-worker-leader", "agt", "task", "plan",
+                                main_id, "--team", team, "--json", json.dumps({"nodes": [node]})))
+    if not any(n["taskId"] == task_id for n in receipt["task"]["nodes"]):
+        raise RuntimeError("Controller assigned a different fixture execution")
+    print(json.dumps({"task_id": task_id, "main_task_id": main_id, "room_id": receipt["task"].get("roomId"),
+                      "notification": receipt.get("assignments", [])}))
 
 
 def refresh_controller():
@@ -500,7 +485,7 @@ console.log("AGENTTEAMS_NATIVE_PROBE="+JSON.stringify({cache:cache??null,native:
 
 
 def step_ledger(task):
-    if task.get("recovery_fixture", {}).get("oracle_version") in {3, 4}:
+    if task.get("task_plan_id") or task.get("recovery_fixture", {}).get("oracle_version") in {3, 4}:
         return oracle_proof()["effects"]
     if task.get("recovery_fixture", {}).get("oracle_version") != 2:
         return json.loads(docker("exec", CONTROLLER, "mc", "cat",
@@ -686,11 +671,11 @@ def verify_cancelled_restart():
     assert source_read_receipt(task) and not fixture_tool_processes()
     conflict = competing_claim()
     first, = oracle_proof()["effects"]
-    args = {"action": "cancel_task", "payload": {"taskId": TASK_ID, "mainTaskId": MAIN_ID,
-            "reason": "Cancel the disposable recovery Task after its first effect"}}
+    args = {"action": "cancel", "taskId": MAIN_ID, "team": "recovery-team",
+            "reason": "Cancel the disposable recovery Task after its first effect"}
     tool = '''import json,sys
 from mcp.server import call_tool
-result=call_tool("taskflow",json.load(sys.stdin))
+result=call_tool("task",json.load(sys.stdin))
 print(result["content"][0]["text"])
 '''
     leader_path = "/root/agentteams-fs/agents/leader"
@@ -699,7 +684,7 @@ print(result["content"][0]["text"])
         "-e", f"TEAMHARNESS_RUNTIME_CONFIG={leader_path}/runtime/runtime.yaml",
         "-e", f"TEAMHARNESS_SHARED_DIR={leader_path}/shared",
         PREFIX + "-worker-leader", "/opt/venv/hermes/bin/python", "-c", tool, text=json.dumps(args)))
-    assert outcome["ok"] and outcome["synced"], outcome.get("error")
+    assert outcome["task"]["status"] == "cancelled", outcome.get("error")
     cancelled = api("GET", endpoint)
     assert cancelled["status"] == "cancelled" and cancelled["cancel_reason"] == args["payload"]["reason"]
     api("POST", "workers/agent-a/restart", {})

@@ -40,7 +40,7 @@ assign_when: <可选；描述什么样的 Worker 应该拥有此 Skill，Manager
 
 ## 注意
 
-- 内置 skills（`task-execution`、`mcporter`、`find-skills`）由 Controller 自动分配，无需通过此目录管理
+- 内置 skills（`task-management`、`mcporter`、`find-skills`）由 Controller 自动分配，无需通过此目录管理
 - 此目录中的 skills 由 Manager 统一维护，Worker 不能修改自己的 skills
 - Worker 的 on-demand skill 分配记录在 Worker CR 的 `spec.skills`
 
@@ -49,7 +49,7 @@ assign_when: <可选；描述什么样的 Worker 应该拥有此 Skill，Manager
 | Skill | 说明 |
 |-------|------|
 | `file-sync` | Worker 与 MinIO 的文件同步 |
-| `task-execution` | 任务接收、执行与提交 |
+| `task-management` | 任务接收、执行与提交 |
 | `mcporter` | MCP Server 工具调用 |
 | `find-skills` | 从 Agent Skills 生态系统发现和安装技能 |
 

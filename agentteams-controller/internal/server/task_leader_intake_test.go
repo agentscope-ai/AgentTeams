@@ -99,13 +99,17 @@ func checkLeaderIntake(t *testing.T, room string) {
 		t.Fatalf("Leader intake: %d %s", first.Code, first.Body.String())
 	}
 	var result struct {
-		Task taskResource `json:"task"`
+		Task        taskResource `json:"task"`
+		DisplayText string       `json:"displayText"`
 	}
 	if json.Unmarshal(first.Body.Bytes(), &result) != nil || !strings.Contains(result.Task.Spec, "Confirm analysis and a Draft PR") {
 		t.Fatal("authoritative Human confirmation was lost")
 	}
 	if !strings.Contains(first.Body.String(), `"status":"queued"`) || result.Task.RoomID != "!planned:test" {
 		t.Fatalf("Leader did not create a room and queue planning: %s", first.Body.String())
+	}
+	if !strings.Contains(result.DisplayText, "#workbench/tasks/"+result.Task.ID+"/collaboration?room=%21planned%3Atest") {
+		t.Fatalf("missing link to the registered room: %q", result.DisplayText)
 	}
 	key := "teams/alpha/shared/tasks/" + result.Task.ID + "/meta.json"
 	meta, _ := h.coordination.read(t.Context(), key)

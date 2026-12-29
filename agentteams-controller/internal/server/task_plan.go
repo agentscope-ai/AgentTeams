@@ -11,13 +11,13 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"slices"
 	"sort"
 	"strings"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskpresentation"
 )
 
 // Nil preserves legacy inheritance. An explicit empty array opts out.
@@ -219,7 +219,7 @@ func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 	}
 	var request struct {
 		taskPlanRequest
-		Workbenches []string `json:"workbenches"`
+		taskpresentation.LegacyPlan
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
 	decoder.DisallowUnknownFields()
@@ -231,13 +231,9 @@ func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 	// Presentation belongs to the main task. A retry must not change the DAG
 	// identity or replace the first committed selection.
 	input := request.taskPlanRequest
-	for _, name := range request.Workbenches {
-		switch name {
-		case "ppt", "video", "music", "development":
-		default:
-			writeError(w, 400, "unknown workbench")
-			return
-		}
+	if !request.LegacyPlan.Valid() {
+		writeError(w, 400, "unknown workbench")
+		return
 	}
 	if err := normalizeTaskPlan(&input); err != nil {
 		writeError(w, 400, err.Error())
@@ -312,10 +308,7 @@ func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 			}
 			nodes = append(nodes, assignment)
 		}
-		if request.Workbenches != nil {
-			sort.Strings(request.Workbenches)
-			main["workbenches"] = slices.Compact(request.Workbenches)
-		}
+		request.LegacyPlan.Apply(main)
 		main["task_plan"], main["tasks"], main["plan_type"], main["dispatch_mode"] = plan, nodes, "dag", "automatic"
 		next, _ := json.Marshal(main)
 		if len(next) > taskMetaCommitMaxBytes {

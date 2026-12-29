@@ -10,7 +10,7 @@ import server
 def test_role_schemas_offer_only_relevant_task_operations(monkeypatch):
     for role,expected in {
         "manager":{"create","get","cancel","files_list","files_read","files_get"},
-        "leader":{"persist","recover_review","amend","rework","create","plan","get","accept","reject","complete","force_finish","cancel","files_list","files_read","files_get"},
+        "leader":{"persist","recover_review","request_blocker_review","retry_execution","amend","rework","create","plan","get","accept","reject","complete","force_finish","cancel","files_list","files_read","files_get"},
         "worker":{"begin","get","submit","files_list","files_read","files_get","files_put"},
     }.items():
         monkeypatch.setattr(server,"_runtime_role",lambda role=role:role)
@@ -43,18 +43,14 @@ def test_task_result_is_preserved_and_errors_use_mcp_error_status(monkeypatch):
     assert server.call_tool("task",arguments)["isError"] is True
 
 
-def test_workbenches_are_leader_plan_metadata(monkeypatch):
+def test_plan_does_not_select_client_views(monkeypatch):
     import pytest
     from common import task_cli
     monkeypatch.setattr(task_cli.shutil, "which", lambda _: "/bin/agt")
-    for role in ["worker", "manager", "remote-member"]:
-        assert "workbenches" not in task_cli.schema(role)["inputSchema"]["properties"]
-    assert "workbenches" in task_cli.schema("leader")["inputSchema"]["properties"]
+    for role in ["leader", "worker", "manager", "remote-member"]:
+        assert "workbench" not in json.dumps(task_cli.schema(role))
     args = {"action": "plan", "taskId": "main", "nodes": [{"id": "a"}]}
-    for labels in [[], ["development"], ["music"], ["music", "video", "ppt", "ppt"]]:
-        argv, _ = task_cli.command({**args, "workbenches": labels})
-        assert json.loads(argv[argv.index("--json")+1]) == {"nodes": args["nodes"], "workbenches": sorted(set(labels))}
-    with pytest.raises(ValueError):
-        task_cli.command({**args, "workbenches": ["other"]})
-    with pytest.raises(ValueError):
-        task_cli.command({"action": "get", "taskId": "main", "workbenches": []})
+    argv, _ = task_cli.command(args)
+    assert json.loads(argv[argv.index("--json")+1]) == {"nodes": args["nodes"]}
+    with pytest.raises(ValueError, match="unsupported arguments"):
+        task_cli.command({**args, "workbenches": ["ppt"]})

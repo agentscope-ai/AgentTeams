@@ -20,6 +20,13 @@ def bridge(monkeypatch):
     return module
 
 
+def test_create_uses_controller_presentation_with_legacy_fallback(bridge):
+    result = {"task": {"id": "main", "title": "Report", "roomId": "!room:test"}}
+    assert bridge.terminal_display("create", {}, result) == "已受理「Report」，接下来在任务房间规划和执行。"
+    result["displayText"] = "Open [Report](#new-route)"
+    assert bridge.terminal_display("create", {}, result) == result["displayText"]
+
+
 def test_persist_requires_current_admin_and_room(bridge, monkeypatch):
     monkeypatch.setattr(bridge.task_roster, "_leader_resource_name", lambda name: name)
     get = {"tasks/room-context?roomId=%21room%3Atest": {"taskId": "main", "teamId": "team"},
@@ -482,6 +489,7 @@ def test_leader_inline_create_continues_to_plan_without_self_handoff(bridge):
 def test_leader_creation_ends_intake_and_moves_planning_to_task_room(bridge):
     source = {'inputId':'ref','eventId':'$source','roomId':'!dm:test','userId':'@human:test'}
     created = {'sourceEventId':'$source','task':{'id':'main','kind':'main','title':'HTML page','status':'planned','roomId':'!task:test'},
+               'displayText':'已受理「HTML page」，接下来在任务房间规划和执行。[查看任务](#workbench/tasks/main/collaboration?room=%21task%3Atest)',
                'notification':{'status':'queued','recipient':'lead','eventId':'event'}}
     result=bridge.invoke({'operation':'task','arguments':{'action':'create','leader':'lead','title':'HTML page'},
         'context':{'role':'leader','sources':[source]}},call=lambda _:created)

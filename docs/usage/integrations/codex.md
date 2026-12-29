@@ -51,6 +51,12 @@ For a Worker, set `spec.runtime` and `spec.subscription` together with
 `spec.model: ""`. Leave the image unset to select the operator's image.
 Sign in separately through the private card for each member.
 
+Switching a Codex Manager or Worker between the gateway and ChatGPT starts a
+fresh native thread on the next ordinary room message. Matrix history and
+task checkpoints remain available. Changing models within the same connection
+keeps an eligible room thread. If a previous action was interrupted, check its
+result before submitting it again.
+
 | Runtime | Subscription | Roles | Controller image variable |
 | --- | --- | --- | --- |
 | codex | chatgpt | Manager, Worker | AGENTTEAMS_CODEX_WORKER_IMAGE |

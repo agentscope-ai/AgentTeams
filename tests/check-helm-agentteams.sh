@@ -23,6 +23,13 @@ helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" > "${render}"
 grep -q 'name: agentteams-controller' "${render}"
 grep -q 'app.kubernetes.io/name: agentteams' "${render}"
 
+helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" \
+    --set higress.higress-console.pluginServer.imageRegistry=harbor.example.internal \
+    --set higress.higress-console.pluginServer.imageNamespace=mirror-plugins > "${upg_render}"
+grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_REGISTRY' "${upg_render}" | grep -q 'value: "harbor.example.internal"'
+grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_NAMESPACE' "${upg_render}" | grep -q 'value: "mirror-plugins"'
+echo "PASS: Higress Console receives the offline Wasm registry and namespace"
+
 echo "PASS: AgentTeams Helm release renders canonical resource names"
 
 # Pause/resume resolves a Loop with the controller-runtime cached client.

@@ -132,6 +132,23 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
 
+	// A legacy or directly created CR can share the Manager's credentials.
+	// Even normal cleanup would destroy shared resources.
+	if err := v1beta1.ValidateWorkerIdentity(worker.Name, worker.Spec.WorkerName); err != nil {
+		base := client.MergeFrom(worker.DeepCopy())
+		if !worker.DeletionTimestamp.IsZero() {
+			if controllerutil.RemoveFinalizer(&worker, finalizerName) {
+				return reconcile.Result{}, r.Patch(ctx, &worker, base)
+			}
+			return reconcile.Result{}, nil
+		}
+		if worker.Status.Phase == "Failed" && worker.Status.Message == err.Error() {
+			return reconcile.Result{}, nil
+		}
+		worker.Status.Phase, worker.Status.Message = "Failed", err.Error()
+		return reconcile.Result{}, r.Status().Patch(ctx, &worker, base)
+	}
+
 	if worker.DeletionTimestamp.IsZero() {
 		_, err := v1beta1.ResolveProfile(worker.Spec.Runtime, worker.Spec.Subscription)
 		if err != nil {

@@ -53,6 +53,7 @@ Where native events are available, report automatic optimization inside the exis
 | QwenPaw | Native context estimate and compact command for a shared room session. Managed delivery allows inspecting the active session only. Sender-isolated groups are unsupported. Automatic folding reports the result. |
 | Hermes | Native context figures and compress command for a unique room session. Managed checkpoint-backed sessions are read-only. |
 | OpenClaw | Requires exact Matrix channel key, fresh counters and native Gateway support. Shared main sessions are excluded. |
+| Antigravity | Read-only ACP `usage_update` sample from a completed room turn. Sessions created before the upgrade need a new sample. No manual compaction or cancellation. |
 | OpenHuman | Last room usage sample only. No manual rewrite of sender sessions. |
 | OpenCode, Qoder | No reusable room thread in the current bridges. Return unsupported. |
 

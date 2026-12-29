@@ -1,4 +1,4 @@
-name: Stage 1.3.2 connection fixes
+name: Verify 1.3.2 DeepSeek packaging
 on:
   workflow_dispatch:
     inputs:
@@ -37,14 +37,14 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ secrets.REGISTRY_USERNAME }}
           password: ${{ secrets.REGISTRY_PASSWORD }}
-      - name: Build, smoke and stage
-        env:
-          ARCH: ${{ matrix.arch }}
-          RUNTIME: ${{ matrix.runtime }}
+      - name: Refresh CLI and prompts on the pinned amd64 runtime
+        timeout-minutes: 6
         run: |
           set -euo pipefail
-          repo="$REGISTRY/agentteams/agentteams-harness-$RUNTIME"
-          base="$repo:layer-v1.3.2-preview-983349199b15-$ARCH"
+          repo="$REGISTRY/agentteams/agentteams-harness-deepseek"
+          base="$repo:layer-v1.3.2-preview-${GITHUB_SHA:0:12}-amd64"
+          target="$repo:connection-v1.3.2-preview-${GITHUB_SHA:0:12}-amd64"
+          printf 'repo=%s\nbase=%s\ntarget=%s\n' "$repo" "$base" "$target" >> "$GITHUB_ENV"
           docker build -t "$base" -f - . <<'EOF'
           FROM higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-controller@sha256:c6b0cdf9734ae77ebcd3bf25814d350d39f3cfa533ab6db070b55fc4d52d2cf8 AS cli
           FROM higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-deepseek@sha256:11770b4d4c6367f9747da0f4307234aed88338377c7babf018ac74d6936832a3
@@ -54,27 +54,25 @@ jobs:
           LABEL org.opencontainers.image.revision="990f3d54b1ad20317c8c953b31ccf804c814b024"
           EOF
           docker run --rm --network none --entrypoint sh "$base" -ec 'agt tracing --help >/dev/null; test -d /opt/agentteams/agent'
-          make -C deepseek-harness smoke IMAGE="$repo" VERSION="${base##*:}"
-          docker push "$base"
-          target="$repo:connection-v1.3.2-preview-983349199b15-$ARCH"
-          if [[ $RUNTIME == codex ]]; then
-            docker build -t "$target" --build-arg BASE="$base" --label "io.agentteams.harness.revision=$CODEX_REF" -f - codex-harness <<'EOF'
-          ARG BASE
-          FROM ${BASE}
-          COPY src/agentteams_codex/*.py /opt/venv/lib/python3.11/site-packages/agentteams_codex/
-          COPY health_adapter.py /opt/agentteams/health_adapter.py
-          EOF
-            docker run --rm --network none --entrypoint /opt/venv/bin/python "$target" -c 'from agentteams_codex.bridge import Bridge; assert Bridge.turn_thread'
-          else
-            docker build -t "$target" --build-arg WORKER_IMAGE="$base" -f shared/chatgpt/Dockerfile .
-            profile=qwenpaw-chatgpt
-            if [[ $RUNTIME == deepseek ]]; then profile=deepseek-harness-chatgpt; fi
-            id=$(docker run -d --network none --tmpfs "/var/lib/$profile" -e "AGENTTEAMS_BROWSER_SUBSCRIPTION=$profile" "$target")
-            trap 'docker rm -f "$id"' EXIT
-            for i in {1..20}; do
-              if docker exec "$id" /opt/at/venv/bin/python -I /opt/at/account.py status 11111111111111111111111111111111 | jq -e '.authenticated == false'; then break; fi
-              sleep 1
-            done
-            docker exec "$id" /opt/at/venv/bin/python -I /opt/at/account.py status 11111111111111111111111111111111 | jq -e '.authenticated == false'
-          fi
-          docker push "$target"
+      - name: Verify native DeepSeek integration
+        timeout-minutes: 5
+        run: make -C deepseek-harness smoke IMAGE="$repo" VERSION="${base##*:}"
+      - name: Verify private login service
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          profile=deepseek-harness-chatgpt
+          docker build -t "$target" --build-arg WORKER_IMAGE="$base" -f shared/chatgpt/Dockerfile .
+          id=$(docker run -d --network none --tmpfs "/var/lib/$profile" -e "AGENTTEAMS_BROWSER_SUBSCRIPTION=$profile" "$target")
+          trap 'docker rm -f "$id"' EXIT
+          for i in {1..20}; do
+            if docker exec "$id" /opt/at/venv/bin/python -I /opt/at/account.py status 11111111111111111111111111111111 | jq -e '.authenticated == false'; then break; fi
+            sleep 1
+          done
+          docker exec "$id" /opt/at/venv/bin/python -I /opt/at/account.py status 11111111111111111111111111111111 | jq -e '.authenticated == false'
+      - name: Push runtime
+        timeout-minutes: 10
+        run: docker push "$base"
+      - name: Push login variant
+        timeout-minutes: 10
+        run: docker push "$target"

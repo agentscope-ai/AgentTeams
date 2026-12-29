@@ -30,7 +30,8 @@ def adapter(monkeypatch, tmp_path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setenv("AGENTTEAMS_PROCESS_ID", "native-process")
-    task = {"task_id": "T", "room_id": "!task:hs", "status": "in_progress", "title": "Three steps",
+    task = {"task_id": "T", "task_kind": "execution", "task_plan_id": "a" * 64,
+            "main_task_id": "M", "room_id": "!task:hs", "status": "in_progress", "title": "Three steps",
             "execution": {"generation": 2, "instance_id": "container/start", "process_id": "native-process", "state": "active", "runtime": "qwenpaw",
                           "checkpoint": {"version": 4, "completed_steps": ["one"], "remaining_steps": ["two", "three"]}}}
     authority = SimpleNamespace(
@@ -99,10 +100,19 @@ def test_startup_claims_and_resumes_without_an_external_message(adapter):
         assert payload["meta"]["session_source_event_ids"] == []
         assert payload["meta"]["room_id"] == "!task:hs"
         assert '"completed_steps": ["one"]' in payload["recovery_text"]
-        assert "Continue two and three" in payload["recovery_text"]
+        assert '"remaining_steps": ["two", "three"]' in payload["recovery_text"]
+        assert "Continue two and three" not in payload["recovery_text"]
     channel.enqueue_recovered_task.side_effect = enqueue
     asyncio.run(recovery.recover())
     assert order == ["start", "claim", "native"]
+
+
+def test_unplanned_entry_is_never_claimed_or_admitted(adapter):
+    recovery, authority, task, channel = adapter
+    task.pop("task_plan_id")
+    authority.claim = lambda *_: pytest.fail("entry without a managed plan reached claim")
+    asyncio.run(recovery.recover())
+    channel.enqueue_recovered_task.assert_not_awaited()
 
 
 def test_same_generation_is_admitted_once_and_conflicts_never_enter_native(adapter):
@@ -642,11 +652,14 @@ def test_recovered_native_reasoning_is_fenced_before_task_tools(adapter, monkeyp
     import task_recovery
     recovery, authority, task, channel = adapter
     task["execution"]["state"] = state
+    task["notifyTxn"] = "dispatch-1"
     path = ROOT / "qwenpaw/adapters/teamharness/plugin.py"
     spec = importlib.util.spec_from_file_location("_recovery_teamharness", path)
     plugin = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(plugin)
     monkeypatch.setattr(task_recovery, "Recovery", lambda: authority)
+    prepare = AsyncMock()
+    monkeypatch.setattr(plugin, "_prepare_public_task_event", prepare)
     ctx = SimpleNamespace(agent=object(), request=SimpleNamespace(channel_meta={"task_execution": {
         "task_id": "T", "team_id": "team", "generation": 2, "instance_id": "container/start",
     }}), extras={}, inject_context=lambda *args, **kwargs: None)
@@ -654,14 +667,17 @@ def test_recovered_native_reasoning_is_fenced_before_task_tools(adapter, monkeyp
         if state == "needs_verification":
             with pytest.raises(RecoveryConflict):
                 await plugin._manager_report_context(ctx)
-            assert "execution_task_token" not in ctx.extras
+            prepare.assert_not_awaited()
             return
         assert await plugin._manager_report_context(ctx) is False
-        assert plugin._execution_task.get() == "T"
-        plugin._execution_task.reset(ctx.extras.pop("execution_task_token"))
+        prepare.assert_awaited_once_with(ctx, {
+            "kind": "task_assigned", "task_id": "T", "main_task_id": "M",
+            "project_id": "", "delivery_id": "dispatch-1",
+        })
         task["execution"]["generation"] = 3
         with pytest.raises(RecoveryConflict):
             await plugin._manager_report_context(ctx)
+        assert prepare.await_count == 1
     asyncio.run(scenario())
 
 

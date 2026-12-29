@@ -36,7 +36,7 @@ class StagePacketTest(unittest.TestCase):
             spec.loader.exec_module(module)
         cls.channel_type = module.AgentTeamsMatrixChannel
 
-    def receive(self, full, body, extra=None, sender="@leader:test", native_id="matrix:$event"):
+    def receive(self, full, body, extra=None, sender="@leader:test", native_id="matrix:$event", protocol="task/v1"):
         channel = self.channel_type(process=lambda *args, **kwargs: None)
         channel._user_id = "@receiver:test"
         channel._session_receipts = SimpleNamespace(was_completed=AsyncMock(return_value=False))
@@ -61,7 +61,7 @@ class StagePacketTest(unittest.TestCase):
             responses["coordination/events/" + context["id"]] = {
                 "status": "completed", "native_id": native_id, "actor": sender,
                 "recipient": "@receiver:test", "room_id": "!room:test",
-                "control": extra[key],
+                "control": extra[key], "protocol": protocol,
             }
             responses["tasks/t/meta"] = (
                 {"status": "submitted", "project_id": "p", "submission_id": "s1"}
@@ -91,7 +91,7 @@ class StagePacketTest(unittest.TestCase):
         return received[0] if received else None
 
     def assignment(self):
-        return {"session_id": "coordination-task:t:dispatch-1", "input": [{"content": [{"text": "Read the bounded task spec and ACK t."}]}], "channel_meta": {
+        return {"session_id": "coordination-task:t:dispatch-1", "input": [{"content": [{"text": "Use the prepared Task begin receipt for t."}]}], "channel_meta": {
             "room_id": "!room:test", "sender_id": "@leader:test", "agent_matrix_user_id": "@receiver:test",
             "task_id": "t", "project_id": "p", "teamharness_coordination": {"id": "a" * 32, "kind": "task_assigned", "task_id": "t", "project_id": "p", "delivery_id": "dispatch-1"}}}
 
@@ -109,9 +109,14 @@ class StagePacketTest(unittest.TestCase):
         channel = self.channel_type(process=lambda *args, **kwargs: None)
         self.assertEqual(channel.build_agent_request_from_native(packet).session_id, control["session_id"])
 
+    def test_assignment_without_task_protocol_is_not_admitted(self):
+        extra = {"org.agentteams.coordination": self.assignment()}
+        for protocol in ("", "task/v0"):
+            self.assertIsNone(self.receive("", "assignment", extra, protocol=protocol))
+
     def test_matrix_assignment_uses_bounded_context_and_isolated_session(self):
         packet = self.receive("", "@receiver 前置环节已验收，请继续任务。", {"org.agentteams.coordination": self.assignment()})
-        self.assertEqual(packet["content_parts"][0].text, "Read the bounded task spec and ACK t.")
+        self.assertEqual(packet["content_parts"][0].text, "Use the prepared Task begin receipt for t.")
         self.assertEqual(packet["meta"]["event_id"], "$event")
         self.assertTrue(packet["meta"]["teamharness_matrix_coordination"])
         channel = self.channel_type(process=lambda *args, **kwargs: None)

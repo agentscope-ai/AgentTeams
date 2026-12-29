@@ -96,6 +96,18 @@ var Routes = []Route{
 	{Method: "POST", Pattern: "/internal/v1/tasks/{id}/approvals"},
 	{Method: "POST", Pattern: "/internal/v1/tasks/{id}/unblock"},
 	{Method: "POST", Pattern: "/internal/v1/tasks/{id}/{action}"},
+	// Persist (upstream #2095).
+	{Method: "POST", Pattern: "/internal/v1/tasks/{id}/persist"},
+	{Method: "GET", Pattern: "/internal/v1/tasks/persist/active"},
+	// task/v1 aliases.
+	{Method: "POST", Pattern: "/internal/v1/tasks/{id}/plan"},
+	{Method: "POST", Pattern: "/internal/v1/tasks/{id}/begin"},
+	{Method: "POST", Pattern: "/internal/v1/tasks/{id}/amend"},
+	{Method: "POST", Pattern: "/internal/v1/tasks/{id}/rework"},
+	{Method: "POST", Pattern: "/internal/v1/tasks/{id}/force_finish"},
+	{Method: "GET", Pattern: "/internal/v1/tasks/{id}/files"},
+	{Method: "GET", Pattern: "/internal/v1/tasks/{id}/files/{artifact_id}"},
+	{Method: "POST", Pattern: "/internal/v1/tasks/{id}/files"},
 	{Method: "GET", Pattern: "/internal/v1/workflows/templates"},
 	{Method: "POST", Pattern: "/internal/v1/workflows/templates"},
 	{Method: "GET", Pattern: "/internal/v1/workflows/templates/{tid}/versions/{v}"},

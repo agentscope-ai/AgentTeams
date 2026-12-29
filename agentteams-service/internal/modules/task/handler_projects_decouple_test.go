@@ -108,7 +108,7 @@ func TestCreateTaskStandaloneCompatMaterialises(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"project_uid"}).AddRow("standalone-1"))
 	// EnsureStandaloneProject GetProject + createTask GetProject.
 	for i := 0; i < 2; i++ {
-		mock.ExpectQuery(regexp.QuoteMeta("SELECT "+projectColumns+" FROM projects WHERE project_uid = ?")).
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT " + projectColumns + " FROM projects WHERE project_uid = ?")).
 			WithArgs("standalone-1").
 			WillReturnRows(sqlmock.NewRows([]string{
 				"project_uid", "project_key", "owner_scope", "owner_team_id", "name", "status",
@@ -186,7 +186,7 @@ func projectlessListRow(id, title, scopeType, scopeID, creatorType, creatorID, t
 		"main", teamID, "", scopeType, scopeID,
 		[]byte("[]"), 3, "none", 0,
 		"", "",
-		[]byte("null"), "", "", "", "", "", "",
+		[]byte("null"), "", "", "", "", "", "", nil,
 	)
 }
 
@@ -236,7 +236,7 @@ func TestListProjectlessPrincipalScopeVisible(t *testing.T) {
 		"main", "", "", "principal", "h2",
 		[]byte("[]"), 3, "none", 0,
 		"", "",
-		[]byte("null"), "", "", "", "", "", "")
+		[]byte("null"), "", "", "", "", "", "", nil)
 	mock.ExpectQuery(regexp.QuoteMeta("FROM tasks WHERE 1=1 ORDER BY updated_at DESC, id DESC LIMIT ?")).
 		WithArgs(50).WillReturnRows(rows)
 	w := httptest.NewRecorder()

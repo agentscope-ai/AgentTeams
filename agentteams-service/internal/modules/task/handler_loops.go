@@ -37,8 +37,18 @@ func (h *Handler) authorizeLoop(ctx context.Context, r *http.Request, l *Loop, w
 	return ErrLoopNotFound
 }
 
+// loopsFrozen is the Persist-era freeze (design §2): loops are no longer
+// created or resumed — stock loops are drained read-only and new work runs
+// under Persist watches instead. Writes answer 410 Gone.
+var loopsFrozen = true
+
 // createLoop serves POST /loops (A2: project/team optional, scope=principal).
+// Frozen: new loop creation is refused (410 Gone).
 func (h *Handler) createLoop(w http.ResponseWriter, r *http.Request) {
+	if loopsFrozen {
+		writeJSON(w, http.StatusGone, map[string]any{"code": "loops_frozen", "error": "loop creation is frozen; use Persist watches"})
+		return
+	}
 	var body struct {
 		TeamUID        string          `json:"team_uid"`
 		ProjectUID     string          `json:"project_uid"`
@@ -94,6 +104,10 @@ func (h *Handler) createLoop(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) loopAction(w http.ResponseWriter, r *http.Request, action string) {
+	if loopsFrozen && action == "resume" {
+		writeJSON(w, http.StatusGone, map[string]any{"code": "loops_frozen", "error": "loop resume is frozen; use Persist watches"})
+		return
+	}
 	var body struct {
 		Source string `json:"source"`
 	}
@@ -123,7 +137,13 @@ func (h *Handler) loopAction(w http.ResponseWriter, r *http.Request, action stri
 }
 
 // triggerLoop serves POST /loops/{id}/trigger (manual occurrence).
+// Frozen with loop creation/resume: manual occurrence creation is a new
+// dispatch write and answers 410 Gone.
 func (h *Handler) triggerLoop(w http.ResponseWriter, r *http.Request) {
+	if loopsFrozen {
+		writeJSON(w, http.StatusGone, map[string]any{"code": "loops_frozen", "error": "manual loop trigger is frozen; use Persist watches"})
+		return
+	}
 	l, err := h.Store.GetLoop(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeTaskError(w, err)

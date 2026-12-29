@@ -390,8 +390,9 @@ func TestAuthorizer_TeamLeaderTaskAccess(t *testing.T) {
 func TestAuthorizer_WorkerProjectDenied(t *testing.T) {
 	az := NewAuthorizer()
 	caller := &CallerIdentity{Role: RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
+	// Worker task list is intentionally allowed through the role gate
+	// (see TestAuthorizeTaskForgeMatrix); only the project read stays denied.
 	for _, req := range []AuthzRequest{
-		{Action: ActionList, ResourceKind: "task"},
 		{Action: ActionGet, ResourceKind: "project", ResourceName: "p1", ResourceTeam: "alpha-team"},
 	} {
 		if err := az.Authorize(caller, req); err == nil {

@@ -136,13 +136,11 @@ func coordinationPayload(e coordinationEvent) map[string]any {
 	case "handoff":
 		meta["teamharness_coordinator_route"] = map[string]any{"channel": "matrix", "target_user": e.Actor, "target_session": e.RoomID}
 		if len(e.Tasks) > 0 {
-			requests, _ := json.Marshal(e.Tasks)
-			text += "\nThese main Tasks are already assigned to you in planned (pending analysis) state. Preserve each taskId, original spec and requester; use task plan on the SAME taskId to attach your execution plan, never create replacement main Tasks: " + string(requests)
 			meta["teamharness_main_tasks"] = e.Tasks
 		}
-		text += "\nUse the common task tool for authorized collaboration. Reuse any registered main Task. Only use create for a new request without a registered Task. Plan execution nodes with owners and dependencies. End after dispatch. Do not poll or send duplicate assignments."
+		requests, _ := json.Marshal(e.Tasks)
 		roster, _ := json.Marshal(e.EligibleAssignees)
-		text += "\nRegistered assignees with native notification support: " + string(roster) + ". Select execution owners from this list; other team members cannot receive this transport yet."
+		text = "These main tasks are already registered. Preserve their IDs and original requirements. Use the exact registered Task tool name including its namespace. For each pending taskId, call action=plan with that taskId, an overview of the goal, acceptance criteria, responsibilities and deliverables, and the full nodes JSON array. Each node needs id, assignedTo (registered assignee), spec and dependsOn (local IDs). Encode all required ordering in dependsOn. Plan in the current Task room when supplied. Verify the plan receipt before finishing. The system dispatches ready steps. Do not send assignments or poll. Tasks: " + string(requests) + "\nRegistered assignees: " + string(roster)
 	case "task_assigned":
 		text = "TASK_ASSIGNED: " + e.TaskID + "\nUse the framework-prepared task begin receipt. Execute only this task, keep inputs read-only, and submit files relative to its prepared output directory through the common task tool. Do not repeat begin when already prepared.\n" + e.Text
 	case "task_submitted":
@@ -163,11 +161,6 @@ func coordinationPayload(e coordinationEvent) map[string]any {
 		meta["teamharness_workflow"] = map[string]any{"type": "PROJECT_COMPLETED", "project_id": e.ProjectID}
 		meta["teamharness_final_report"] = e.FinalReport
 		text = "PROJECT_COMPLETED: " + e.ProjectID + "\nThe final state is accepted. Reply with the concise final report; the dispatcher returns it to the original Matrix conversation. Do not send another message or poll.\n" + text
-	}
-	if e.Protocol == "task/v1" && e.Kind == "handoff" {
-		requests, _ := json.Marshal(e.Tasks)
-		roster, _ := json.Marshal(e.EligibleAssignees)
-		text = "These main tasks are already registered. Preserve their IDs and original requirements. Use the exact registered Task tool name including its namespace. For each pending taskId, call action=plan with that taskId, an overview of the goal, acceptance criteria, responsibilities and deliverables, and the full nodes JSON array. Each node needs id, assignedTo (registered assignee), spec and dependsOn (local IDs). Encode all required ordering in dependsOn. Plan in the current Task room when supplied. Verify the plan receipt before finishing. The system dispatches ready steps. Do not send assignments or poll. Tasks: " + string(requests) + "\nRegistered assignees: " + string(roster)
 	}
 	user := coordinationString(original, "target_user")
 	if user == "" {

@@ -30,7 +30,7 @@ func TestTaskHandoffPreservesPendingTaskIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(full), "start_task") || !strings.Contains(string(full), "task plan") || !strings.Contains(string(full), "main-1") {
+	if strings.Contains(string(full), "start_task") || !strings.Contains(string(full), "action=plan") || !strings.Contains(string(full), "main-1") {
 		t.Fatal("pending handoff must reuse the registered Task through the common protocol")
 	}
 }

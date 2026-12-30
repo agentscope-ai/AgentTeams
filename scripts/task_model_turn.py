@@ -30,6 +30,30 @@ def append_reads(messages, reads, model_get):
         messages.append(dict(role="tool", content=json.dumps(result, ensure_ascii=False), **link))
 
 
+def local_read(call, turn, groups, command, model_get):
+    """Only expose the fixture result for the exact actor, operation and task."""
+    fn = call["function"]
+    name, args = fn["name"], fn["arguments"]
+    if not isinstance(args, dict):
+        return None
+    if groups:
+        if name not in groups["GROUPS"]:
+            return None
+        args = groups["canonical"](name, args)
+    elif name != "task":
+        return None
+    action = args.get("action")
+    if (action not in turn["snapshots"] or args.get("taskId") != turn["taskId"]
+            or args.get("team", "alpha") != "alpha"):
+        return None
+
+    def snapshot(arguments):
+        command(arguments)
+        return turn["snapshots"][action]
+
+    return model_get(args, snapshot) if action == "get" else snapshot(args)
+
+
 def main():
     turn = json.load(sys.stdin)
     root = Path(os.environ["AT_MODEL_ASSETS"])
@@ -93,9 +117,15 @@ def main():
         append_reads(payload["messages"], turn.get("reads") or [], model_get)
     start = time.monotonic()
     from task_model_backend import chat
+    if native and turn.get("snapshots"):
+        cli["command"].__globals__["shutil"] = SimpleNamespace(which=lambda key: key)
+        payload["read_fixture"] = lambda call: local_read(call, turn, groups, cli["command"], model_get)
     result = chat(payload)
     metrics = dict(input_tokens=result["prompt_eval_count"], output_tokens=result["eval_count"],
                    elapsed_ms=round(1000 * (time.monotonic() - start)))
+    if "thread_fingerprint" in result:
+        metrics["live_reads"] = result["live_reads"]
+        metrics["thread_fingerprint"] = result["thread_fingerprint"]
     if native:
         # Keep the model's original choice for diagnosis, before canonical translation.
         metrics["tool_calls"] = result["message"].get("tool_calls", [])

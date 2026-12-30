@@ -310,3 +310,36 @@ Go 三 Agent 测试的可选对照仅影响测试驱动。默认配置仍在首�
 | GPT 6.3 Astra | 16 / 408562 | 15 / 372153 | 14 / 380825 |
 
 第二轮两者均在重送审核通知、正常交付和退回待审结果前读取状态。通过审核时均省略 submissionId。第二轮比第一轮输入均增加 8679 Token，输出分别减少 70、37 Token。此处只评首步，不代表多 Agent 交付率。
+
+### 六模型团队对照与只读回传
+
+沿用上述 Team 测试的 5 个业务请求和严格验收。Codex 后端需已登录的 Codex CLI（本次为 0.174.0）和 Python 3.11+。仅用于合成数据，调用会消耗账户额度。每个决策都启用独立临时线程和临时空目录，使用 low，关闭记忆，检查模型身份和空历史。按线程累计用量计数。输出中的 thread_fingerprint 用于检验隔离，live_reads 记录同一决策里的额外读取。Codex 宿主可能额外推理，不能与 DashScope 对比绝对单价或由总量反推工具定义大小。
+
+```sh
+# 从核心仓库根目录执行，BEFORE 和 AFTER 同上
+for model in gpt-6.2-sol gpt-6.3-astra; do
+  for mode in single grouped; do
+    root="$BEFORE"
+    if [ "$mode" = grouped ]; then root="$AFTER"; fi
+    (cd agentteams-controller && AT_LOCAL_MODEL="$model" AT_EVAL_BACKEND=codex \
+      AT_MODEL_ASSETS="$root/plugins/teamharness" AT_EVAL_NAMED_FILES=1 \
+      AT_EVAL_FUNCTIONS="$mode" go test -count=1 -timeout 25m -v \
+      ./internal/server -run '^TestLocalModelTeam$')
+  done
+done
+```
+
+AT_EVAL_PUBLIC_CONTEXT=1 使用公开任务记录和本地文件清单，设为 receipt 时在 Worker 决策中将任务摘要换为真实 BeginTask 响应。AT_EVAL_FOLLOW_READS=catalog 允许同一决策查询状态与制品目录。Codex 测试驱动提前按当前调用者身份获取固定任务的只读快照，只有对应读取请求才将结果发给模型。不会隐式替模型重领任务、提交结果或修正参数。仅在测试驱动中限制只读回传次数。
+
+| 模型 | 严格路径第一轮 → 第二轮 | 公开记录第一轮 → 第二轮 |
+|---|---|---|
+| Qwen 3.6 Plus | 5/5 → 4/5 | 4/5 → 3/5 |
+| Qwen 3.8 Max | 0/5 → 0/5 | 0/5 → 3/5 |
+| Qwen 4 Max | 0/5 → 0/5 | 0/5 → 0/5 |
+| DeepSeek V4.1 Flash | 0/5 → 0/5 | 0/5 → 0/5 |
+| GPT 6.2 Sol | 0/5 → 0/5 | 0/5 → 0/5 |
+| GPT 6.3 Astra | 0/5 → 0/5 | 0/5 → 0/5 |
+
+GPT 严格路径 20 次中 19 次在首个 Worker 产出文件后查询状态。另用原始输入对并行、串行依赖做查询回传。Sol 第一轮并行场景在 3 次状态查询后交付成功，累计 150749 Token。其余 7 次中 6 次停在 Worker 再次调用 begin，1 次计划不合格。回执对照中 Qwen 3.8 从 0/5 到 2/5，Qwen 4 两版均 0/5。各套场景分开记录，失败包括测试驱动未覆盖的操作序列，不能视作产品交付率。
+
+另测将 get 和文件读取合为一组、拆开执行重试和升级审核的方案。两套 18 题中 Qwen 4 合计从 21/36 到 25/36，Qwen 3.8 从 33/36 到 30/36，Qwen 3.6 从 32/36 到 31/36，DeepSeek 从 13/36 到 11/36。该组实验未进入实现。保留默认单工具。

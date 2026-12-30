@@ -337,12 +337,12 @@ func runPlannedWorker(t *testing.T, h *TaskHandler, store *ossfake.Memory, id, w
 	if len(resultStatuses) > 0 {
 		status = resultStatuses[0]
 	}
-	return runWorkerSubmission(t, h, store, id, worker, deliver, func() (string, string, taskSubmitRequest) {
+	return runWorkerSubmission(t, h, store, id, worker, deliver, func(json.RawMessage) (string, string, taskSubmitRequest) {
 		return "output.txt", produce(), taskSubmitRequest{Summary: "Candidate " + id, Status: status}
 	})
 }
 
-func runWorkerSubmission(t *testing.T, h *TaskHandler, store *ossfake.Memory, id, worker string, deliver bool, produce func() (string, string, taskSubmitRequest)) string {
+func runWorkerSubmission(t *testing.T, h *TaskHandler, store *ossfake.Memory, id, worker string, deliver bool, produce func(json.RawMessage) (string, string, taskSubmitRequest)) string {
 	t.Helper()
 	key := "teams/alpha/shared/tasks/" + id + "/meta.json"
 	child, err := h.coordination.read(t.Context(), key)
@@ -361,7 +361,7 @@ func runWorkerSubmission(t *testing.T, h *TaskHandler, store *ossfake.Memory, id
 	if w.Code != 200 {
 		t.Fatalf("begin %s: %d %s", id, w.Code, w.Body.String())
 	}
-	name, content, submission := produce()
+	name, content, submission := produce(w.Body.Bytes())
 	r = httptest.NewRequest(http.MethodPost, "/files?name="+url.QueryEscape(name)+"&kind=output", strings.NewReader(content))
 	r.SetPathValue("id", id)
 	r.Header.Set("X-AgentTeams-Process-ID", "process-1")

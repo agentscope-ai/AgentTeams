@@ -8,6 +8,9 @@ from urllib.request import Request, urlopen
 
 def chat(payload):
     backend = os.getenv("AT_EVAL_BACKEND", "ollama")
+    if backend == "codex":
+        from task_model_codex import chat as codex_chat
+        return codex_chat(payload)
     headers = {"Content-Type": "application/json"}
     if backend == "ollama":
         url = "http://127.0.0.1:11434/api/chat"

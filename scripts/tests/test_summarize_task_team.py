@@ -24,6 +24,14 @@ class TeamLogTest(unittest.TestCase):
             "total_tokens": 650, "failed_case_tokens": 390, "tokens_per_delivery": 325,
         })
 
+    def test_live_reads_count_once_without_duplicating_usage(self):
+        lines = []
+        for name in bench["CASES"]:
+            lines += ['actor=lead-cr stage=handoff {"input_tokens":22,"output_tokens":4,"live_reads":[{"function":{"name":"task_status"}}]}',
+                      f'TEAM case={name} success=false input=22 output=4 calls=1 turns=2 elapsed_ms=50']
+        results = bench["parse"](lines + ["--- FAIL: TestLocalModelTeam (2.30s)"])
+        self.assertEqual(bench["compare"](results, results)["before"]["reported_usage"]["total_tokens"], 130)
+
     def test_invalid_usage_is_not_a_score(self):
         with self.assertRaisesRegex(ValueError, "Inconsistent token"):
             bench["parse"](['actor=lead-cr stage=handoff {"input_tokens":99,"output_tokens":3}',

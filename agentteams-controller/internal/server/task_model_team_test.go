@@ -55,48 +55,7 @@ func TestLocalModelTeam(t *testing.T) {
 			}
 			turn := func(role, actor, stage, id, question string) decision {
 				t.Helper()
-				var reads []map[string]any
-				for {
-					data, err := json.Marshal(map[string]any{"reads": reads, "role": role, "stage": stage, "taskId": id, "request": question})
-					if err != nil {
-						t.Fatal(err)
-					}
-					cmd := exec.CommandContext(t.Context(), "python3", "../../../scripts/task_model_turn.py")
-					cmd.Stdin = strings.NewReader(string(data))
-					raw, err := cmd.CombinedOutput()
-					if err != nil {
-						t.Fatalf("model %s: %v %s", actor, err, raw)
-					}
-					var reply struct {
-						Args      decision
-						ToolCalls []json.RawMessage `json:"tool_calls"`
-						ReadArgs  json.RawMessage   `json:"read_args"`
-						Error     string
-						In        int `json:"input_tokens"`
-						Out       int `json:"output_tokens"`
-					}
-					if err := json.Unmarshal(raw, &reply); err != nil {
-						t.Fatal(err, string(raw))
-					}
-					inferences++
-					inputs += reply.In
-					outputs += reply.Out
-					t.Logf("actor=%s stage=%s %s", actor, stage, raw)
-					if reply.Error != "" {
-						t.Fatal(reply.Error)
-					}
-					catalog := mode == "catalog" && reply.Args.Action == "files_list"
-					if !follow || (reply.Args.Action != "get" && !catalog) {
-						return reply.Args
-					}
-					// Limit only this experiment's inference spend. Never redirect the model
-					// to a particular write or substitute the expected answer.
-					if len(reads) >= 2 {
-						t.Fatal("read follow-up budget exhausted")
-					}
-					if len(reply.ToolCalls) != 1 || len(reply.ReadArgs) == 0 {
-						t.Fatal("missing native read")
-					}
+				snapshot := func(catalog bool) json.RawMessage {
 					caller := leader
 					if role == "worker" {
 						caller = &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: actor, Team: "alpha"}
@@ -109,11 +68,67 @@ func TestLocalModelTeam(t *testing.T) {
 					} else {
 						h.GetTaskResource(w, withCaller(r, caller))
 					}
-					calls++
+
 					if w.Code != 200 {
 						t.Fatalf("task read %d: %s", w.Code, w.Body.String())
 					}
-					reads = append(reads, map[string]any{"call": reply.ToolCalls[0], "args": reply.ReadArgs, "response": json.RawMessage(w.Body.Bytes())})
+					return json.RawMessage(w.Body.Bytes())
+				}
+				// The Codex transport keeps a dynamic tool call open. Prepare read-only
+				// replies for this fixed actor and ID, unseen until explicitly requested.
+				var available map[string]json.RawMessage
+				if follow && os.Getenv("AT_EVAL_BACKEND") == "codex" && stage != "produce" {
+					available = map[string]json.RawMessage{"get": snapshot(false)}
+					if mode == "catalog" {
+						available["files_list"] = snapshot(true)
+					}
+				}
+				var reads []map[string]any
+				for {
+					data, err := json.Marshal(map[string]any{"snapshots": available, "reads": reads, "role": role, "stage": stage, "taskId": id, "request": question})
+					if err != nil {
+						t.Fatal(err)
+					}
+					cmd := exec.CommandContext(t.Context(), "python3", "../../../scripts/task_model_turn.py")
+					cmd.Stdin = strings.NewReader(string(data))
+					raw, err := cmd.CombinedOutput()
+					if err != nil {
+						t.Fatalf("model %s: %v %s", actor, err, raw)
+					}
+					var reply struct {
+						Args      decision
+						LiveReads []json.RawMessage `json:"live_reads"`
+						ToolCalls []json.RawMessage `json:"tool_calls"`
+						ReadArgs  json.RawMessage   `json:"read_args"`
+						Error     string
+						In        int `json:"input_tokens"`
+						Out       int `json:"output_tokens"`
+					}
+					if err := json.Unmarshal(raw, &reply); err != nil {
+						t.Fatal(err, string(raw))
+					}
+					inferences += 1 + len(reply.LiveReads)
+					calls += len(reply.LiveReads)
+					inputs += reply.In
+					outputs += reply.Out
+					t.Logf("actor=%s stage=%s %s", actor, stage, raw)
+					if reply.Error != "" {
+						t.Fatal(reply.Error)
+					}
+					catalog := mode == "catalog" && reply.Args.Action == "files_list"
+					if available != nil || !follow || (reply.Args.Action != "get" && !catalog) {
+						return reply.Args
+					}
+					// Limit only this experiment's inference spend. Never redirect the model
+					// to a particular write or substitute the expected answer.
+					if len(reads) >= 2 {
+						t.Fatal("read follow-up budget exhausted")
+					}
+					if len(reply.ToolCalls) != 1 || len(reply.ReadArgs) == 0 {
+						t.Fatal("missing native read")
+					}
+					calls++
+					reads = append(reads, map[string]any{"call": reply.ToolCalls[0], "args": reply.ReadArgs, "response": snapshot(catalog)})
 				}
 			}
 			const root = "teams/alpha/shared/tasks/"
@@ -130,7 +145,9 @@ func TestLocalModelTeam(t *testing.T) {
 			main["spec"] = goal
 			putTask(store, root+"main/meta.json", main)
 			handoff := roster + "The team has just received this new request. No steps exist yet. Customer: " + goal
-			if os.Getenv("AT_EVAL_PUBLIC_HANDOFF") == "1" {
+			receiptContext := os.Getenv("AT_EVAL_PUBLIC_CONTEXT") == "receipt"
+			publicContext := receiptContext || os.Getenv("AT_EVAL_PUBLIC_CONTEXT") == "1"
+			if publicContext || os.Getenv("AT_EVAL_PUBLIC_HANDOFF") == "1" {
 				snapshot, err := json.Marshal(publicTaskResource("main", "alpha", read("main")))
 				if err != nil {
 					t.Fatal(err)
@@ -195,7 +212,7 @@ func TestLocalModelTeam(t *testing.T) {
 					question += " File from worker-cr: " + accepted[0]
 				}
 				var result decision
-				receipt := runWorkerSubmission(t, h, store, id, node.AssignedTo, true, func() (string, string, taskSubmitRequest) {
+				receipt := runWorkerSubmission(t, h, store, id, node.AssignedTo, true, func(prepared json.RawMessage) (string, string, taskSubmitRequest) {
 					result = turn("worker", node.AssignedTo, "produce", id, question)
 					if result.Summary == "" {
 						t.Fatal("empty file")
@@ -207,6 +224,23 @@ func TestLocalModelTeam(t *testing.T) {
 					names = append(names, name)
 					content := materializeModelOutput(t, name, result.Summary)
 					state := fmt.Sprintf("%s\nYour execution is in progress. Your output directory now contains %s with %q. No receipt yet.", question, name, content)
+					if publicContext {
+						// Give an isolated Worker its actual post-begin state. Local
+						// output has no entry in the published artifact catalog yet.
+						workspace := map[string]any{"localOutputs": []map[string]string{{"name": name, "content": content}}}
+						if receiptContext {
+							// The Worker already acquired its workspace. Keep the
+							// controller's real receipt separate from local outputs.
+							workspace["preparationReceipt"] = prepared
+						} else {
+							workspace["task"] = publicTaskResource(id, "alpha", read(id))
+						}
+						snapshot, err := json.Marshal(workspace)
+						if err != nil {
+							t.Fatal(err)
+						}
+						state = question + "\nCurrent record and local workspace: " + string(snapshot)
+					}
 					next := turn("worker", node.AssignedTo, "assignment", id, state)
 					if native && !reflect.DeepEqual(next.Files, []string{name}) {
 						t.Fatal("submission did not select the produced file")

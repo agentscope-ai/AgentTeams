@@ -207,21 +207,27 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 	if absent {
 		runtime = worker.Spec.DeploymentRuntime()
 	}
-	if !absent && (actual.InstanceID == "" || runtime == "" || !backend.ValidProcessRuntime(runtime)) {
+	instance := actual.InstanceID
+	if op := current.Handoff; op != nil && op.Phase != "completed" {
+		if absent || actual.HandoffLabel != op.TargetLabel() || !actual.MatchesRuntime(op.TargetRuntime) || (actual.Status != backend.StatusStopped && actual.Status != backend.StatusFailed) {
+			writeError(w, 409, "handoff target changed before replacement")
+			return
+		}
+		if instance == "" {
+			instance = actual.TerminatedInstanceID
+		}
+	}
+	if !absent && (instance == "" || runtime == "" || !backend.ValidProcessRuntime(runtime)) {
 		writeError(w, 409, "current Worker backend identity unavailable")
 		return
 	}
 	start := matrix.ActiveStart
-	if !absent && (start.InstanceID != wb.Name()+"/"+actual.InstanceID || start.Runtime != service.WorkerHarnessRuntime(runtime) || start.ProcessID == "") {
+	if !absent && (start.InstanceID != wb.Name()+"/"+instance || start.Runtime != service.WorkerHarnessRuntime(runtime) || start.ProcessID == "") {
 		if actual.Status != backend.StatusStopped && actual.Status != backend.StatusFailed {
 			writeError(w, 409, "the running Worker must register its current source start")
 			return
 		}
-		start = service.WorkerStart{InstanceID: wb.Name() + "/" + actual.InstanceID, Runtime: service.WorkerHarnessRuntime(runtime)}
-	}
-	if op := current.Handoff; op != nil && op.Phase != "completed" && (absent || actual.HandoffLabel != op.TargetLabel() || !actual.MatchesRuntime(op.TargetRuntime) || (actual.Status != backend.StatusStopped && actual.Status != backend.StatusFailed)) {
-		writeError(w, 409, "handoff target changed before replacement")
-		return
+		start = service.WorkerStart{InstanceID: wb.Name() + "/" + instance, Runtime: service.WorkerHarnessRuntime(runtime)}
 	}
 	if backend.IsSubscription(worker.Spec.DeploymentRuntime()) && !backend.IsSubscription(input.Target) {
 		selection.GatewayModel = strings.TrimSpace(h.deps.DefaultModel)

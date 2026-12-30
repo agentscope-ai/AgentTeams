@@ -172,6 +172,18 @@ func TestRuntimeHandoffPreflightPersistsActualStartAndSurvivesControllerRestart(
 	if _, tag, err := runtimeStore.Load(t.Context(), "stable-name"); err != nil || tag != creatingETag {
 		t.Fatalf("target diagnostic changed persistent state %q %v", tag, err)
 	}
+	retry := `{"request_id":"retry","target_runtime":"codex"}`
+	if w := call(http.MethodPost, retry, creatingETag); w.Code != 409 {
+		t.Fatalf("accepted target without start identity: %d %s", w.Code, w.Body)
+	}
+	target.TerminatedInstanceID = "target/dead"
+	if w := call(http.MethodPost, retry, stoppedETag); w.Code != 409 {
+		t.Fatalf("stale retry replaced the target: %d %s", w.Code, w.Body)
+	}
+	if w := call(http.MethodPost, retry, creatingETag); w.Code != 200 ||
+		!strings.Contains(w.Body.String(), `"id":"retry"`) || !strings.Contains(w.Body.String(), `"phase":"stopping"`) {
+		t.Fatalf("failed target retry: %d %s", w.Code, w.Body)
+	}
 
 	caller.ServiceAccountNamespace = "other"
 	if w := call(http.MethodGet, "", ""); w.Code != 403 {

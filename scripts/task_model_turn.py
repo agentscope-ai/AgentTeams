@@ -1,4 +1,5 @@
 """Run one isolated model turn for TestLocalModelTeam. No shell or network tools."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -67,16 +68,17 @@ def artifact_read(artifacts, args):
     return view
 
 
-def read_batch(payload, result, read, chat, *, prepared=False):
+def read_batch(payload, result, read, chat, *, prepared=False, budget=None):
     """Follow read-only batches in one decision, retaining the original call IDs."""
     history = list(payload["messages"])
     reads = []
-    # Older probes replayed get and files_list in Go. In the prepared Leader
-    # probe the same budget covers two status rounds and an artifact round,
-    # in any order. Stop on mixed batches or a missing authorized response.
-    for index in range(3 if prepared else 1):
+    # With verified views, count actual reads across rounds. Grouping
+    # independent reads in a single response must not consume extra budget.
+    rounds = budget if budget is not None else (3 if prepared else 1)
+    for index in range(rounds):
         calls = result["message"].get("tool_calls") or []
-        if not calls or len(calls) > 2:
+        available = 2 if budget is None else budget - len(reads)
+        if not calls or len(calls) > available:
             return result
         responses = []
         for call in calls:
@@ -113,6 +115,8 @@ def local_read(call, turn, groups, command, model_get):
     if not isinstance(args, dict):
         return None
     if name == "read":
+        if set(args) == {"path"} and isinstance(args["path"], str) and args["path"] in turn.get("downloads", {}):
+            return {"content": turn["downloads"][args["path"]]}
         return workspace_read(turn.get("outputs"), turn["taskId"], args)
     if groups:
         if name not in groups["GROUPS"]:
@@ -121,11 +125,27 @@ def local_read(call, turn, groups, command, model_get):
     elif name != "task":
         return None
     action = args.get("action")
-    if action == "files_read" and turn.get("artifacts") and args.get("team", "alpha") == "alpha":
+    if action in {"files_read", "files_get"} and turn.get("artifacts") and args.get("team", "alpha") == "alpha":
         command(args)
-        return artifact_read(turn["artifacts"], args)
+        view = artifact_read(turn["artifacts"], args)
+        if action == "files_read" or not view:
+            return view
+        # Model the isolated download receipt for verified UTF-8 fixtures.
+        # Only the local read tool can reveal the bytes. Never open a host path.
+        if not turn.get("batchViews") or not turn.get("outputs"):
+            return None
+        data = view["text"].encode()
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != view["version"] or Path(view["name"]).name != view["name"]:
+            return None
+        identity = next(k for k, v in turn["artifacts"].items() if v is view)
+        path = f"/tmp/agentteams-task-input-{identity}/{view['name']}"
+        turn.setdefault("downloads", {})[path] = view["text"]
+        return dict(taskId=view["taskId"], name=view["name"], version=view["version"],
+                    artifactId=identity, localPath=path, size=len(data), sha256=digest)
     target = args.get("taskId")
-    views = turn.get("snapshots") if target == turn["taskId"] else (turn.get("children") or {}).get(target)
+    views = ((turn.get("snapshots") or turn.get("batchViews")) if target == turn["taskId"]
+             else (turn.get("children") or {}).get(target))
     if (action not in {"get", "files_list"} or not views or action not in views
             or args.get("team", "alpha") != "alpha"):
         return None
@@ -231,17 +251,22 @@ def main():
         append_reads(payload["messages"], turn.get("reads") or [], model_get, turn)
     start = time.monotonic()
     from task_model_backend import chat
+    verified = bool(turn.get("batchViews"))
+    budget = turn["remainingReads"] if verified else None
     if native and turn.get("snapshots"):
         cli["command"].__globals__["shutil"] = SimpleNamespace(which=lambda key: key)
         # Keep the status/catalog budget and allow one read per verified artifact.
-        payload["read_budget"] = 2 + len(turn.get("artifacts") or {})
+        payload["read_budget"] = budget if verified else 2 + len(turn.get("artifacts") or {})
         payload["read_fixture"] = lambda call: local_read(call, turn, groups, cli["command"], model_get)
     result = chat(payload)
-    if native and turn.get("artifacts") and os.getenv("AT_EVAL_BACKEND") == "dashscope":
+    # Keep single Worker status and workspace responses in the Go loop
+    # so a subsequent file publication can still receive its real receipt.
+    parallel = len(result["message"].get("tool_calls") or []) > 1
+    if native and (turn.get("artifacts") or (verified and parallel)) and os.getenv("AT_EVAL_BACKEND") == "dashscope":
         cli["command"].__globals__["shutil"] = SimpleNamespace(which=lambda key: key)
         result = read_batch(payload, result,
                             lambda c: local_read(c, turn, groups, cli["command"], model_get), chat,
-                            prepared=bool(turn.get("children")))
+                            prepared=verified or bool(turn.get("children")), budget=budget)
     metrics = dict(input_tokens=result["prompt_eval_count"], output_tokens=result["eval_count"],
                    elapsed_ms=round(1000 * (time.monotonic() - start)))
     if "live_reads" in result:

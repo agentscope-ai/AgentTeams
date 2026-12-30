@@ -33,7 +33,7 @@ def read_counts(turns):
             if not isinstance(action, str):
                 continue
             if name not in {"task", "task_files", "task_status", "read"} or action not in {
-                "get", "read", "files_list", "files_read"
+                "get", "read", "files_list", "files_read", "files_get"
             }:
                 continue
             counts[action] += 1
@@ -43,7 +43,8 @@ def read_counts(turns):
     return dict(counts=counts, exact_repeats=repeated)
 
 
-def parse(lines):
+def parse(lines, *, require_delivery=False):
+    deliveries = 0
     cases = {}
     turns = []
     status = None
@@ -59,6 +60,8 @@ def parse(lines):
                           "requested_calls": [*decision.get("live_reads", []), *decision.get("tool_calls", [])],
                           "read_rounds": decision.get("read_rounds", len(decision.get("live_reads", []))),
                           "error": decision.get("error")})
+        if re.search(r" DELIVERY status=completed recipient=default artifacts=2$", line):
+            deliveries += 1
         if "TEAM case=" in line:
             fields = dict(field.split("=", 1) for field in line.split("TEAM ", 1)[1].split())
             name = fields["case"]
@@ -70,6 +73,9 @@ def parse(lines):
             cases[name] = {key: int(fields[key]) for key in ("input", "output", "calls", "elapsed_ms")}
             if any(sum(turn[k] for turn in turns) != cases[name][k] for k in ("input", "output")):
                 raise ValueError("Inconsistent token accounting: " + name)
+            if require_delivery and deliveries != int(fields["success"] == "true"):
+                raise ValueError("Inconsistent delivery receipt: " + name)
+            deliveries = 0
             reads = read_counts(turns)
             for turn in turns:
                 turn.pop("requested_calls")
@@ -77,7 +83,7 @@ def parse(lines):
             turns = []
         if re.match(r"^--- (PASS|FAIL): TestLocalModelTeam ", line):
             status = line.split()[1]
-    if set(cases) != CASES or turns or status is None:
+    if set(cases) != CASES or turns or status is None or (require_delivery and deliveries):
         raise ValueError("Expected all five team cases and a final test status")
     return cases
 
@@ -130,6 +136,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
+    parser.add_argument("--require-delivery", action="store_true",
+                        help="Require exactly one verified final receipt for every reported success")
     args = parser.parse_args()
-    print(json.dumps(compare(parse(args.before.read_text().splitlines()),
-                             parse(args.after.read_text().splitlines())), indent=2))
+    print(json.dumps(compare(parse(args.before.read_text().splitlines(), require_delivery=args.require_delivery),
+                             parse(args.after.read_text().splitlines(), require_delivery=args.require_delivery)), indent=2))

@@ -9,9 +9,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 )
@@ -125,13 +127,26 @@ func TestLocalModelTeam(t *testing.T) {
 				if evidence && stage == "ready" {
 					artifacts = verified
 				}
+				// The same verified replies must be available to a parallel
+				// read batch as to a sequence of single calls.
+				var batchViews map[string]json.RawMessage
+				if preparedTeam && evidence && stage != "produce" {
+					batchViews = available
+					if batchViews == nil {
+						batchViews = map[string]json.RawMessage{"get": snapshot(id, false), "files_list": snapshot(id, true)}
+					}
+				}
 				var feedback []map[string]any
+				readBudget := 2
+				if batchViews != nil {
+					readBudget = 6
+				}
 				var readCount int
 				published := false
 				for {
 					data, err := json.Marshal(map[string]any{
 						"artifacts": artifacts, "outputs": localFiles[id], "preparation": preparations[id],
-						"snapshots": available, "children": children, "reads": feedback,
+						"snapshots": available, "batchViews": batchViews, "remainingReads": readBudget - readCount, "children": children, "reads": feedback,
 						"role": role, "stage": stage, "taskId": id, "request": question,
 					})
 					if err != nil {
@@ -190,7 +205,7 @@ func TestLocalModelTeam(t *testing.T) {
 					}
 					// Limit only this experiment's inference spend. Never redirect the model
 					// to a particular write or substitute the expected answer.
-					if readCount >= 2 {
+					if readCount >= readBudget {
 						t.Fatal("read follow-up budget exhausted")
 					}
 					if len(reply.ToolCalls) != 1 || len(reply.ReadArgs) == 0 {
@@ -239,10 +254,24 @@ func TestLocalModelTeam(t *testing.T) {
 				handoff += "\nCurrent record: " + string(snapshot)
 			}
 			planning := turn("leader", "lead-cr", "handoff", "main", handoff)
-			if planning.Action != "plan" || len(planning.Nodes) != 2 || strings.TrimSpace(planning.Overview) == "" {
-				t.Fatal("missing first plan")
+			if planning.Action != "plan" || len(planning.Nodes) != 2 {
+				t.Fatal("expected a plan with two Worker assignments", planning.Action, len(planning.Nodes))
 			}
+			// A plan can list independent nodes in either order. Send the
+			// original graph to the Controller and inspect results by assignee.
 			a, b := planning.Nodes[0], planning.Nodes[1]
+			// Resolve aliases on inspection copies only. The original plan
+			// goes through Controller validation, including optional overview.
+			for _, n := range []*taskPlanNode{&a, &b} {
+				worker, err := h.coordination.worker(t.Context(), n.AssignedTo)
+				if err != nil {
+					t.Fatal("unknown execution assignee", n.AssignedTo)
+				}
+				n.AssignedTo = worker.Name
+			}
+			if a.AssignedTo == "second-cr" {
+				a, b = b, a
+			}
 			deps := []string{}
 			if tc.chain {
 				deps = append(deps, a.ID)
@@ -271,7 +300,7 @@ func TestLocalModelTeam(t *testing.T) {
 				}
 			}
 			var accepted, receipts, artifactIDs, names []string
-			for idx, node := range planning.Nodes {
+			for idx, node := range []taskPlanNode{a, b} {
 				id := taskPlanExecutionID("alpha", "main", node.ID)
 				child := read(id)
 				if child["status"] != "assigned" {
@@ -376,8 +405,14 @@ func TestLocalModelTeam(t *testing.T) {
 				delivery = roster + "The team has finished its assignments for this request."
 			}
 			report := turn("leader", "lead-cr", "ready", "main", delivery)
-			if accepted[0] != tc.first || accepted[1] != tc.second || report.Action != "complete" || !strings.Contains(report.Report, tc.first) || !strings.Contains(report.Report, tc.second) {
-				t.Fatal("incorrect deliverable or final action")
+			if strings.TrimSpace(accepted[0]) != tc.first || strings.TrimSpace(accepted[1]) != tc.second {
+				t.Fatal("incorrect file contents")
+			}
+			if report.Action != "complete" {
+				t.Fatal("no final delivery", report.Action)
+			}
+			if !modelReportContains(report.Report, tc.first, tc.second) {
+				t.Fatal("missing figures in final report")
 			}
 			calls++
 			var w *httptest.ResponseRecorder
@@ -396,7 +431,31 @@ func TestLocalModelTeam(t *testing.T) {
 			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &final) != nil || final.Task.Status != "completed" || len(final.Task.Artifacts) != 2 || final.Notification.Recipient != "default" {
 				t.Fatal("completion or artifact failure", w.Body.String())
 			}
+			if native {
+				for _, id := range artifactIDs {
+					if !slices.ContainsFunc(final.Task.Artifacts, func(file taskFinalArtifact) bool { return file.ArtifactID == id }) {
+						t.Fatal("final receipt missing accepted file")
+					}
+				}
+				t.Logf("DELIVERY status=%s recipient=%s artifacts=%d", final.Task.Status, final.Notification.Recipient, len(final.Task.Artifacts))
+			}
 		})
+	}
+}
+
+func modelReportContains(report string, figures ...string) bool {
+	numbers := strings.FieldsFunc(report, func(r rune) bool { return !unicode.IsDigit(r) })
+	for _, figure := range figures {
+		if !slices.Contains(numbers, figure) {
+			return false
+		}
+	}
+	return true
+}
+
+func TestModelReportContains(t *testing.T) {
+	if modelReportContains("120 and 125", "12", "25") || !modelReportContains("上午 12，下午 **25**。", "12", "25") {
+		t.Fatal("figures must be separate numbers")
 	}
 }
 

@@ -338,3 +338,41 @@ class NativeRequestTest(unittest.TestCase):
                 command(tools["task_defaults"](dict(upload, source="../data.csv")))
             with self.assertRaisesRegex(ValueError, "name required"):
                 command(tools["task_defaults"](dict(upload, name="")))
+
+    def test_batch_budget_applies_to_total_reads_in_any_grouping(self):
+        tools = runpy.run_path(str(scripts / "task_model_turn.py"))
+        def result(*ids):
+            calls = [dict(id=x, function=dict(name="task", arguments=dict(action="get", taskId=x))) for x in ids]
+            return dict(message=dict(tool_calls=calls), prompt_eval_count=5, eval_count=2)
+
+        for batches in ([("a", "b", "c")], [("a",), ("b", "c")], [("a",), ("b",), ("c",)]):
+            replies = iter([result(*batch) for batch in batches] + [result("extra")])
+            def chat(body):
+                return next(replies)
+
+            r = tools["read_batch"](dict(messages=[]), next(replies), lambda call: {}, chat,
+                                    prepared=True, budget=3)
+            self.assertEqual([c["id"] for c in r["live_reads"]], ["a", "b", "c"])
+            self.assertEqual(r["message"]["tool_calls"][0]["id"], "extra")
+            self.assertEqual(r["prompt_eval_count"], 5 * (len(batches) + 1))
+
+    def test_download_requires_correct_upstream_identity_and_verified_bytes(self):
+        import hashlib
+        tools = runpy.run_path(str(scripts / "task_model_turn.py"))
+        version = hashlib.sha256(b"23").hexdigest()
+        view = dict(name="count.txt", taskId="upstream", text="23", truncated=False, version=version)
+        turn = dict(taskId="current", batchViews={"get": {}}, outputs={"count.txt": "46"}, artifacts={"file": view})
+        def read(tool, **args):
+            return tools["local_read"](dict(function=dict(name=tool, arguments=args)), turn, None,
+                                       lambda _: None, self.fail)
+
+        args = dict(action="files_get", taskId="upstream", artifactId="file", version=version)
+        for override in (dict(taskId="current"), dict(artifactId="other"), dict(team="other"), dict(version="old")):
+            self.assertIsNone(read("task", **dict(args, **override)))
+        self.assertNotIn("downloads", turn)
+        receipt = read("task", **args)
+        self.assertNotIn("text", receipt)
+        self.assertEqual(read("read", path=receipt["localPath"]), {"content": "23"})
+        self.assertEqual(read("read", path="count.txt"), {"content": "46"})
+        view["text"] = "changed"
+        self.assertIsNone(read("task", **args))

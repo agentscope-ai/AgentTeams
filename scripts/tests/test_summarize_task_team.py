@@ -85,3 +85,18 @@ class TeamLogTest(unittest.TestCase):
             "unverified_after_lookup": ["lookup"],
             "delivered_without_lookup": ["dependency"],
         })
+
+    def test_final_delivery_requires_a_unique_receipt_in_each_case(self):
+        marker = 'fixture.go:10: DELIVERY status=completed recipient=default artifacts=2'
+        def logs(first):
+            lines = []
+            for i, name in enumerate(sorted(bench["CASES"])):
+                lines.extend(first if i == 0 else [marker])
+                lines.append(f'TEAM case={name} success=true input=0 output=0 calls=0 turns=0 elapsed_ms=0')
+            return lines + ["--- PASS: TestLocalModelTeam (2.30s)"]
+
+        self.assertEqual(len(bench["parse"](logs([marker]), require_delivery=True)), 5)
+        for invalid in ([], [marker, marker], [marker.replace("default", "worker")],
+                        [marker.replace("completed", "pending")], [marker.replace("=2", "=1")]):
+            with self.assertRaisesRegex(ValueError, "delivery receipt"):
+                bench["parse"](logs(invalid), require_delivery=True)

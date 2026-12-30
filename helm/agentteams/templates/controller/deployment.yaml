@@ -68,8 +68,8 @@ spec:
               controller reads at Create() time for the agent PodTemplateSpec
               overlay (same namespace, key: pod-template.yaml). Users wanting
               to inject sysctls / nodeSelector / tolerations / imagePullSecrets
-              etc. into every Manager/Worker Pod must create a ConfigMap with
-              this exact name. Absent ConfigMap = no overlay (default shape).
+              etc. can use agent.podTemplate or manage that ConfigMap directly.
+              Absent ConfigMap = no overlay (default shape).
               See docs/design/agent-pod-template.md.
             */}}
             - name: AGENTTEAMS_CONTROLLER_NAME

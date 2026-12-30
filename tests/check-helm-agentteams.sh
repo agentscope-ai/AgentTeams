@@ -23,6 +23,41 @@ helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" > "${render}"
 grep -q 'name: agentteams-controller' "${render}"
 grep -q 'app.kubernetes.io/name: agentteams' "${render}"
 
+if grep -q 'pod-template.yaml:' "${render}"; then
+    echo "Unexpected default agent Pod template" >&2
+    exit 1
+fi
+helm template prod "${CHART}" "${COMMON_ARGS[@]}" --namespace agentteams-system \
+    --show-only templates/controller/agent-pod-template.yaml -f - > "${upg_render}" <<'YAML'
+agent:
+  podTemplate:
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      volumes:
+        - name: settings
+          configMap:
+            name: agent-settings
+      containers:
+        - name: worker
+          volumeMounts:
+            - name: settings
+              mountPath: /etc/agent-settings
+              readOnly: true
+YAML
+grep -q '^  name: prod-agentteams-controller$' "${upg_render}"
+grep -q '^  namespace: agentteams-system$' "${upg_render}"
+grep -q '^  pod-template.yaml: |' "${upg_render}"
+grep -q 'kubernetes.io/arch: arm64' "${upg_render}"
+grep -q 'name: agent-settings' "${upg_render}"
+grep -q 'mountPath: /etc/agent-settings' "${upg_render}"
+if helm template prod "${CHART}" "${COMMON_ARGS[@]}" --set agent.podTemplate.kind=Pod > /dev/null 2> "${drift_err}"; then
+    echo "Accepted a Pod instead of an agent PodTemplateSpec" >&2
+    exit 1
+fi
+grep -q 'agent.podTemplate' "${drift_err}"
+echo "PASS: opt-in agent Pod template supports scheduling and ConfigMap mounts"
+
 helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" \
     --set higress.higress-console.pluginServer.imageRegistry=harbor.example.internal \
     --set higress.higress-console.pluginServer.imageNamespace=mirror-plugins > "${upg_render}"

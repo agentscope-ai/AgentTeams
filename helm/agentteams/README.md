@@ -80,8 +80,10 @@ Check that the server contains the required plugin versions.
 Leave `higress.global.enablePluginServer` disabled for OCI downloads.
 When using the bundled Higress chart, mirror the Wasm artifacts in addition to
 the container images. Set the following values before registering providers.
-Use a registry host without a URL scheme. Check that the gateway can pull the
-same plugin names and versions using its configured credentials.
+Use a registry host with an optional port and no URL scheme. Console inserts
+the separators, so omit leading and trailing slashes. Nested namespaces such
+as `team/plugins` work. Check that the gateway can pull the same plugin names
+and versions using its configured credentials.
 
 ```yaml
 higress:
@@ -93,6 +95,11 @@ higress:
 
 Higress Console 2.2.8 uses these settings for new plugins. For example, a new
 AI provider can create `oci://harbor.example.internal/mirror-plugins/ai-proxy:2.0.5`.
+
+If you set `HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_REGISTRY` or
+`HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_NAMESPACE` under `higress.higress-console.podEnvs`,
+those values override the corresponding plugin settings. Empty plugin settings
+default to `higress.global.hub` and `higress.global.pluginNamespace` when provided.
 
 ### Existing installations
 

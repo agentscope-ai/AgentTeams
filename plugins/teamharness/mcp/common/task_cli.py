@@ -168,88 +168,6 @@ def role_actions(role: str) -> tuple[str, ...]:
     return tuple(action for action in _ACTIONS if action in allowed)
 
 
-# Presentation order only. Keep one unambiguous selector and the existing role checks.
-_LEADER_GROUPS = {
-    "Intake": {"create": "new authorized work outside a task room"},
-    "Structure": {"plan": "first graph for registered work", "amend": "change saved work or assignments"},
-    "Review": {"accept": "verified pending result", "reject": "defective pending result",
-               "rework": "defect after acceptance"},
-    "Recovery": {"recover_review": "restore a failed review notification",
-                 "request_blocker_review": "escalate uncertain external effects without repeating them",
-                 "retry_execution": "resume interrupted work once verified stopped and safe to repeat"},
-    "Progress": {"get": "status or missing evidence"},
-    "Delivery": {"complete": "verified final delivery", "cancel": "withdraw the work",
-                 "force_finish": "irrecoverable failure with documented gaps"},
-    "Monitoring": {"persist": "manage ongoing supervision on the main task (follow_up enables or changes it, off ends it)"},
-    "Files": {"files_list": "inventory", "files_read": "inspect contents", "files_get": "local copy"},
-}
-
-
-def _action_usage(name: str) -> str:
-    """Describe existing command fields without introducing a second dispatch table."""
-    required, optional, repeated = _ACTIONS[name]
-    fields = [] if name == "create" else ["taskId"]
-    fields.extend(required)
-    # Removal is an alternative amendment shape, never a flag on a spec edit.
-    fields.extend(f"{key}?" for key in (*optional, *repeated)
-                  if not (name == "amend" and key == "remove"))
-    usage = f"{name}({', '.join(fields)})"
-    # Alternate shapes handled in command() before the shared field loop.
-    if name == "amend":
-        usage += " or taskId + note with title, remove=true or resolvedBy instead of spec"
-    if name in ("files_read", "files_get"):
-        usage += " with artifactId or name"
-    return usage
-
-
-def _leader_surface(result: dict) -> None:
-    # Preserve all field types, constraints and nested approval flags. The
-    # longer business procedures are already in the role's Task skill.
-    props = result["inputSchema"]["properties"]
-    for prop in props.values():
-        prop.pop("description", None)
-        for child in prop.get("items", {}).get("properties", {}).values():
-            child.pop("description", None)
-    props["action"]["enum"] = [verb for verbs in _LEADER_GROUPS.values() for verb in verbs]
-    descriptions = {
-        "taskId": "Public ID except create. Main for appended work, execution for step edits.",
-        "inputId": "Use a supplied reference when multiple requests are present.",
-        "relatedInputIds": "Corrections to the same request only, in input order.",
-        "leader": "Your own registered identity on create.",
-        "spec": "Full revised requirements for amend or rework.",
-        "title": "Create, or rename with amend plus note only.",
-        "remove": "Amend obsolete execution with note only. Keep required steps and approvals.",
-        "resolvedBy": "Amend reviewed blocker with verified successor ID and note.",
-        "resumeInput": "Reject waiting for this one missing attachment. Omit replacementSpec.",
-        "reviewToken": "Use current recovery.reviewToken for uncertain effects.",
-        "replacementSpec": "Reject with corrections for another execution.",
-        "reason": "Cancellation, forced completion or recovery evidence.",
-        "note": "Review evidence or amendment rationale.",
-        "generation": "Observed executionGeneration or persist.generation.",
-        "deadline": "Explicit RFC3339 cutoff with timezone.",
-        "goal": "Original Human goal, scope and limits.",
-        "overview": "Initial plan room summary with responsibilities and acceptance.",
-        "nodes": "Worker assignments only. Never add yourself or final delivery. Short ASCII IDs, dependsOn lists upstream IDs or [].",
-        "replacementNodes": "Main amendment appends. Execution amendment or rejection replaces.",
-        "artifacts": "Accepted artifact IDs requested for delivery. [] for report only.",
-        "submissionId": "Exact pending submission or accepted one for rework.",
-        "eventId": "Failed submitted notification ID.",
-        "offset": "Get node offset or files_read byte offset.",
-        "limit": "Up to 6 nodes or 4–32768 bytes.",
-    }
-    for key, description in descriptions.items():
-        props[key]["description"] = description
-    result["description"] = (
-        "Use this tool with one action and its top-level fields. The action guide lists fields "
-        "for each operation. A ? marks optional or context-dependent fields. Use the Task file operations for Task artifacts. "
-        "Separate requests about ongoing supervision from changes to the work itself. Use current evidence and respect approvals."
-    )
-    props["action"]["description"] = "\n".join(
-        group + ": " + "; ".join(f"{_action_usage(name)} = {meaning}" for name, meaning in choices.items())
-        for group, choices in _LEADER_GROUPS.items()
-    )
-
-
 def schema(role: str) -> dict:
     """Present each runtime role's operations. API authorization remains final."""
     allowed = role_actions(role)
@@ -261,7 +179,27 @@ def schema(role: str) -> dict:
             "the accepted result to the original conversation. Use get to inspect an existing Task, "
             "cancel for its explicit withdrawal, and the file actions for its verified artifacts."
         )
+    elif role == "leader":
+        result["description"] = (
+            "Create for your Team Admin outside Task rooms as yourself. Wait for admitted handoff. "
+            "Use get to check state, plan once with overview and nodes, amend to rename, revise or append "
+            "replacementNodes (acceptedInputIds selects historical inputs). Review exact submissionId: "
+            "accept verified work, reject with corrections, rework defective accepted results. "
+            "Use recover_review with submissionId and eventId only for failed notification delivery. "
+            "For uncertain effects use request_blocker_review with reviewToken. Use retry_execution only "
+            "after confirming the old run stopped and replay is safe. Wait for pending humanApproval. "
+            "Use persist follow_up only on explicit Human request with original goal, off to stop monitoring "
+            "or after verification. Never change the goal on scheduled checks. Complete verified delivery, "
+            "cancel explicit withdrawals. Reserve force_finish for irrecoverable abnormal states with evidence "
+            "and missing outputs in reason. Never bypass approval."
+        )
     properties = result["inputSchema"]["properties"]
+    if role == "leader":
+        properties["action"]["description"] = (
+            "First graph only: plan. Existing plan changes (add, replace or revise steps): amend. "
+            "Ongoing follow-up, monitoring or turning it off: persist. Unknown state: get. "
+            "Defective pending submission: reject. Failed review notification only: recover_review."
+        )
     if role in {"worker", "remote-member"}:
         result["description"] = (
             "Use the prepared begin receipt or begin your assigned execution once. "
@@ -279,8 +217,6 @@ def schema(role: str) -> dict:
         fields.update(("resolvedBy","title"))
     result["inputSchema"]["properties"] = {key: value for key, value in properties.items() if key in fields}
     result["inputSchema"]["properties"]["action"]["enum"] = list(allowed)
-    if role == "leader":
-        _leader_surface(result)
     if "create" not in allowed:
         result["inputSchema"]["required"] = ["action", "taskId"]
     return result

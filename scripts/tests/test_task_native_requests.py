@@ -12,29 +12,16 @@ assets = scripts.parent / "plugins/teamharness"
 
 
 class NativeRequestTest(unittest.TestCase):
-    def test_groups_partition_controls_but_do_not_change_commands(self):
+    def test_catalog_preserves_the_complete_role_interface(self):
         cli = runpy.run_path(str(assets / "mcp/common/task_cli.py"))
-        groups = cli["_LEADER_GROUPS"]
-        self.assertEqual(len(groups), 8)
-        names = [name for group in groups.values() for name in group]
-        self.assertCountEqual(names, cli["role_actions"]("leader"))
-        self.assertEqual(len(names), len(set(names)))
-        for role in ("worker", "manager", "remote-member"):
+        for role in ("manager", "leader", "worker", "remote-member"):
             props = cli["schema"](role)["inputSchema"]["properties"]
             self.assertCountEqual(props["action"]["enum"], cli["role_actions"](role))
-
-    def test_usage_tracks_the_cli_and_only_advertises_role_fields(self):
-        cli = runpy.run_path(str(assets / "mcp/common/task_cli.py"))
-        props = cli["schema"]("leader")["inputSchema"]["properties"]
-        for action in cli["role_actions"]("leader"):
-            usage = cli["_action_usage"](action)
-            self.assertIn(usage, props["action"]["description"])
-            required, optional, repeated = cli["_ACTIONS"][action]
-            for field in (*required, *optional, *repeated):
-                self.assertIn(field, props)
-                self.assertIn(field, usage)
-            self.assertEqual("taskId" in usage, action != "create")
-            self.assertNotIn("_native", usage)
+            for action in cli["role_actions"](role):
+                required, optional, repeated = cli["_ACTIONS"][action]
+                for field in (*required, *optional, *repeated):
+                    self.assertIn(field, props)
+            self.assertNotIn("_nativeSource", props)
 
     def test_cases_cover_the_full_interface_without_answer_hints(self):
         for path in (bench["SUITE"], bench["SUITE"].with_name("task_native_blind.json")):

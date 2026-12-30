@@ -38,7 +38,7 @@ wait_for_manager_agent_ready 300 "${DM_ROOM}" "${ADMIN_TOKEN}" || {
 # test-05 can leave CoPaw Manager finishing heartbeat / pending-worker cleanup
 # replies in the admin DM. Let that prior turn go quiet before measuring Bob's
 # create-worker ack/provisioning SLA; the post-request waits below stay strict.
-if ! matrix_wait_for_sender_quiet "${ADMIN_TOKEN}" "${DM_ROOM}" "@manager" 20 180; then
+if ! matrix_wait_for_sender_quiet "${ADMIN_TOKEN}" "${DM_ROOM}" "${MANAGER_USER}" 20 180; then
     log_fail "Manager DM did not become quiet before Bob create request"
     test_teardown "06-multi-worker"
     test_summary
@@ -69,7 +69,7 @@ matrix_send_message "${ADMIN_TOKEN}" "${DM_ROOM}" \
 Proceed immediately and tell me when he is created."
 
 log_info "Waiting for Manager to create Worker Bob..."
-REPLY=$(matrix_wait_for_reply_matching "${ADMIN_TOKEN}" "${DM_ROOM}" "@manager" \
+REPLY=$(matrix_wait_for_reply_matching "${ADMIN_TOKEN}" "${DM_ROOM}" "${MANAGER_USER}" \
     "bob.*(accepted|created|creating|pending|running|ready)" 300 \
     "${ADMIN_TOKEN}" "${DM_ROOM}" "Please check if the request to create worker bob has been processed.")
 

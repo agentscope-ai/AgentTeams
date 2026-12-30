@@ -93,7 +93,7 @@ log_info "Waiting for Manager to create Worker Alice..."
 # arrives 5-30s later. matrix_wait_for_reply_matching keeps reading new
 # Manager messages until one matches 'alice' (or until the 5min timeout),
 # while still logging the interim acks so the test artifact captures them.
-REPLY=$(matrix_wait_for_reply_matching "${ADMIN_TOKEN}" "${DM_ROOM}" "@manager" "alice" 300 \
+REPLY=$(matrix_wait_for_reply_matching "${ADMIN_TOKEN}" "${DM_ROOM}" "${MANAGER_USER}" "alice" 300 \
     "${ADMIN_TOKEN}" "${DM_ROOM}" "Please check if the worker creation request has been processed.")
 
 log_section "Verify Manager Response"

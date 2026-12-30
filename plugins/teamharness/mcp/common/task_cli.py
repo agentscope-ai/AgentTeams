@@ -185,6 +185,23 @@ _LEADER_GROUPS = {
 }
 
 
+def _action_usage(name: str) -> str:
+    """Describe existing command fields without introducing a second dispatch table."""
+    required, optional, repeated = _ACTIONS[name]
+    fields = [] if name == "create" else ["taskId"]
+    fields.extend(required)
+    # Removal is an alternative amendment shape, never a flag on a spec edit.
+    fields.extend(f"{key}?" for key in (*optional, *repeated)
+                  if not (name == "amend" and key == "remove"))
+    usage = f"{name}({', '.join(fields)})"
+    # Alternate shapes handled in command() before the shared field loop.
+    if name == "amend":
+        usage += " or taskId + note with title, remove=true or resolvedBy instead of spec"
+    if name in ("files_read", "files_get"):
+        usage += " with artifactId or name"
+    return usage
+
+
 def _leader_surface(result: dict) -> None:
     # Preserve all field types, constraints and nested approval flags. The
     # longer business procedures are already in the role's Task skill.
@@ -223,11 +240,12 @@ def _leader_surface(result: dict) -> None:
     for key, description in descriptions.items():
         props[key]["description"] = description
     result["description"] = (
-        "Choose the intended outcome from the current request and verified state. "
+        "Use this tool with one action and its top-level fields. The action guide lists fields "
+        "for each operation. A ? marks optional or context-dependent fields. Use the Task file operations for Task artifacts. "
         "Separate requests about ongoing supervision from changes to the work itself. Use current evidence and respect approvals."
     )
     props["action"]["description"] = "\n".join(
-        group + ": " + "; ".join(f"{name} = {meaning}" for name, meaning in choices.items())
+        group + ": " + "; ".join(f"{_action_usage(name)} = {meaning}" for name, meaning in choices.items())
         for group, choices in _LEADER_GROUPS.items()
     )
 

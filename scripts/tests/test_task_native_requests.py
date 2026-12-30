@@ -23,6 +23,19 @@ class NativeRequestTest(unittest.TestCase):
             props = cli["schema"](role)["inputSchema"]["properties"]
             self.assertCountEqual(props["action"]["enum"], cli["role_actions"](role))
 
+    def test_usage_tracks_the_cli_and_only_advertises_role_fields(self):
+        cli = runpy.run_path(str(assets / "mcp/common/task_cli.py"))
+        props = cli["schema"]("leader")["inputSchema"]["properties"]
+        for action in cli["role_actions"]("leader"):
+            usage = cli["_action_usage"](action)
+            self.assertIn(usage, props["action"]["description"])
+            required, optional, repeated = cli["_ACTIONS"][action]
+            for field in (*required, *optional, *repeated):
+                self.assertIn(field, props)
+                self.assertIn(field, usage)
+            self.assertEqual("taskId" in usage, action != "create")
+            self.assertNotIn("_native", usage)
+
     def test_cases_cover_the_full_interface_without_answer_hints(self):
         for path in (bench["SUITE"], bench["SUITE"].with_name("task_native_blind.json")):
             with self.subTest(path=path):

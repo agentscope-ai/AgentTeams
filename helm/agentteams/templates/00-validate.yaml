@@ -86,12 +86,33 @@ Validate public values at render time. Supported combinations:
 {{- fail (printf "gateway.higress.enabled=%t is inconsistent with gateway.provider=%q and gateway.mode=%q; expected %t" $actualHigressEnabled $gatewayProvider $gatewayMode $expectedHigressEnabled) -}}
 {{- end -}}
 
-{{- /* Higress Console adds oci:// when it creates a WasmPlugin. */ -}}
+{{- /* Match the Higress Console deployment's environment precedence. Console
+      prepends oci:// and joins registry, namespace and plugin with slashes. */ -}}
 {{- if $actualHigressEnabled -}}
   {{- $console := index (.Values.higress | default dict) "higress-console" | default dict -}}
-  {{- $registry := ($console.pluginServer | default dict).imageRegistry | default "" | toString -}}
-  {{- if contains "://" $registry -}}
-    {{- fail "higress.higress-console.pluginServer.imageRegistry must be a registry host without a URL scheme (for example harbor.example.internal:5443). Higress Console adds oci:// automatically." -}}
+  {{- $env := $console.podEnvs | default dict -}}
+  {{- $global := $console.global | default dict -}}
+  {{- $plugins := $console.pluginServer | default dict -}}
+  {{- $pattern := and $global.enablePluginServer $plugins.urlPattern -}}
+  {{- if hasKey $env "HIGRESS_ADMIN_WASM_PLUGIN_CUSTOM_IMAGE_URL_PATTERN" -}}
+    {{- $pattern = $env.HIGRESS_ADMIN_WASM_PLUGIN_CUSTOM_IMAGE_URL_PATTERN -}}
+  {{- end -}}
+  {{- if not $pattern -}}
+    {{- range $field, $fallback := dict "imageRegistry" "hub" "imageNamespace" "pluginNamespace" -}}
+      {{- $key := ternary "HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_REGISTRY" "HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_NAMESPACE" (eq $field "imageRegistry") -}}
+      {{- $value := get $plugins $field -}}
+      {{- $source := printf "higress.higress-console.pluginServer.%s" $field -}}
+      {{- if hasKey $env $key -}}
+        {{- $value = get $env $key -}}
+        {{- $source = printf "higress.higress-console.podEnvs.%s" $key -}}
+      {{- else if not $value -}}
+        {{- $value = get $global $fallback -}}
+        {{- $source = printf "higress.global.%s" $fallback -}}
+      {{- end -}}
+      {{- if regexMatch "(^/|/$|//|[[:space:]])" ($value | default "" | toString) -}}
+        {{- fail (printf "%s must omit URL schemes, whitespace, and leading, trailing or repeated slashes. Higress Console adds oci:// and path separators automatically." $source) -}}
+      {{- end -}}
+    {{- end -}}
   {{- end -}}
 {{- end -}}
 

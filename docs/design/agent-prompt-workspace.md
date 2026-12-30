@@ -187,7 +187,19 @@ label. Verify that the resolved image also declares
 image digest or the local image ID that the Controller will launch. A missing
 declaration or a failed inspection leaves a legacy Agent on its existing
 prompt format. For a migrated Agent, require the same capability before
-changing its image or Harness.
+changing its image or Harness. Docker replacements of existing workspace
+Agents also accept a version above the same minimum with the prerelease
+suffix `preview` or `preview-<8–40 lowercase hexadecimal digits>`. This exception
+does not enable initial migration. A workspace Leader can keep its protected
+startup and signer socket on a preview only when the operator has pinned the
+Harness by digest and the inspected local image ID matches that exact digest.
+The existing custom environment and package restrictions still apply.
+
+When refreshing legacy Markdown, replace only paired managed sections.
+Keep custom text on either side and literal marker examples in code fences.
+Preserve unmarked Manager text unless it matches a known bundled template.
+With workspace prompts the Harness supplies the current builtins separately
+and the editable prompt remains user-owned.
 
 Docker Worker and Manager replacement checks the target release and prompt
 capability before removing the previous instance. Container creation supplies

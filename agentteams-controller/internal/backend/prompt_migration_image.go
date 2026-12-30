@@ -15,10 +15,11 @@ const promptMigrationRelease = "1.3.0"
 
 var (
 	promptMigrationMinimum = version.MustParseSemantic(promptMigrationRelease)
+	promptPreviewTag       = regexp.MustCompile(`^preview(?:-[0-9a-f]{8,40})?$`)
 	promptMigrationDVTag   = regexp.MustCompile(`^1\.3\.0-DV(?:-[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)?$`)
 )
 
-func promptMigrationImageVersion(imageVersion string, allowDV bool) bool {
+func eligiblePromptVersion(imageVersion string, allowDV, allowPreview bool) bool {
 	if imageVersion != strings.TrimSpace(imageVersion) {
 		return false
 	}
@@ -26,7 +27,8 @@ func promptMigrationImageVersion(imageVersion string, allowDV bool) bool {
 		return true
 	}
 	release, err := version.ParseSemantic(imageVersion)
-	return err == nil && release.PreRelease() == "" && release.GreaterThan(promptMigrationMinimum)
+	return err == nil && release.GreaterThan(promptMigrationMinimum) &&
+		(release.PreRelease() == "" || (allowPreview && promptPreviewTag.MatchString(release.PreRelease())))
 }
 
 // WorkspacePromptMigrationImage checks a locally resolved target image. An empty
@@ -45,9 +47,13 @@ func (d *DockerBackend) WorkspacePromptMigrationImage(ctx context.Context, runti
 }
 
 func workspacePromptImageID(info *dockerImageInfo, allowDV bool) string {
+	return eligiblePromptImageID(info, allowDV, false)
+}
+
+func eligiblePromptImageID(info *dockerImageInfo, allowDV, allowPreview bool) string {
 	labels := info.Config.Labels
 	if labels["io.agentteams.harness.prompt-source"] != "workspace-v1" ||
-		!promptMigrationImageVersion(labels["io.agentteams.harness.version"], allowDV) {
+		!eligiblePromptVersion(labels["io.agentteams.harness.version"], allowDV, allowPreview) {
 		return ""
 	}
 	return info.ID
@@ -79,7 +85,8 @@ func (d *DockerBackend) ResolveWorkspacePromptImage(ctx context.Context, runtime
 	if !SupportsWorkspacePrompt(runtime) {
 		return "", fmt.Errorf("Harness %q does not support workspace prompts", runtime)
 	}
-	id, err := d.PrepareWorkspacePromptMigrationImage(ctx, runtime, image)
+	// Only replacements of existing workspace Agents may use preview builds.
+	id, err := d.preparePromptImage(ctx, runtime, image, true)
 	if err != nil {
 		return "", err
 	}
@@ -95,6 +102,10 @@ func (d *DockerBackend) PrepareWorkspacePromptMigrationImage(ctx context.Context
 	if !SupportsWorkspacePrompt(runtime) {
 		return "", nil
 	}
+	return d.preparePromptImage(ctx, runtime, image, false)
+}
+
+func (d *DockerBackend) preparePromptImage(ctx context.Context, runtime, image string, allowPreview bool) (string, error) {
 	if image == "" {
 		image = d.HandoffTargetImage(runtime)
 	}
@@ -105,5 +116,5 @@ func (d *DockerBackend) PrepareWorkspacePromptMigrationImage(ctx context.Context
 	if err != nil {
 		return "", fmt.Errorf("resolve workspace prompt image %q: %w", image, err)
 	}
-	return workspacePromptImageID(info, d.config.WorkspacePromptDev), nil
+	return eligiblePromptImageID(info, d.config.WorkspacePromptDev, allowPreview), nil
 }

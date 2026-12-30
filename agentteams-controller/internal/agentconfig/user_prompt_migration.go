@@ -55,6 +55,13 @@ func removeGeneratedPromptSections(content string) (string, error) {
 		"<!-- agentteams-team-context-start -->": "<!-- agentteams-team-context-end -->",
 		"<!-- agentteams-manager-role-start -->": "<!-- agentteams-manager-role-end -->",
 	}
+	return rewritePromptSections(content, pairs, nil)
+}
+
+// rewritePromptSections recognizes only standalone markers outside Markdown examples.
+// A nil replacement removes managed sections during legacy migration.
+func rewritePromptSections(content string, pairs map[string]string, replacement *string) (string, error) {
+	replaced := false
 	ends := map[string]bool{}
 	for _, end := range pairs {
 		ends[end] = true
@@ -89,6 +96,10 @@ func removeGeneratedPromptSections(content string) (string, error) {
 			if expected != "" {
 				return "", fmt.Errorf("%w: nested generated prompt section; manual migration required", ErrInvalidUserPrompt)
 			}
+			if replacement != nil && !replaced {
+				kept = append(kept, *replacement)
+				replaced = true
+			}
 			expected = end
 			continue
 		}
@@ -105,6 +116,12 @@ func removeGeneratedPromptSections(content string) (string, error) {
 	}
 	if expected != "" {
 		return "", fmt.Errorf("%w: unterminated generated prompt section; manual migration required", ErrInvalidUserPrompt)
+	}
+	if replacement != nil && !replaced {
+		if content == "" {
+			return *replacement + "\n", nil
+		}
+		return *replacement + "\n\n" + content, nil
 	}
 	return strings.Join(kept, "\n"), nil
 }

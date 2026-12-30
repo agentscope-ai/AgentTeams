@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"regexp"
 	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
@@ -42,6 +43,8 @@ func dockerPromptSignerEnv(runtime string) string {
 	return ""
 }
 
+var pinnedPromptHarness = regexp.MustCompile(`^[^@[:space:]]+@sha256:[0-9a-f]{64}$`)
+
 func (d *DockerBackend) preparePromptSigner(ctx context.Context, req *CreateRequest, container string, image *dockerImageInfo) bool {
 	if d.config.PromptOriginPrivateKey == "" {
 		return false
@@ -51,7 +54,7 @@ func (d *DockerBackend) preparePromptSigner(ctx context.Context, req *CreateRequ
 		return false
 	}
 	delete(req.Env, env)
-	if req.Env["AGENTTEAMS_AGENT_ROLE"] != "team_leader" || workspacePromptImageID(image, d.config.WorkspacePromptDev) == "" {
+	if req.Env["AGENTTEAMS_AGENT_ROLE"] != "team_leader" {
 		return false
 	}
 	// Both the runtime image and its root startup environment must be trusted.
@@ -60,7 +63,13 @@ func (d *DockerBackend) preparePromptSigner(ctx context.Context, req *CreateRequ
 	if !ok || len(worker.Spec.Env) != 0 || worker.Spec.Package != "" {
 		return false
 	}
-	if !d.matchesConfiguredHarnessImage(ctx, req.Runtime, req.Image, image.ID) {
+	// Keep the protected home when an existing workspace Leader is upgraded.
+	// A preview must be pinned by digest in the operator configuration and
+	// launched by the exact local ID resolved from that digest.
+	allowPreview := worker.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace &&
+		req.Image == image.ID && pinnedPromptHarness.MatchString(d.HandoffTargetImage(req.Runtime))
+	if eligiblePromptImageID(image, d.config.WorkspacePromptDev, allowPreview) == "" ||
+		!d.matchesConfiguredHarnessImage(ctx, req.Runtime, req.Image, image.ID) {
 		return false
 	}
 	req.Env[env] = dockerPromptSignerSocket

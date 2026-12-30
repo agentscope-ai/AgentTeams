@@ -190,7 +190,10 @@ prompt format. For a migrated Agent, require the same capability before
 changing its image or Harness. Docker replacements of existing workspace
 Agents also accept a version above the same minimum with the prerelease
 suffix `preview` or `preview-<8–40 lowercase hexadecimal digits>`. This exception
-does not enable migration or grant a prompt origin signer to a preview image.
+does not enable initial migration. A workspace Leader can keep its protected
+startup and signer socket on a preview only when the operator has pinned the
+Harness by digest and the inspected local image ID matches that exact digest.
+The existing custom environment and package restrictions still apply.
 
 When refreshing legacy Markdown, replace only paired managed sections.
 Keep custom text on either side and literal marker examples in code fences.

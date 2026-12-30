@@ -32,19 +32,11 @@ agt task persist main --team alpha --mode follow_up --goal '等待两份报告�
 4. Core 校验归属、配置代次和上一份指纹，条件写入观测及待发通知。Harness 校验内部 Matrix 事件的房间、身份、投递标识和当前配置。定时轮只能关闭对应任务的当前代次，不能改目标或新开监控。手动关闭后旧通知失效。
 5. Leader 逐项对照用户目标、授权和最新证据，决定继续、等待或关闭跟进。外部反馈不能授予权限。停止跟进与完成任务是两个动作。Controller 不判断业务结果，不额外拦截原有结单流程。Leader 仍可能误判并提前结单。
 
-## ProjectFlow 退役评估
+## 持续目标与历史任务
 
-新协作可以直接使用 Task。用 `plan` 组织并行和依赖，用 `amend` 追加步骤，用验收、返工、恢复和 `complete` 交付结果。需要跨轮跟进时加上 Persist。这个路径无需先创建 Project，也无需预先定义迭代模板。
+Leader 用 `plan` 安排依赖，按最新结果用 `amend` 追加工作或调整未完成的步骤。待审结果有误时用 `reject` 退回，已验收的产物有误时用 `rework` 发起返工。全部步骤结束后仍需核对目标与当前版本的产物，再用 `complete` 交付。
 
-删除独立执行入口之前还要处理以下差异。
-
-| 当前入口 | 退役条件 |
-| --- | --- |
-| Project 的暂停、恢复、重排、节点取消 | 持续模式已有因限额触发的暂停。仍需迁移 Dashboard 和 CLI 中与持续模式无关的手动暂停、恢复和重排操作。 |
-| ProjectFlow 的 `plan_loop`、`ready_loop_nodes`、`record_loop_iteration` | 将目标型循环迁到 Task。对要求固定模板、迭代记录或确定性停止条件的调用，明确终止支持或提供等价行为，不能把巡检视为一次业务迭代。 |
-| Project 历史、信号、审批和请求方回报 | 拆开查询与执行。确认历史读取范围、在途项目处理及回报去重后再删除写入口。 |
-
-例如，`manager/agent/AGENTS.md` 仍要求多 Worker 项目建立 Project 房间，Dashboard 的 `src/app/api/agentteams/projects/` 仍代理项目管理接口。建议先统一这些入口的任务路由，迁走管理及回报调用后，再移除 ProjectFlow 工具、技能和 Project Loop 调度。Worker 的自定义健康检查循环不在此范围内。
+巡检只提供观察和继续决策的机会，不设巡检次数上限。历史归档仅供查询，不会启动持续跟进。详见[任务查询与升级](../zh-cn/usage/task-api.md)。
 
 ## 本地验收
 

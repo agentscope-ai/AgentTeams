@@ -29,7 +29,7 @@ v1.4.1 左侧导航如下；实际可见项目由权限、部署模式和功能�
 
 同一轮思考和工具调用合并展示，执行中显示有界实时预览，结束后自动折叠；需要检查中间过程时再展开。
 
-任务看板和会话内的任务上下文展示进度及待处理的人工事项。打开对应任务，检查请求并提交决策。补发一条聊天消息不一定会解决已有的结构化人工请求。需要时使用可用的暂停/恢复操作。详见 [任务查询](project-workflow-api.md)。
+任务看板和会话内的任务上下文展示进度及待处理的人工事项。打开对应任务，检查请求并提交决策。补发一条聊天消息不一定会解决已有的结构化人工请求。需要时使用可用的暂停/恢复操作。详见 [任务查询](task-api.md)。
 
 语音输入先把识别文本写入草稿，检查后再发送。本地识别与可选服务配置见 [Dashboard 语音输入指南](https://github.com/agentteams-group/agentteams-dashboard/blob/main/docs/voice-input.md)。
 
@@ -62,7 +62,7 @@ docker exec agentteams-controller agt tracing --agent alice --since 1h
 docker exec agentteams-controller agt tracing --team my-team --limit 20 --page 1 -o json
 docker exec agentteams-controller agt tracing session '<session-id>' -o json
 docker exec agentteams-controller agt tracing show '<trace-id>'
-docker exec agentteams-controller agt tracing task '<project-id>' '<task-id>' --team my-team --related
+docker exec agentteams-controller agt tracing task '<main-task-id>' --team my-team
 ```
 
 Agent 过滤器对应 Worker 资源，也包括 Team Leader。未指定时间的普通列表默认查最近 24 小时；Session 查询不套用此限制，覆盖实际保留的历史。列表需要分页。查询只返回当前身份有权访问且运行时实际上报的证据，没有 Trace 不代表没有执行。Controller 契约及采集边界见[任务 Trace 设计](../../design/task-tracing-analysis.md)。

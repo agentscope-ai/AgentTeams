@@ -1620,7 +1620,7 @@ func (h *TaskHandler) validateW2DecisionAuthority(
 // first-time binding (empty -> value) is permitted when the caller owns the
 // referenced coordinating main task — or is a decider. Reassigning an
 // established binding (value -> different value) stays 403 for everyone.
-func (h *ProjectHandler) validateMainTaskAuthority(w http.ResponseWriter, r *http.Request, team string, before, after []byte, caller *authpkg.CallerIdentity) bool {
+func (h *TaskHandler) validateMainTaskAuthority(w http.ResponseWriter, r *http.Request, team string, before, after []byte, caller *authpkg.CallerIdentity) bool {
 	var old, next map[string]any
 	_ = json.Unmarshal(before, &old)
 	_ = json.Unmarshal(after, &next)
@@ -1667,7 +1667,7 @@ func (h *ProjectHandler) validateMainTaskAuthority(w http.ResponseWriter, r *htt
 // always; a worker may only when it owns that main task. An unreadable main
 // meta fails closed — a binding to a task nobody can prove exists must not
 // pass.
-func (h *ProjectHandler) mainTaskBindingAllowed(r *http.Request, team, mainID string, caller *authpkg.CallerIdentity) bool {
+func (h *TaskHandler) mainTaskBindingAllowed(r *http.Request, team, mainID string, caller *authpkg.CallerIdentity) bool {
 	if classifyCommitActor(caller) == actorDecider {
 		return true
 	}

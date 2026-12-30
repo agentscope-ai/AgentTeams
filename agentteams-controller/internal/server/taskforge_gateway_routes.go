@@ -73,6 +73,33 @@ func withTaskForgeClaims(next http.Handler, audience string) http.Handler {
 }
 
 
+// kernelTaskCreateRoleAllowed is the agent-only role gate for the kernel
+// adapter's service-native create lane. Human and external callers must keep
+// using the task/v1 protocol create (which verifies Matrix provenance and
+// returns a receipt); workers are denied here and by the service create
+// contract. Unknown/future roles fail closed.
+func kernelTaskCreateRoleAllowed(caller *authpkg.CallerIdentity) bool {
+	if caller == nil {
+		return false
+	}
+	switch caller.Role {
+	case authpkg.RoleAdmin, authpkg.RoleManager, authpkg.RoleTeamLeader:
+		return true
+	default:
+		return false
+	}
+}
+
+func requireKernelTaskCreateRole(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !kernelTaskCreateRoleAllowed(authpkg.CallerFromContext(r.Context())) {
+			httputil.WriteError(w, http.StatusForbidden, "kernel task create requires a registered Manager, Team Leader or Admin")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway, ownsTaskList, ownsLegacy, ownsCreate bool, claimsAudience string, tasks *TaskHandler) {
 	if gw == nil {
 		return
@@ -90,6 +117,13 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		mux.Handle(pattern, mw.RequireAuthz(action, "task", nameFn)(canonicalReceiptRoute(h, tasks, receipt)))
 	}
 	reg("GET /api/v1/taskforge/tasks", authpkg.ActionList, "task", nil)
+	// The kernel adapter's service-native create lane is additive and
+	// independent of the legacy route-ownership switches. It never replaces
+	// POST /api/v1/tasks: on R1 stacks the protocol CreateTask handler keeps
+	// that path (provenance/receipt semantics), while this lane forwards the
+	// adapter's agent-authored creates with the caller's claims so the
+	// service still enforces project ACL and caller attribution.
+	mux.Handle("POST /api/v1/taskforge/kernel/tasks", mw.Authenticate(requireKernelTaskCreateRole(h)))
 	if ownsTaskList {
 		reg("GET /api/v1/tasks", authpkg.ActionList, "task", nil)
 	}
@@ -101,8 +135,8 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		// Completion may reference accepted artifacts that live on the completed
 		// execution children; register them on the task before the service
 		// validates the completion, then rewrite the references.
-		completeHandler := withTaskForgeClaims(completeWithAcceptedArtifacts(gw.Handler(), project, gw), claimsAudience)
-		mux.Handle("POST /api/v1/tasks/{id}/complete", mw.RequireAuthz(authpkg.ActionUpdate, "task", id)(canonicalReceiptRoute(completeHandler, project, "complete")))
+		completeHandler := withTaskForgeClaims(completeWithAcceptedArtifacts(gw.Handler(), tasks, gw), claimsAudience)
+		mux.Handle("POST /api/v1/tasks/{id}/complete", mw.RequireAuthz(authpkg.ActionUpdate, "task", id)(canonicalReceiptRoute(completeHandler, tasks, "complete")))
 		regReceipt("POST /api/v1/tasks/{id}/accept", authpkg.ActionUpdate, id, "accept")
 		regReceipt("POST /api/v1/tasks/{id}/reject", authpkg.ActionUpdate, id, "reject")
 		reg("POST /api/v1/tasks/{id}/cancel", authpkg.ActionUpdate, "task", id)

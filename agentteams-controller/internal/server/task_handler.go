@@ -34,6 +34,9 @@ type TaskHandler struct {
 	runFailures         *lru.Cache
 	taskRooms           *lru.Cache
 	settledTaskMu       sync.Mutex
+	// requireMatrixReady gates task handoff creation on the Team Leader
+	// Harness having reported matrixSyncReady for its current runtime start.
+	requireMatrixReady  bool
 	settledTaskScan     uint64
 	persistKeys         map[string]bool
 	settledTaskVersions map[string]string

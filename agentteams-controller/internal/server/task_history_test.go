@@ -57,7 +57,7 @@ func TestHistoricalTaskImport(t *testing.T) {
 	if json.Unmarshal(snapshot, &record) != nil || record["status"] != "blocked" || record["legacy_status"] != "active" || record["task_archived"] != true || record["task_kind"] != "history" {
 		t.Fatal(string(snapshot))
 	}
-	if validateMainTaskAuthority(httptest.NewRecorder(), snapshot, snapshot, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin}) || validateMainTaskAuthority(httptest.NewRecorder(), nil, snapshot, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin}) {
+	if h.validateMainTaskAuthority(httptest.NewRecorder(), nil, "", snapshot, snapshot, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin}) || h.validateMainTaskAuthority(httptest.NewRecorder(), nil, "", nil, snapshot, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin}) {
 		t.Fatal("allowed history write")
 	}
 	rows, err := h.listMainTasks(ctx, []string{prefix}, nil, "")

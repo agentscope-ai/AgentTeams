@@ -127,6 +127,11 @@ type ServerDeps struct {
 	TaskForgeDualWriteRequired bool
 	// TaskForgeStopMetaWrites freezes project and task meta writes .
 	TaskForgeStopMetaWrites bool
+	// TaskDispatchRequireMatrixReady gates task handoff creation and Matrix
+	// assignment delivery on the recipient Harness having reported
+	// matrixSyncReady for its current runtime start (#1819 R1/R2 gate).
+	// Off by default: legacy runtimes never report it.
+	TaskDispatchRequireMatrixReady bool
 	// TaskForgeRoutesCutover moves project/task business routes to the task
 	// module (cutover).
 	TaskForgeRoutesCutover bool
@@ -501,6 +506,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	// --- Tasks ---
 	taskHandler := NewTaskHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixClient)
+	taskHandler.requireMatrixReady = deps.TaskDispatchRequireMatrixReady
 	roomFiles := taskHandler.roomFiles(deps.MatrixConfig.ServerURL)
 	mux.HandleFunc("POST /api/v1/room-files", roomFiles)
 	mux.HandleFunc("GET /api/v1/room-files/{scope}/{id}", roomFiles)

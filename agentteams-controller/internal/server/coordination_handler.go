@@ -42,6 +42,7 @@ type coordinationEvent struct {
 	Actor             string              `json:"actor"`
 	Recipient         string              `json:"recipient"`
 	MainTaskID        string              `json:"main_task_id,omitempty"`
+	ProjectID         string              `json:"project_id,omitempty"`
 	TaskID            string              `json:"task_id,omitempty"`
 	DeliveryID        string              `json:"delivery_id,omitempty"`
 	SubmissionID      string              `json:"submission_id,omitempty"`

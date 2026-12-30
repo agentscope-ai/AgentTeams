@@ -77,6 +77,7 @@ def observed(lines):
         raise ValueError("Empty observations")
     return [
         dict(harness=harness, model=model, case=case, trials=sorted(trials),
+             success_by_trial={trial: row["success"] for trial, row in trials.items()},
              means={name: statistics.mean(r[name] for r in trials.values())
                     for name in ("success", "quality", "input_tokens", "tool_calls", "elapsed_ms")})
         for (harness, model, case), trials in sorted(groups.items())
@@ -102,7 +103,19 @@ def compare(report, baseline):
         identity = {k: new[k] for k in ("harness", "model", "case", "trials")}
         if any(old[k] != v for k, v in identity.items()):
             raise ValueError("Different observation cohorts")
-        changes["observations"].append({**identity, "means": delta(new["means"], old["means"])})
+        change = {**identity, "means": delta(new["means"], old["means"])}
+        # Older reports only recorded means, so paired changes are unknown.
+        if "success_by_trial" in old and "success_by_trial" in new:
+            before, after = old["success_by_trial"], new["success_by_trial"]
+            trials = identity["trials"]
+            trial_ids = set(trials)
+            for outcomes in (before, after):
+                if (not isinstance(outcomes, dict) or outcomes.keys() != trial_ids
+                        or any(type(value) is not bool for value in outcomes.values())):
+                    raise ValueError("Invalid trial outcomes")
+            change["pass_to_fail"] = [t for t in trials if before[t] and not after[t]]
+            change["fail_to_pass"] = [t for t in trials if not before[t] and after[t]]
+        changes["observations"].append(change)
     changes["regressions"] = [k for k in CASES if baseline["passed"][k] and not report["passed"][k]]
     return changes
 

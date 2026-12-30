@@ -106,6 +106,7 @@ def main():
     cases = json.loads(raw)
     report = dict(model=args.model, backend=os.getenv("AT_EVAL_BACKEND", "ollama"),
                   seed=args.seed, mcp=args.mcp, suite=hashlib.sha256(raw).hexdigest())
+    prepared = {}
     for side, root in [("before", args.baseline), ("after", args.candidate)]:
         command, system, fn = contract(root)
         actions = fn["parameters"]["properties"]["action"]["enum"]
@@ -118,6 +119,9 @@ def main():
         name = "teamharness__task" if args.mcp else "task"
         bodies = [dict(payload(system, fn, public_record(receipts, c["record"]), c["request"],
                                args.model, args.seed), tools=tools) for c in cases]
+        prepared[side] = command, receipts, name, bodies, system, tools
+    # Capture both revisions and requests before making the first network call.
+    for side, (command, receipts, name, bodies, system, tools) in prepared.items():
         rows = []
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             for c, response in zip(cases, pool.map(chat, bodies), strict=True):

@@ -323,6 +323,16 @@ def test_three_confirmed_tool_failures_allow_an_alternative_without_task_escalat
         matrix.message_begin_tools(identity(), [{'id':'alternative','name':'mcp__other__search','arguments':{}}])
     assert all('/submit' not in call.args[1] for call in recovery.request.call_args_list)
 
+def test_terminal_dispatch_log_includes_source_event_and_reason(caplog):
+    failure = {"recovery": "done", "execution": {"state": "failed", "failure_reason": "DISPATCH_FAILED"},
+               "input": {"event_id": "$original", "input": {"content": {"body": "private body"}}}}
+    recovery = Mock(process="current-process")
+    recovery.request.side_effect = [entry(), failure]
+    WorkerMatrix("hermes", recovery=recovery).message_recovery_failed("event-key")
+    assert "$original" in caplog.text and "DISPATCH_FAILED" in caplog.text
+    assert "private body" not in caplog.text
+
+
 @pytest.mark.parametrize("runtime", RUNTIMES)
 def test_recovery_failure_reports_only_actionable_message_errors(runtime):
     recovery = Mock(process="current-process")

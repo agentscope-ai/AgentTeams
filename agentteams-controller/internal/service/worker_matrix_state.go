@@ -322,16 +322,19 @@ func (s *WorkerMatrixStore) Start(ctx context.Context, name string, start Worker
 	}
 	state.ActiveStart = start
 	state.refreshGapDeadlines(time.Now())
-	// Older Controllers saved digest receipts without retiring the inbox
-	// pointer. Repair a bounded prefix under the existing start CAS, even
-	// when no further native callback will arrive to trigger a history sweep.
+	// A committed receipt can outlive a failed Retire index write. Use the
+	// same terminal check here, even if there is no later history sweep.
 	for range min(len(state.Pending), workerMatrixHistoryPage) {
 		key := state.Pending[0]
 		input, err := s.Input(ctx, name, key)
-		if err != nil || input.DigestReceiptID() == "" || state.backfillAnchor(key) {
+		if err != nil || state.backfillAnchor(key) {
+			break
+		}
+		if pending, err := input.NeedsPending(); err != nil || pending {
 			break
 		}
 		state.Pending = state.Pending[1:]
+		state.GroupControls = slices.DeleteFunc(state.GroupControls, func(k string) bool { return k == key })
 	}
 	return s.commit(ctx, state, etag)
 }

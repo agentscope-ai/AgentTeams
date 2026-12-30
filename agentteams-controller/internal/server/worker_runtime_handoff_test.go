@@ -175,6 +175,13 @@ func TestRuntimeHandoffPreflightPersistsActualStartAndSurvivesControllerRestart(
 	retry := `{"request_id":"retry","target_runtime":"codex"}`
 	if w := call(http.MethodPost, retry, creatingETag); w.Code != 409 {
 		t.Fatalf("accepted target without start identity: %d %s", w.Code, w.Body)
+	} else {
+		var conflict map[string]string
+		if err := json.Unmarshal(w.Body.Bytes(), &conflict); err != nil || conflict["request_id"] != "first" ||
+			conflict["phase"] != "creating" || conflict["target_runtime"] != "codex" ||
+			!strings.Contains(conflict["message"], "agt worker runtime-status --name member-cr") {
+			t.Fatalf("retry lost the active handoff context: %s", w.Body)
+		}
 	}
 	target.TerminatedInstanceID = "target/dead"
 	if w := call(http.MethodPost, retry, stoppedETag); w.Code != 409 {

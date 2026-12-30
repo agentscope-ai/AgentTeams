@@ -30,7 +30,7 @@ def workspace_read(outputs, task_id, args):
     return {"content": outputs[path]}
 
 
-def append_reads(messages, reads, model_get, turn=None):
+def append_reads(messages, reads, model_get, turn=None, model_json=None):
     """Replay the actual function calls and public Controller results in order."""
     for read in reads:
         call = read["call"]
@@ -48,7 +48,9 @@ def append_reads(messages, reads, model_get, turn=None):
             assistant_call = call
             link = dict(tool_name=fn["name"])
         messages.append(dict(role="assistant", content="", tool_calls=[assistant_call]))
-        messages.append(dict(role="tool", content=json.dumps(result, ensure_ascii=False), **link))
+        content = (model_json(result) if model_json and fn["name"] != "read"
+                   else json.dumps(result, ensure_ascii=False))
+        messages.append(dict(role="tool", content=content, **link))
 
 
 def artifact_read(artifacts, args):
@@ -97,7 +99,8 @@ def read_batch(payload, result, read, chat, *, prepared=False, budget=None):
                 response = read(dict(function=dict(fn, arguments=args)))
                 if response is None:
                     return result
-                responses.append(dict(role="tool", tool_call_id=call["id"], content=json.dumps(response)))
+                encode = payload.get("task_json", json.dumps) if fn["name"] != "read" else json.dumps
+                responses.append(dict(role="tool", tool_call_id=call["id"], content=encode(response)))
             except (KeyError, ValueError, TypeError):
                 return result
         assistant = dict(role="assistant", content="", tool_calls=[
@@ -173,6 +176,8 @@ def prepared_worker_context(root, task_id, receipt):
     context = dict(receipt, taskDirectory=directory, outputDirectory=directory + "/workspace",
                    scratchDirectory=directory + "/scratch")
     prepared = bridge["prepare"]("task_assigned", event, context)
+    if "prepared_text" in bridge:
+        return bridge["prepared_text"](prepared)
     return prepared["fact"] + "\n" + json.dumps(bridge["model_context"](prepared["context"]), ensure_ascii=False)
 
 
@@ -180,6 +185,8 @@ def prepared_leader_context(root, task_id, receipt):
     """Verify the Controller's ready snapshot with the selected revision's actual bridge."""
     bridge = runpy.run_path(str(root / "mcp/common/task_context.py"))
     prepared = bridge["prepare"]("main_task_ready", {"main_task_id": task_id}, receipt)
+    if "prepared_text" in bridge:
+        return bridge["prepared_text"](prepared)
     return prepared["fact"] + "\n" + json.dumps(bridge["model_context"](prepared["context"]), ensure_ascii=False)
 
 
@@ -231,6 +238,10 @@ def main():
         if mode not in {"single", "grouped"}:
             raise ValueError("Unknown function surface")
         payload.pop("format")
+        # A batch of calls with immutable file IDs may exceed the legacy
+        # response length. Set the same allowance on both comparison arms.
+        if os.getenv("AT_EVAL_BACKEND") == "dashscope":
+            payload["options"]["num_predict"] = int(os.getenv("AT_EVAL_MAX_OUTPUT", "512"))
         instructions = (cli["role_instructions"](skill, role) if "role_instructions" in cli
                         else cli["worker_instructions"](skill) if role == "worker" else skill)
         payload["messages"][0]["content"] = prompt + "\n" + instructions
@@ -254,8 +265,11 @@ def main():
         payload["messages"][0]["content"] += "\n" + prepare(root, turn["taskId"], turn["preparation"])
     follow = os.getenv("AT_EVAL_FOLLOW_READS")
     if native and follow in {"1", "catalog", "workspace", "evidence"}:
-        model_get = runpy.run_path(str(root / "mcp/common/task_context.py"))["model_get"]
-        append_reads(payload["messages"], turn.get("reads") or [], model_get, turn)
+        bridge = runpy.run_path(str(root / "mcp/common/task_context.py"))
+        model_get = bridge["model_get"]
+        if "model_json" in bridge and os.getenv("AT_EVAL_BACKEND") in {"dashscope", "codex"}:
+            payload["task_json"] = bridge["model_json"]
+        append_reads(payload["messages"], turn.get("reads") or [], model_get, turn, bridge.get("model_json"))
     start = time.monotonic()
     from task_model_backend import chat
     verified = bool(turn.get("batchViews"))

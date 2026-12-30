@@ -252,7 +252,8 @@ class NativeRequestTest(unittest.TestCase):
         result = prepare(assets, "parent", receipt)
         self.assertNotIn("Private body", result)
         self.assertIn("Verified result", result)
-        self.assertIn('"artifactId": "artifact"', result)
+        view = json.loads(result.rsplit("\n", 1)[1])
+        self.assertEqual(view["nodes"][0]["artifacts"], child["candidate"]["artifacts"])
         self.assertNotIn("acceptedResults", result)
         self.assertEqual(json.dumps(receipt), before)
         with self.assertRaises(ValueError):

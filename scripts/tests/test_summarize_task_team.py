@@ -114,3 +114,13 @@ class TeamLogTest(unittest.TestCase):
         self.assertIsNone(split(dict(raw, usage_events=events[1:]), False)["initial"])
         with self.assertRaisesRegex(ValueError, "Inconsistent"):
             split(dict(raw, request_usage=steps[:1]), False)
+
+    def test_cache_is_token_weighted_and_unknown_trials_stay_unknown(self):
+        trials = [{"turns": [dict(input=n, input_breakdown=dict(
+            initial=n, additional=0, cached=c, uncached=n-c))]} for n, c in [(100, 0), (900, 800)]]
+        aggregate = bench["aggregate_inputs"]
+        self.assertEqual(aggregate(trials)["cache_hit_ratio"], 0.8)
+        self.assertEqual(aggregate(trials[:1])["cache_hit_ratio"], 0)
+        trials[0]["turns"][0]["input_breakdown"].update(cached=None, uncached=None)
+        self.assertIsNone(aggregate(trials)["cache_hit_ratio"])
+        self.assertEqual(aggregate(trials)["initial"], 1000)

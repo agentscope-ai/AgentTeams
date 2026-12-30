@@ -117,6 +117,19 @@ def parse(lines, *, require_delivery=False):
     return cases
 
 
+def aggregate_inputs(trials):
+    """Weight hits by input tokens. Missing provider counts stay unknown."""
+    turns = [t for trial in trials for t in trial["turns"]]
+    total = sum(t["input"] for t in turns)
+    result = {}
+    for key in ("initial", "additional", "cached", "uncached"):
+        values = [t["input_breakdown"][key] for t in turns]
+        result[key] = sum(values) if values and None not in values else None
+    cached = result["cached"]
+    result["cache_hit_ratio"] = cached / total if total and cached is not None else None
+    return result
+
+
 def compare(before, after):
     complete = [name for name in before if before[name]["success"] and after[name]["success"]]
     result = {"both_passed": complete,
@@ -147,14 +160,11 @@ def compare(before, after):
             "failed_case_tokens": failed,
             "tokens_per_delivery": reported / passed if passed else None,
         }
+        result[version]["all_input_breakdown"] = aggregate_inputs(cases.values())
         if complete:
             totals = result[version]["comparable_totals"]
             totals["total_tokens"] = totals["input"] + totals["output"]
-            measured = [t["input_breakdown"] for k in complete for t in cases[k]["turns"]]
-            totals["input_breakdown"] = {
-                key: sum(t[key] for t in measured) if measured and all(t[key] is not None for t in measured) else None
-                for key in ("initial", "additional", "cached", "uncached")
-            }
+            totals["input_breakdown"] = aggregate_inputs(cases[k] for k in complete)
             totals["by_actor"] = {}
             totals["by_stage"] = {}
             for name in complete:

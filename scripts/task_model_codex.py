@@ -215,7 +215,9 @@ def chat(payload):
                                     contentItems=[
                                         dict(
                                             type="inputText",
-                                            text=json.dumps(result, ensure_ascii=False),
+                                            text=(payload["task_json"](result)
+                                                  if "task_json" in payload and a["tool"] != "read"
+                                                  else json.dumps(result, ensure_ascii=False)),
                                         )
                                     ],
                                 ),

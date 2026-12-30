@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -18,10 +19,17 @@ import (
 )
 
 const maxMatrixExecutionRetries = 3
-const matrixMessageFailure = "处理失败：这条消息多次尝试后仍未完成。已停止重试，后续消息可以继续处理。"
+const matrixMessageFailure = "处理失败，已停止重试。"
 
 func (h *WorkerMatrixHandler) saveMessageAttemptFailure(ctx context.Context, input *service.WorkerMatrixInput, execution *taskExecution, deviceDelivery bool) error {
-	data := []byte(matrixMessageFailure)
+	reason := "多次恢复后仍未完成这条消息"
+	switch execution.FailureReason {
+	case retryExhausted:
+		reason = "工具调用连续失败"
+	case verificationRequired:
+		reason = "上次工具调用的结果尚未确认"
+	}
+	data := []byte(fmt.Sprintf("%s%s，后续消息可以继续处理。\n%s · event_id=%.255q", matrixMessageFailure, reason, execution.FailureReason, input.EventID))
 	sum := sha256.Sum256(data)
 	digest := hex.EncodeToString(sum[:])
 	key := input.ResultPrefix() + digest + ".txt"
@@ -361,6 +369,9 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	default:
 		writeError(w, 400, "unsupported message execution action")
 		return
+	}
+	if stopReason != "" {
+		execution.FailureReason = stopReason
 	}
 	if stopReason != "" && execution.State != "failed" {
 		if input.Work != nil && input.Work.LeaderIntake {

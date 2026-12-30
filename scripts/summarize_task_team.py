@@ -49,15 +49,27 @@ def compare(before, after):
                                   for field in ("input", "output", "calls", "elapsed_ms")} if complete else None,
             "cases": cases,
         }
+        # A failed early turn is cheap but delivers nothing. Include failed
+        # attempts in the cost of achieving a verified delivery on this suite.
+        passed = result[version]["passed"]
+        reported = sum(c["input"] + c["output"] for c in cases.values())
+        failed = sum(c["input"] + c["output"] for c in cases.values() if not c["success"])
+        result[version]["reported_usage"] = {
+            "total_tokens": reported,
+            "failed_case_tokens": failed,
+            "tokens_per_delivery": reported / passed if passed else None,
+        }
         if complete:
             totals = result[version]["comparable_totals"]
             totals["total_tokens"] = totals["input"] + totals["output"]
             totals["by_actor"] = {}
+            totals["by_stage"] = {}
             for name in complete:
                 for turn in cases[name]["turns"]:
-                    usage = totals["by_actor"].setdefault(turn["actor"], {"input": 0, "output": 0})
-                    for key in usage:
-                        usage[key] += turn[key]
+                    for field in ("actor", "stage"):
+                        usage = totals["by_" + field].setdefault(turn[field], {"input": 0, "output": 0})
+                        for key in usage:
+                            usage[key] += turn[key]
     return result
 
 

@@ -69,6 +69,9 @@ def main():
     result = chat(payload)
     metrics = dict(input_tokens=result["prompt_eval_count"], output_tokens=result["eval_count"],
                    elapsed_ms=round(1000 * (time.monotonic() - start)))
+    if native:
+        # Keep the model's original choice for diagnosis, before canonical translation.
+        metrics["tool_calls"] = result["message"].get("tool_calls", [])
     try:
         if native:
             calls = result["message"].get("tool_calls") or []

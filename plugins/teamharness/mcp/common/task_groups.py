@@ -39,6 +39,9 @@ def functions(cli, prefix=""):
             fields.update((*mandatory, *optional, *repeated))
             common = set(mandatory)
             # Prepared native turns bind these before invoking the CLI.
+            # model_get consumes node paging before calling the CLI.
+            if action == "get":
+                fields.update(("offset", "limit"))
             if action in ("accept", "reject"):
                 common.discard("submissionId")
             if action == "amend":

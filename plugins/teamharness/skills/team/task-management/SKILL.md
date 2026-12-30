@@ -75,7 +75,7 @@ checks input freshness; do not poll message history to reconstruct it yourself.
 When the framework supplies multiple input references, choose the original
 request's `inputId` (CLI: `--input-id`) for each Task you decide to create.
 Confirm a request as registered only with a Task creation receipt for its exact
-source event. A Task from another input cannot satisfy the current request.
+source event.
 Your framework maps stable `inputId` references to the verified messages shown
 as `[Message ...]`. Use the supplied references; do not compute or renumber them.
 Message references do not imply a required Task count. Before finishing your turn, address every genuinely independent request
@@ -88,7 +88,6 @@ You can reference only supplied inputs from the same Human conversation. The
 system captures all selected original bodies; later Human corrections override
 earlier conflicting requirements. Use relatedInputIds only for a Human amendment
 or supplement to the selected request; equal text is not such a relationship.
-Do not turn an amendment into a separate Task.
 When a supplied file upload and an instruction clearly form one request,
 select the first of those inputs as inputId and include the subsequent ones
 in relatedInputIds. For example, select the uploaded presentation first and
@@ -387,8 +386,8 @@ Use `cancel` when the requester withdraws the work.
 ## Complete as Leader
 
 At `main_task_ready` or follow-up there, verify every requirement against
-summaries, reports and actual files. Inspect delivered content against the
-requested output. Never infer correctness from a filename or summary alone. Follow `nextOffset` via main `get` with `offset` through
+summaries, reports and actual files. Never infer correctness from a filename
+or summary alone. Follow `nextOffset` via main `get` with `offset` through
 all pages. Resolve pending reviews by exact execution and submission first.
 Use `complete` with main `taskId` and one concise requester-facing `report`
 covering verdict, checks, gaps and available link. Set `artifacts` to requested

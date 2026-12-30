@@ -20,11 +20,26 @@ def contract(root):
     cli = runpy.run_path(str(root / "mcp/common/task_cli.py"))
     # Resolve only the executable name for argv construction, never execute it.
     cli["command"].__globals__["shutil"] = SimpleNamespace(which=lambda name: name)
+    model_get = runpy.run_path(str(root / "mcp/common/task_context.py")).get("model_get")
+
+    def dry_run(arguments):
+        if arguments.get("action") == "get" and model_get:
+            # The bridge pages a model view of a full snapshot. The CLI never
+            # receives page arguments. Check both layers without issuing I/O.
+            def snapshot(args):
+                cli["command"](args)
+                return {}
+            result = model_get(arguments, snapshot)
+            if result.get("ok") is False:
+                raise ValueError(result["error"])
+            return
+        cli["command"](arguments)
+
     schema = cli["schema"]("leader")
     function = dict(name="task", description=schema["description"], parameters=schema["inputSchema"])
     text = (root / "skills/team/task-management/SKILL.md").read_text()
     system = (root / "prompts/agent/leader.md").read_text() + "\n" + (cli["role_instructions"](text, "leader") if "role_instructions" in cli else text)
-    return cli["command"], system, function
+    return dry_run, system, function
 
 
 def mcp_tools(root, fn):
@@ -110,12 +125,14 @@ def main():
     parser.add_argument("--cases", type=Path, default=SUITE)
     parser.add_argument("--strict", action="store_true", help="Exit nonzero if any previously valid call regresses")
     parser.add_argument("--grouped", action="store_true", help="Evaluate grouped candidate functions before deployment")
+    parser.add_argument("--baseline-grouped", action="store_true", help="Use grouped functions for the baseline too")
     parser.add_argument("--mcp", action="store_true", help="Use the namespaced Leader MCP catalog and team prompt")
     args = parser.parse_args()
     raw = args.cases.read_bytes()
     cases = json.loads(raw)
     report = dict(model=args.model, backend=os.getenv("AT_EVAL_BACKEND", "ollama"),
-                  seed=args.seed, mcp=args.mcp, grouped=args.grouped, suite=hashlib.sha256(raw).hexdigest())
+                  seed=args.seed, mcp=args.mcp, grouped=args.grouped, baseline_grouped=args.baseline_grouped,
+                  suite=hashlib.sha256(raw).hexdigest())
     prepared = {}
     for side, root in [("before", args.baseline), ("after", args.candidate)]:
         command, system, fn = contract(root)
@@ -128,7 +145,7 @@ def main():
         tools = mcp_tools(root, fn) if args.mcp else [dict(type="function", function=fn)]
         name = "teamharness__task" if args.mcp else "task"
         groups = None
-        if args.grouped and side == "after":
+        if (args.baseline_grouped if side == "before" else args.grouped):
             groups = runpy.run_path(str(root / "mcp/common/task_groups.py"))
             cli = runpy.run_path(str(root / "mcp/common/task_cli.py"))
             tools = [t for t in tools if t["function"]["name"] != name]

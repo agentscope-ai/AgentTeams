@@ -19,6 +19,11 @@ class TeamLogTest(unittest.TestCase):
         self.assertEqual(totals["total_tokens"], 130)
         self.assertEqual(totals["by_actor"]["lead-cr"], {"input": 120, "output": 10})
 
+        self.assertEqual(totals["by_stage"], {"handoff": {"input": 120, "output": 10}})
+        self.assertEqual(report["after"]["reported_usage"], {
+            "total_tokens": 650, "failed_case_tokens": 390, "tokens_per_delivery": 325,
+        })
+
     def test_invalid_usage_is_not_a_score(self):
         with self.assertRaisesRegex(ValueError, "Inconsistent token"):
             bench["parse"](['actor=lead-cr stage=handoff {"input_tokens":99,"output_tokens":3}',
@@ -28,7 +33,9 @@ class TeamLogTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             bench["parse"]([])
         failed = self.sample(set())
-        self.assertIsNone(bench["compare"](failed, failed)["before"]["comparable_totals"])
+        result = bench["compare"](failed, failed)["before"]
+        self.assertIsNone(result["comparable_totals"])
+        self.assertIsNone(result["reported_usage"]["tokens_per_delivery"])
 
     def sample(self, passed):
         lines = []

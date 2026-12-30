@@ -699,7 +699,8 @@ def test_personal_room_does_not_invent_a_task_and_foreign_task_room_is_rejected(
                       call=lambda args: {"task": {"id": "main", "roomId": "!foreign:test"}})
 
 
-def test_main_get_pages_match_prepared_context_and_keep_references(bridge):
+@pytest.mark.parametrize("grouped", [False, True])
+def test_main_get_pages_match_prepared_context_and_keep_references(bridge, grouped):
     nodes = [{"id": str(i), "taskId": f"exec-{i}", "status": "completed",
               "spec": "repeated instructions"} for i in range(7)]
     accepted = [{"id": node["taskId"], "submissionId": "s" + node["id"], "resultStatus": "SUCCESS",
@@ -712,9 +713,17 @@ def test_main_get_pages_match_prepared_context_and_keep_references(bridge):
 
     def get(**page):
         calls = []
-        response = bridge.invoke({"operation": "task", "context": {"role": "leader"},
-                                  "arguments": {"action": "get", "taskId": "main", **page}},
-                                 call=lambda args: calls.append(args) or snapshot)
+        payload = {"operation": "task", "context": {"role": "leader"},
+                   "arguments": {"taskId": "main", **page}}
+        if grouped:
+            views = bridge.invoke({"operation": "schema", "role": "leader", "includeFunctionViews": True})
+            status = next(view["function"] for view in views["functionViews"]
+                          if view["function"]["name"] == "task_status")
+            assert payload["arguments"].keys() <= status["parameters"]["properties"].keys()
+            payload["functionName"] = status["name"]
+        else:
+            payload["arguments"]["action"] = "get"
+        response = bridge.invoke(payload, call=lambda args: calls.append(args) or snapshot)
         assert calls == [{"action": "get", "taskId": "main"}]
         assert bridge.model_result(response) == response["result"]
         assert response["result"]["version"] == "v1"

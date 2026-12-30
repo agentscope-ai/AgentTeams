@@ -8,12 +8,6 @@ cli = runpy.run_path(str(common / "task_cli.py"))
 views = runpy.run_path(str(common / "task_groups.py"))
 
 
-def meaning(item):
-    if isinstance(item, dict):
-        return {k: meaning(v) for k, v in item.items() if k != "description"}
-    return item
-
-
 class TaskViewsTest(unittest.TestCase):
     def test_partition_and_parameters(self):
         original = cli["schema"]("leader")["inputSchema"]["properties"]
@@ -32,8 +26,16 @@ class TaskViewsTest(unittest.TestCase):
             else:
                 self.assertEqual(props["action"]["enum"], list(choices))
             for field, item in props.items():
-                if field != "action":
-                    self.assertEqual(meaning(item), meaning(original[field]))
+                if field == "action":
+                    continue  # Each group has its own action enum and function description.
+                expected = original[field]
+                if field == "taskId":
+                    expected = dict(expected, description=views["TARGETS"][name])
+                elif field == "team" and field in fn["parameters"]["required"]:
+                    expected = dict(expected, description="Registered team that owns the execution.")
+                # Preserve nested help as well as the wire format, including DAG node fields.
+                self.assertEqual(item, expected, (name, field))
+            self.assertTrue(fn["description"].strip())
             for action in choices:
                 required, optional, repeated = cli["_ACTIONS"][action]
                 self.assertTrue(set((*required, *optional, *repeated)) <= set(props))

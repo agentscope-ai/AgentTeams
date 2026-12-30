@@ -98,3 +98,47 @@ func TestMainTaskIndexUsesCurrentPlanDependenciesAfterReplacement(t *testing.T) 
 	}
 	t.Fatal("planned execution missing from task index")
 }
+
+func TestMainTaskIndexUnconfirmedLeaderCorrection(t *testing.T) {
+	const key = "teams/alpha/shared/tasks/main/meta.json"
+	for _, tc := range []struct {
+		name, state, other, status string
+		committed, blocked         bool
+	}{
+		{"unconfirmed dispatch", "unknown", "completed", "in_progress", false, true},
+		{"active sibling", "unknown", "in_progress", "in_progress", false, false},
+		{"waiting for approval", "unknown", "submitted", "in_progress", false, false},
+		{"dispatch running", "started", "completed", "in_progress", false, false},
+		{"receipt recovered", "verified", "completed", "in_progress", false, false},
+		{"write committed before lost response", "unknown", "completed", "in_progress", true, false},
+		{"task closed", "unknown", "completed", "completed", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := ossfake.NewMemory()
+			h := &ProjectHandler{oss: store, namespace: "default"}
+			main := map[string]any{"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": tc.status, "task_plan": map[string]any{"actor_name": "leader"}, "tasks": []any{
+				map[string]any{"task_id": "edit", "status": "revision"}, map[string]any{"task_id": "other", "status": tc.other}}}
+			if tc.committed {
+				main["task_plan_amendments"] = map[string]any{"correction": map[string]any{"run_id": "run"}}
+			}
+			putProject(store, key, main)
+			ledger := canonicalNativeLedgerKey([]string{"default", "worker", "leader", "task", "alpha", "main"})
+			putProject(store, ledger, map[string]any{"task_key": key, "task_id": "main", "team": "alpha", "action": "amend", "correction_id": "correction", "state": tc.state})
+			rows, err := h.appendMainTasks(t.Context(), nil, []string{"teams/alpha/shared/projects/"}, nil, "")
+			if err != nil || len(rows) != 3 {
+				t.Fatal(rows, err)
+			}
+			row := rows[0]
+			if tc.blocked {
+				if row.Status != "blocked" || row.Issue == nil || row.Issue.Kind != verificationRequired {
+					t.Fatalf("missing dispatch blocker: %+v", row)
+				}
+			} else if row.Status != tc.status || row.Issue != nil {
+				t.Fatalf("unexpected blocker: %+v", row)
+			}
+			if rows[1].Status != "revision" {
+				t.Fatal("changed the execution state")
+			}
+		})
+	}
+}

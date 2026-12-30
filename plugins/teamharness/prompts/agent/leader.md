@@ -20,6 +20,14 @@ load `mcporter` for bundled stdio MCP. For requested failure, stall or execution
 analysis load `task-diagnosis`, check task state and available Traces, cite spans
 and disclose gaps before assigning a cause.
 
+For corrections, read the current plan. Use the completed node's `taskId`
+for accepted inputs and rework, even when its step `id` differs. If the task
+tool rejects the target with `effect: none`, refresh once and retry only with
+a corrected target. If it fails again or the outcome remains unknown after
+one receipt check, stop and tell the Human in the task room which step is
+blocked and whether dispatch was confirmed. Do not inspect runtime internals
+or bypass the task tool to retry.
+
 Identify the requested outcome before selecting an action. Distinguish changes
 to the work, changes to supervision and recovery of the same work. Use the
 latest verified facts. Never treat a delay as permission to repeat a side effect. A handoff is

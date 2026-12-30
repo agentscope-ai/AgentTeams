@@ -253,6 +253,25 @@ func (h *TaskHandler) nativeOperationScope(w http.ResponseWriter, r *http.Reques
 				}
 				amendment.ReplacementNodes = plan.Nodes
 				scope.CorrectionID = mainTaskAmendmentID(id, amendment)
+				var main map[string]any
+				if json.Unmarshal(raw, &main) != nil {
+					writeError(w, 503, "main Task snapshot unavailable")
+					return "", scope, false
+				}
+				if !h.ownsMainTask(w, r, main) {
+					return "", scope, false
+				}
+				// A committed correction remains recoverable even after its inputs change.
+				if coordinationMap(main, "task_plan_amendments")[scope.CorrectionID] == nil {
+					if _, valid := correctionInputs(main, plan.Nodes); !valid {
+						httputil.WriteJSON(w, 409, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "message": "Refresh the main Task with task get. Use only current completed nodes' taskId values in acceptedInputIds, never step IDs or archived executions."})
+						return "", scope, false
+					}
+					if conflictingCorrectionStep(main, task.Status, plan.Nodes) != "" {
+						httputil.WriteJSON(w, 409, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "message": "This correction step is already active. Read the current plan and follow the existing execution."})
+						return "", scope, false
+					}
+				}
 			} else if task.Kind == "execution" && (amendment.Remove || len(amendment.ReplacementNodes) > 0) {
 				if amendment.Remove && (amendment.Spec != "" || amendment.ReplacementNodes != nil) {
 					writeError(w, 400, "remove requires only a change note")
@@ -309,6 +328,23 @@ func (h *TaskHandler) nativeOperationScope(w http.ResponseWriter, r *http.Reques
 			scope.ReworkID = reworkIntentID(task.MainTaskID, id, taskReworkRequest{
 				SubmissionID: scope.SubmissionID, Spec: coordinationString(input.Arguments, "spec"), Note: coordinationString(input.Arguments, "note"),
 			})
+			if input.Mode == "begin" {
+				mainKey := path.Join(path.Dir(path.Dir(key)), task.MainTaskID, "meta.json")
+				main, _, _, err := h.readTaskPlan(r.Context(), mainKey, "")
+				var child map[string]any
+				if err != nil || main["task_id"] != task.MainTaskID || json.Unmarshal(raw, &child) != nil {
+					writeError(w, 503, "current plan unavailable")
+					return "", scope, false
+				}
+				if !h.ownsMainTask(w, r, main) {
+					return "", scope, false
+				}
+				archived := coordinationMap(coordinationMap(main, "task_attempts"), id)
+				if archived["rework_id"] != scope.ReworkID && (main["status"] != "in_progress" || !taskReviewMembership(main, child)) {
+					httputil.WriteJSON(w, 409, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "message": "This execution is no longer current in an active plan. Refresh the main Task and use the current completed taskId and its exact submissionId."})
+					return "", scope, false
+				}
+			}
 		}
 		scope.Generation = task.Execution.Generation
 		if scope.Action == "complete" || scope.Action == "get" {

@@ -104,19 +104,41 @@ func (h *TaskHandler) amendMainTask(w http.ResponseWriter, r *http.Request, key,
 	writeError(w, 409, "main task changed while saving correction; retry unchanged correction")
 }
 
+// Check the same current execution IDs before reserving a native operation
+// and again against the snapshot used for the conditional plan write.
+func correctionInputs(main map[string]any, added []taskPlanNode) ([]string, bool) {
+	nodes, _ := main["tasks"].([]any)
+	var accepted []string
+	for _, item := range nodes {
+		node, _ := item.(map[string]any)
+		if node["status"] == "completed" {
+			accepted = append(accepted, coordinationString(node, "task_id"))
+		}
+	}
+	for _, node := range added {
+		for _, source := range node.AcceptedInputIDs {
+			if !slices.Contains(accepted, source) {
+				return nil, false
+			}
+		}
+	}
+	return accepted, true
+}
+
 func appendMainTaskCorrection(main map[string]any, id, status, round string, input taskAmendRequest, amendments map[string]any) bool {
 	oldNodes, _ := main["tasks"].([]any)
 	nodes := make([]any, 0, len(oldNodes)+len(input.ReplacementNodes))
-	var accepted []string
+	accepted, ok := correctionInputs(main, input.ReplacementNodes)
+	if !ok {
+		return false
+	}
 	attempts := coordinationMap(main, "task_attempts")
 	if attempts == nil {
 		attempts = map[string]any{}
 	}
 	for _, item := range oldNodes {
 		node, _ := item.(map[string]any)
-		if node["status"] == "completed" {
-			accepted = append(accepted, coordinationString(node, "task_id"))
-		} else if taskStatusIsTerminal(status) {
+		if node["status"] != "completed" && taskStatusIsTerminal(status) {
 			// An explicit new plan can continue a terminal Task without reviving its
 			// old Workers. The archived execution remains readable as evidence.
 			node["rework_to"] = reworkExecutionID(round, input.ReplacementNodes[0].ID)
@@ -136,11 +158,6 @@ func appendMainTaskCorrection(main map[string]any, id, status, round string, inp
 		inputs := node.AcceptedInputIDs
 		if inputs == nil && len(dependencies) == 0 {
 			inputs = accepted
-		}
-		for _, source := range inputs {
-			if !slices.Contains(accepted, source) {
-				return false
-			}
 		}
 		executionID := reworkExecutionID(round, node.ID)
 		assignment := map[string]any{"task_id": executionID, "step_id": executionID, "correction_local_id": node.ID,

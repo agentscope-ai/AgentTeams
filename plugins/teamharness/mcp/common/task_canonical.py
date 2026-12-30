@@ -54,6 +54,10 @@ def request(payload):
 def _failure(authority=None, *, action=None, stage=None, http_status=None):
     message = ("Outcome unconfirmed. Check the saved receipt with task get or the original request record. "
                "Use an existing receipt if present. Retry only after confirming no effect.")
+    if action in {'amend', 'rework'}:
+        message = ("Dispatch is unconfirmed. Check task get once for the saved change. "
+                   "If still unconfirmed, stop and report the blocker in the task room. "
+                   "Do not issue another mutation or bypass the task tool.")
     if action == 'plan':
         message = ("Check the original main task with task get. If planId or saved nodes exist, use that plan. "
                    "If it is still planned with no planId and no nodes, correct the arguments and retry plan "

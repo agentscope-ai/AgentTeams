@@ -323,6 +323,21 @@ def test_main_amend_accepts_a_correction_receipt_with_the_original_spec(monkeypa
     assert not guard.confirmed(args, {key: value for key, value in result.items() if key != 'correctionId'})
 
 
+@pytest.mark.parametrize('action', ['amend', 'rework'])
+def test_correction_rejection_and_unknown_are_distinct(monkeypatch, action):
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    rejected = {'ok': False, 'error': 'invalid_task_target', 'effect': 'none',
+                'message': 'Refresh the current plan.'}
+    rpc = Mock(side_effect=[rejected, {'mode': 'verify'}])
+    call = Mock()
+    args = {'action': action, 'taskId': 'child'}
+    assert guard.run(args, call, rpc=rpc) == rejected
+    result = guard.run(args, call, rpc=rpc)
+    assert result['effect'] == 'unknown'
+    assert 'stop and report the blocker' in result['message']
+    call.assert_not_called()
+
+
 def test_ambiguous_amend_is_never_blindly_replayed(monkeypatch):
     monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
     ledger = Ledger()

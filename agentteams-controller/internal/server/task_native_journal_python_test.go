@@ -28,7 +28,7 @@ func (s *hookReads) ListObjects(ctx context.Context, prefix string) ([]string, e
 }
 
 func (s *hookReads) GetObject(ctx context.Context, key string) ([]byte, error) {
-	if strings.Contains(key, "/checkpoints/tools-") {
+	if strings.Contains(key, "/checkpoints/tools-") || strings.Contains(key, "/runtime/matrix/results/") {
 		s.receipts.Add(1)
 	}
 	return s.mcLikeOSS.GetObject(ctx, key)

@@ -669,6 +669,8 @@ class RecoveryTests(unittest.TestCase):
         with patch.object(self.recovery, "claim", side_effect=[MetadataConflict("race"), claimed]) as claim:
             self.assertEqual(self.recovery.prepare_reply("stable-task", "team", "local"), (claimed, "saved"))
             self.assertEqual(claim.call_args.args[1]["etag"], "fresh")
+            self.assertEqual([c.args for c in self.request.call_args_list],
+                             [("GET", "tasks/recoverable?task_id=stable-task&team=team")] * 2)
 
     def test_reply_does_not_reclaim_replaced_execution_after_metadata_conflict(self):
         self.task.update(status="submitted", result_path="report.md")

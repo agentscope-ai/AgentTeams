@@ -375,7 +375,7 @@ class Recovery:
         A Task tool can release execution after submission. The same verified
         process may reclaim it for delivery; a replaced process cannot.
         """
-        snapshot = self.discover(include_waiting=True)
+        snapshot = self.task_snapshot(task_id, team)
         entry = next((e for e in snapshot["tasks"] if e["task"]["task_id"] == task_id and e["team_id"] == team), None)
         execution = entry["task"].get("execution", {}) if entry else {}
         if (execution.get("process_id") != self.process or execution.get("instance_id") != snapshot["instance_id"]
@@ -397,7 +397,7 @@ class Recovery:
         except MetadataConflict:
             # A concurrent metadata write may advance the ETag without changing
             # the submitted task. Never carry a callback across a new execution.
-            fresh = self.discover(include_waiting=True)
+            fresh = self.task_snapshot(task_id, team)
             current = next((e for e in fresh["tasks"] if e["task"]["task_id"] == task_id and e["team_id"] == team), None)
             if not current or fresh["instance_id"] != snapshot["instance_id"] or current["task"] != entry["task"]:
                 raise

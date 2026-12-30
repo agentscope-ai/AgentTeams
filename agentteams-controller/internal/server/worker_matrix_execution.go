@@ -301,7 +301,15 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 				}
 			}
 		}
-		if err := validateWorkCheckpoint(r.Context(), h.deps.OSS, key, resultRoot, execution.Checkpoint, request.Checkpoint); err != nil {
+		// Matrix attachments and tool returns share a namespace. Recheck
+		// every attachment when staging or delivering a reply. Only ordinary
+		// tool progress may reuse an exact receipt from this event.
+		receiptPrefix := ""
+		if request.Checkpoint != nil && request.Checkpoint.Result == nil &&
+			(execution.Checkpoint == nil || execution.Checkpoint.Result == nil) {
+			receiptPrefix = input.ResultPrefix()
+		}
+		if err := validateWorkCheckpoint(r.Context(), h.deps.OSS, key, resultRoot, receiptPrefix, execution.Checkpoint, request.Checkpoint); err != nil {
 			writeError(w, 409, err.Error())
 			return
 		}

@@ -22,6 +22,58 @@ type taskRoomBinding struct {
 	pendingTools       []*taskOperation
 }
 
+type taskRoomVersion struct{ key, etag string }
+
+// List fresh versions on every admission. Only skip records previously read
+// at that exact version in another room. Never cache permission, ownership,
+// pending tool state or the absence of tasks in a room.
+func (h *TaskHandler) roomCandidateKeys(ctx context.Context, prefix, room string) ([]string, error) {
+	var keys []string
+	cursor := ""
+	for page := 0; ; page++ {
+		entries, next, err := h.oss.ListObjectsRecursive(ctx, prefix, cursor, 1000)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if !strings.HasSuffix(entry.Name, "/meta.json") || strings.Count(entry.Name, "/") != 1 {
+				continue
+			}
+			key := prefix + entry.Name
+			etag := strings.Trim(entry.ETag, `"`)
+			if etag != "" && h.taskRooms != nil {
+				if known, ok := h.taskRooms.Get(taskRoomVersion{key, etag}); ok && known != room {
+					continue
+				}
+			}
+			keys = append(keys, key)
+		}
+		if next == "" {
+			return keys, ctx.Err()
+		}
+		if next <= cursor {
+			return nil, service.ErrWorkerStateInvalid
+		}
+		// An artifact-heavy task can have many thousands of objects. Bound
+		// the recursive listing and use the original directory scan rather
+		// than page through an entire team's file history on every tool.
+		if page == 1 {
+			children, err := h.oss.ListObjects(ctx, prefix)
+			if err != nil {
+				return nil, err
+			}
+			keys = keys[:0]
+			for _, child := range children {
+				if key, ok := metaKeyFromListResult(prefix, child); ok {
+					keys = append(keys, key)
+				}
+			}
+			return keys, ctx.Err()
+		}
+		cursor = next
+	}
+}
+
 // roomTaskBinding resolves only the caller's own team; chat content cannot select a Task.
 func (h *TaskRecoveryHandler) roomTaskBinding(ctx context.Context, room string) (*taskRoomBinding, error) {
 	caller := authpkg.CallerFromContext(ctx)
@@ -41,15 +93,11 @@ func (h *TaskRecoveryHandler) roomTaskBinding(ctx context.Context, room string) 
 		if !callerMatchesStorageTeam(caller, team, aliases) {
 			continue
 		}
-		children, err := h.tasks.oss.ListObjects(ctx, prefix)
+		keys, err := h.tasks.roomCandidateKeys(ctx, prefix, room)
 		if err != nil {
 			return nil, err
 		}
-		for _, child := range children {
-			key, ok := metaKeyFromListResult(prefix, child)
-			if !ok {
-				continue
-			}
+		for _, key := range keys {
 			body, err := h.tasks.oss.GetObject(ctx, key)
 			if errors.Is(err, os.ErrNotExist) {
 				continue
@@ -63,6 +111,9 @@ func (h *TaskRecoveryHandler) roomTaskBinding(ctx context.Context, room string) 
 			}
 			var roomID, id, kind, status string
 			_ = json.Unmarshal(task["room_id"], &roomID)
+			if h.tasks.taskRooms != nil && len(roomID) <= 1024 {
+				h.tasks.taskRooms.Add(taskRoomVersion{key, contentETag(body)}, roomID)
+			}
 			if roomID != room {
 				continue
 			}

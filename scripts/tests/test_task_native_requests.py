@@ -40,7 +40,11 @@ class NativeRequestTest(unittest.TestCase):
             self.assertIsInstance(c["match"], dict)
 
     def test_cross_domain_dialogues_keep_tool_names_out_of_the_conversation(self):
-        cases = json.loads(bench["SUITE"].with_name("task_native_fresh.json").read_text())
+        for suite in ("task_native_fresh.json", "task_native_cross_model.json"):
+            with self.subTest(suite=suite):
+                self.check_blind_dialogues(json.loads(bench["SUITE"].with_name(suite).read_text()))
+
+    def check_blind_dialogues(self, cases):
         _, _, fn = bench["contract"](assets)
         actions = fn["parameters"]["properties"]["action"]["enum"]
         self.assertCountEqual([c["expected"] for c in cases], actions + ["wait"])

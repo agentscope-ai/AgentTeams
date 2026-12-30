@@ -117,6 +117,7 @@ def assess(message, command, expected, match, record=None, receipts=None, name="
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--main", type=Path, help="Also evaluate a separate mainline reference with its original tools")
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--candidate", type=Path, default=ROOT.parent / "plugins/teamharness")
     parser.add_argument("--model", required=True)
@@ -134,7 +135,10 @@ def main():
                   seed=args.seed, mcp=args.mcp, grouped=args.grouped, baseline_grouped=args.baseline_grouped,
                   suite=hashlib.sha256(raw).hexdigest())
     prepared = {}
-    for side, root in [("before", args.baseline), ("after", args.candidate)]:
+    revisions = [("before", args.baseline, args.baseline_grouped), ("after", args.candidate, args.grouped)]
+    if args.main:
+        revisions.append(("main", args.main, False))
+    for side, root, grouped in revisions:
         command, system, fn = contract(root)
         actions = fn["parameters"]["properties"]["action"]["enum"]
         if sorted(actions + ["wait"]) != sorted(c["expected"] for c in cases):
@@ -145,7 +149,7 @@ def main():
         tools = mcp_tools(root, fn) if args.mcp else [dict(type="function", function=fn)]
         name = "teamharness__task" if args.mcp else "task"
         groups = None
-        if (args.baseline_grouped if side == "before" else args.grouped):
+        if grouped:
             groups = runpy.run_path(str(root / "mcp/common/task_groups.py"))
             cli = runpy.run_path(str(root / "mcp/common/task_cli.py"))
             tools = [t for t in tools if t["function"]["name"] != name]
@@ -153,7 +157,7 @@ def main():
         bodies = [dict(payload(system, fn, public_record(receipts, c["record"]), c["request"],
                                args.model, args.seed, c.get("history", [])), tools=tools) for c in cases]
         prepared[side] = command, receipts, name, bodies, system, tools, groups
-    # Capture both revisions and requests before making the first network call.
+    # Capture all revisions and requests before making the first network call.
     for side, (command, receipts, name, bodies, system, tools, groups) in prepared.items():
         rows = []
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:

@@ -257,3 +257,27 @@ Qwen3.6-Plus 第一轮和八组首跑各 4/5，第一轮一次未选中产物，
 QwenPaw 2.2.2.post1 的旧工作区同时读取 AGENTS.md 和 SOUL.md。两份文件都独立保存会话文件隐私和临时文件清理要求。仅在模型入口匹配到两份完整相同的内置规则时保留后一份。磁盘、权限、工具说明和用户自定义段落不变。单一副本和 workspace-v1 不做此项处理。
 
 在本机 v1.3.2-preview 镜像使用真实 AgentBuilder、AgentScope 2.0.10 和录制请求的测试模型。宿主提示有两份规则，最终模型输入只有一份，文件内容未变。静态 o200k_base 计数每次命中减少 118 tokens。该项未包含在上面的三 Agent 数据中，也不能外推到所有运行时。
+
+### 四模型独立对照（2026-12-30）
+
+冻结主干 a57ed897c、第一轮 846554b15 和第二轮 580465467 后，采用同一组 18 段自然对话。每题每版本调用一次，首步动作与关键参数均正确才计通过。Token 取模型返回的输入与输出之和。
+
+| 模型 | 主干 | 第一轮 | 第二轮 | 第一轮 → 第二轮 Token | 三 Agent 严格路径通过数（每版 5 例，按三版顺序） |
+| --- | --- | --- | --- | --- | --- |
+| qwen3.6-plus | 13 | 13 | 16 | 256338 → 251034 | 4 / 5 / 4 |
+| qwen3.8-max | 15 | 15 | 17 | 256583 → 251442 | 0 / 0 / 0 |
+| qwen4-max | 13 | 13 | 9 | 255759 → 249521 | 0 / 0 / 0 |
+| deepseek-v4.1-flash | 9 | 7 | 7 | 255988 → 250430 | 0 / 0 / 0 |
+
+首步含参合计 50、48、49 次通过。仅看动作命中为 60、58、53 次。第二轮相对第一轮新增 8 次通过，另有 7 次从通过改为先查询。严格路径未继续观察查询后的决策，不能由此推断最终交付失败。Qwen 3.6 的四个共同成功场景节省 4.8%，计入失败尝试后每次成功交付由 33936 增至 34790 Token。保留单工具默认配置。
+
+复现时将 MAIN、BEFORE、AFTER 分别指向上述三版工作树，配置 DashScope 凭证后逐个设置 MODEL 为表中的模型名。
+
+```sh
+AT_EVAL_BACKEND=dashscope python3 scripts/evaluate_task_native.py \
+  --main "$MAIN/plugins/teamharness" --baseline "$BEFORE/plugins/teamharness" \
+  --candidate "$AFTER/plugins/teamharness" --mcp --grouped \
+  --cases scripts/tests/data/task_native_cross_model.json --model "$MODEL" --jobs 2
+```
+
+三 Agent 使用固定文件名场景（AT_EVAL_NAMED_FILES=1），AT_EVAL_FUNCTIONS 前两版为 single，第二轮为 grouped。Matrix 和对象存储使用测试替身。对话已公开，后续用作回归集，新一轮盲测需另取独立样本。

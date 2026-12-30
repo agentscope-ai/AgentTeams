@@ -68,6 +68,7 @@ def functions(cli, prefix=""):
 def canonical(name, arguments):
     """Translate a grouped function call without guessing a missing choice."""
     actions, _ = GROUPS[name]
-    if len(actions) == 1:
-        return {**arguments, "action": actions[0]}
-    return dict(arguments)
+    selector = arguments.get("action", actions[0] if len(actions) == 1 else None)
+    if selector not in actions:
+        raise ValueError(f"Unknown operation for {name}")
+    return {**arguments, "action": selector}

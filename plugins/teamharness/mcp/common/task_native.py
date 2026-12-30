@@ -220,6 +220,12 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
     if operation == "schema":
         role = native_role(payload.get("role"))
         result = task_cli.schema(role)
+        if role == "leader" and payload.get("includeFunctionViews"):
+            if __package__:
+                from . import task_groups
+            else:
+                import task_groups
+            result["functionViews"] = task_groups.functions(vars(task_cli))
         if payload.get("includeInstructions"):
             skill = Path(__file__).resolve().parents[2] / "skills/team/task-management/SKILL.md"
             text = skill.read_text(encoding="utf-8")
@@ -303,6 +309,14 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
     if "_nativeSource" in arguments or "_nativeRunId" in arguments:
         raise ValueError("model arguments cannot supply native source or run identity")
     arguments = dict(arguments)
+    if payload.get("functionName"):
+        if native_role(context.get("role")) != "leader":
+            raise ValueError("Unknown function for this role")
+        if __package__:
+            from . import task_groups
+        else:
+            import task_groups
+        arguments = task_groups.canonical(payload["functionName"], arguments)
     action, identity = arguments.get("action"), arguments.get("taskId")
     allowed = task_cli.role_actions(native_role(context.get("role")))
     if action not in allowed:

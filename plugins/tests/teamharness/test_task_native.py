@@ -954,3 +954,27 @@ def test_intake_projection_keeps_role_actions_and_hides_other_duties(bridge, rol
     assert ("### Team routing" in contract) == (role == "manager")
     for section in ("Plan", "Review", "Complete"):
         assert (f"## {section} as Leader" in contract) == (role != "manager")
+
+
+def test_grouped_registration_keeps_the_canonical_role_and_command(bridge):
+    schema = {"operation": "schema", "role": "leader"}
+    assert "functionViews" not in bridge.invoke(schema)
+    for role in ("worker", "manager"):
+        assert "functionViews" not in bridge.invoke(dict(schema, role=role, includeFunctionViews=True))
+    views = bridge.invoke(dict(schema, includeFunctionViews=True))["functionViews"]
+    assert len(views) == 8
+    calls = []
+    def run(args):
+        calls.append(args)
+        return {"task": {"id": "main"}}
+    payload = {"operation": "task", "context": {"role": "leader"}, "arguments": {"taskId": "main"}}
+    bridge.invoke(dict(payload, functionName="task_status"), call=run)
+    bridge.invoke(dict(payload, arguments={"taskId": "main", "action": "get"}), call=run)
+    assert len(calls) == 2 and calls[0] == calls[1]
+    for change in ({"functionName": "task_status", "context": {"role": "worker"}},
+                   {"functionName": "task_files", "arguments": {"taskId": "main", "action": "cancel"}},
+                   {"functionName": "task_review", "arguments": {"action": "submit"}},
+                   {"functionName": "task_status", "arguments": {"_nativeSource": {}}}):
+        with pytest.raises(bridge.NativeTaskValidationError):
+            bridge.invoke(dict(payload, **change), call=run)
+    assert len(calls) == 2

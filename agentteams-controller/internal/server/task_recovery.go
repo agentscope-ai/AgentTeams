@@ -449,7 +449,6 @@ func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg
 				return nil, errors.New("task discovery unavailable")
 			}
 		}
-		}
 		for _, child := range children {
 			key, ok := metaKeyFromListResult(prefix, child)
 			if !ok {
@@ -506,7 +505,8 @@ func (h *TaskRecoveryHandler) validateCheckpoint(ctx context.Context, key string
 	if h.tasks != nil {
 		store = h.tasks.oss
 	}
-	return validateWorkCheckpoint(ctx, store, key, path.Dir(key)+"/", old, cp)
+	root := path.Dir(key) + "/"
+	return validateWorkCheckpoint(ctx, store, key, root, root+"checkpoints/tools-", old, cp)
 }
 
 // UpdateExecution changes only the execution record in the versioned task.

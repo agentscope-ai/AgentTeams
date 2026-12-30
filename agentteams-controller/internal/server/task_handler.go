@@ -32,6 +32,7 @@ type TaskHandler struct {
 	recovery            *TaskRecoveryHandler
 	coordination        *CoordinationHandler
 	runFailures         *lru.Cache
+	taskRooms           *lru.Cache
 	settledTaskMu       sync.Mutex
 	settledTaskScan     uint64
 	persistKeys         map[string]bool
@@ -54,7 +55,7 @@ type TaskHandler struct {
 }
 
 func NewTaskHandler(c client.Client, namespace string, o oss.StorageClient, m ...matrix.Client) *TaskHandler {
-	h := &TaskHandler{runFailures: lru.New(appserviceDedupMaxEntries), client: c, configReader: c, namespace: namespace, oss: o}
+	h := &TaskHandler{runFailures: lru.New(appserviceDedupMaxEntries), taskRooms: lru.New(4096), client: c, configReader: c, namespace: namespace, oss: o}
 	// The file backend resolves its storage client at call time (h.oss) so
 	// the task-state path and the handler's direct h.oss surface always
 	// address the same store — including fault-injection tests that swap

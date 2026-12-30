@@ -42,6 +42,11 @@ func (h *WorkerMatrixHandler) GetNativeInput(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *WorkerMatrixHandler) retireNativeInboxInput(r *http.Request, name string, start service.WorkerStart, input *service.WorkerMatrixInput, etag string) (*service.WorkerMatrixInput, string) {
+	if input.Intent == "control" {
+		// The receipt may change dispatch eligibility even when backfill
+		// must retain the queue entry as its insertion anchor.
+		h.probes.Remove(name + "/" + r.PathValue("key"))
+	}
 	if (input.Intent == "context" && input.Work == nil) || input.DigestReceiptID() != "" {
 		// The store preserves pending anchors needed by an outstanding backfill.
 		key := r.PathValue("key")

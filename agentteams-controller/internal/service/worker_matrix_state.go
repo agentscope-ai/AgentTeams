@@ -322,6 +322,17 @@ func (s *WorkerMatrixStore) Start(ctx context.Context, name string, start Worker
 	}
 	state.ActiveStart = start
 	state.refreshGapDeadlines(time.Now())
+	// Older Controllers saved digest receipts without retiring the inbox
+	// pointer. Repair a bounded prefix under the existing start CAS, even
+	// when no further native callback will arrive to trigger a history sweep.
+	for range min(len(state.Pending), workerMatrixHistoryPage) {
+		key := state.Pending[0]
+		input, err := s.Input(ctx, name, key)
+		if err != nil || input.DigestReceiptID() == "" || state.backfillAnchor(key) {
+			break
+		}
+		state.Pending = state.Pending[1:]
+	}
 	return s.commit(ctx, state, etag)
 }
 
@@ -616,6 +627,17 @@ func (s *WorkerMatrixStore) IngestWithQuarantine(ctx context.Context, name strin
 	return s.commit(ctx, state, etag)
 }
 
+func (state *WorkerMatrixState) backfillAnchor(key string) bool {
+	for _, room := range state.Rooms {
+		for _, gap := range room.Backfill {
+			if gap.blocksDispatch() && gap.Before == key {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Retire is called by the Controller only after authoritative execution is
 // terminal. A failed index cleanup cannot undo a persisted result/receipt.
 func (s *WorkerMatrixStore) Retire(ctx context.Context, name string, start WorkerStart, eventKey string) error {
@@ -638,12 +660,8 @@ func (s *WorkerMatrixStore) Retire(ctx context.Context, name string, start Worke
 		return ErrWorkerStateConflict
 	}
 	if slices.Contains(state.Pending, eventKey) {
-		for _, room := range state.Rooms {
-			for _, gap := range room.Backfill {
-				if gap.blocksDispatch() && gap.Before == eventKey {
-					return ErrWorkerStateConflict // Keep the queue insertion anchor until covered.
-				}
-			}
+		if state.backfillAnchor(eventKey) {
+			return ErrWorkerStateConflict // Keep the queue insertion anchor until covered.
 		}
 		state.Pending = slices.DeleteFunc(state.Pending, func(key string) bool { return key == eventKey })
 		state.GroupControls = slices.DeleteFunc(state.GroupControls, func(key string) bool { return key == eventKey })

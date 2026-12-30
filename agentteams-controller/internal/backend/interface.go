@@ -374,6 +374,9 @@ type WorkerResult struct {
 	// (e.g. container restart failure). Empty when the container is healthy
 	// or still starting.
 	Message string `json:"message,omitempty"`
+
+	// Kubelet-proven exit identity for handoff only. Never authorizes execution.
+	TerminatedInstanceID string `json:"-"`
 }
 
 // WorkerBackend defines the interface for worker lifecycle operations.

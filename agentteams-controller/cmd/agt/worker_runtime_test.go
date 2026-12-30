@@ -64,6 +64,37 @@ func TestWorkerRuntimeHandoffUsesControllerConditionAndStableRequest(t *testing.
 	}
 }
 
+func TestSwitchRuntimeRetriesFailedTargetWithFreshRequest(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		var posted string
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				w.Header().Set("ETag", `"current"`)
+				fmt.Fprint(w, `{"handoff":{"id":"old","phase":"creating","target_runtime":"qwenpaw"},"target_failure":"OOMKilled"}`)
+				return
+			}
+			var req map[string]string
+			if r.Header.Get("If-Match") != `"current"` || json.NewDecoder(r.Body).Decode(&req) != nil {
+				t.Error("missing conditional replacement")
+			}
+			posted = req["request_id"]
+			fmt.Fprint(w, `{}`)
+		}))
+		t.Setenv("AGENTTEAMS_CONTROLLER_URL", s.URL)
+		cmd := workerCmd()
+		args := []string{"switch-runtime", "--name", "alice", "--runtime", "qwenpaw"}
+		if explicit {
+			args = append(args, "--request-id", "old")
+		}
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		s.Close()
+		if err != nil || posted == "" || (posted == "old") != explicit {
+			t.Fatalf("explicit=%v request=%q err=%v", explicit, posted, err)
+		}
+	}
+}
+
 func TestWorkerRuntimeStatusOnlyReadsCurrentOperation(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" {

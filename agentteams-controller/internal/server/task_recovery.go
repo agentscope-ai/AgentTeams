@@ -50,6 +50,7 @@ type taskExecution struct {
 	ReplyGeneration  uint64 `json:"reply_generation,omitempty"`
 	MessageAttempts  int    `json:"message_attempts,omitempty"`
 	RecoveryFailures int    `json:"recovery_failures,omitempty"`
+	FailureReason    string `json:"failure_reason,omitempty"`
 }
 
 type taskArtifact struct {

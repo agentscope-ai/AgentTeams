@@ -619,10 +619,8 @@ func TestDeployMemberRuntimeConfigWritesAgentScopedYaml(t *testing.T) {
 	if got := fmt.Sprint(model["gatewayUrl"]); got != "https://aigw.example.com" {
 		t.Fatalf("desired.model.gatewayUrl=%q", got)
 	}
-	// This deployer has no AgentConfig, so capability projection is skipped:
-	// input must be omitted (omitempty) instead of leaking a nil list.
-	if _, ok := model["input"]; ok {
-		t.Fatalf("desired.model.input should be omitted without AgentConfig: %#v", model)
+	if got := fmt.Sprint(model["input"]); got != "[text image]" {
+		t.Fatalf("default desired.model.input without AgentConfig: %s", got)
 	}
 	inlineConfig := desired["inlineConfig"].(map[string]any)
 	if got := fmt.Sprint(inlineConfig["identity"]); got != "frontend specialist" {
@@ -1608,13 +1606,14 @@ func TestDeployMemberRuntimeConfigProjectsVisionInputForKnownMultimodalModel(t *
 	}
 }
 
-func TestDeployMemberRuntimeConfigProjectsTextInputForTextOnlyModel(t *testing.T) {
+func TestDeployMemberRuntimeConfigProjectsTextInputWhenVisionDisabled(t *testing.T) {
 	ctx := context.Background()
 	store := ossfake.NewMemory()
 	deployer := NewDeployer(DeployerConfig{
 		OSS: store,
 		AgentConfig: agentconfig.NewGenerator(agentconfig.Config{
 			DefaultModel: "deepseek-chat",
+			ModelVision:  new(false),
 		}),
 		RuntimeProjection: RuntimeProjectionConfig{
 			StorageProvider: "oss",

@@ -243,6 +243,9 @@ func (f *fakeTeamMatrix) DeleteRoomAlias(_ context.Context, alias string) error 
 }
 
 func (f *fakeTeamMatrix) SetRoomName(_ context.Context, roomID, name, token string) error {
+	if f.requireInvite && !f.isMember(roomID, f.senderFor(token)) {
+		return fakeForbidden("not in room")
+	}
 	f.roomNames = append(f.roomNames, roomNameCall{roomID: roomID, name: name, token: token})
 	return nil
 }

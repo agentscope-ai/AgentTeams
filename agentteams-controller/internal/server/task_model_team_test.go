@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 )
 
 // TestLocalModelTeam is opt-in. Each role has an isolated model conversation.
@@ -45,34 +47,75 @@ func TestLocalModelTeam(t *testing.T) {
 				Nodes                                                        []taskPlanNode
 				Artifacts, Files                                             []string
 			}
+			h, store, leader, _ := taskPlanFixture(t)
+			mode := os.Getenv("AT_EVAL_FOLLOW_READS")
+			follow := mode == "1" || mode == "catalog"
+			if follow && !native {
+				t.Fatal("read follow-ups require native function calls")
+			}
 			turn := func(role, actor, stage, id, question string) decision {
 				t.Helper()
-				data, _ := json.Marshal(map[string]string{"role": role, "stage": stage, "taskId": id, "request": question})
-				cmd := exec.CommandContext(t.Context(), "python3", "../../../scripts/task_model_turn.py")
-				cmd.Stdin = strings.NewReader(string(data))
-				raw, err := cmd.CombinedOutput()
-				if err != nil {
-					t.Fatalf("model %s: %v %s", actor, err, raw)
+				var reads []map[string]any
+				for {
+					data, err := json.Marshal(map[string]any{"reads": reads, "role": role, "stage": stage, "taskId": id, "request": question})
+					if err != nil {
+						t.Fatal(err)
+					}
+					cmd := exec.CommandContext(t.Context(), "python3", "../../../scripts/task_model_turn.py")
+					cmd.Stdin = strings.NewReader(string(data))
+					raw, err := cmd.CombinedOutput()
+					if err != nil {
+						t.Fatalf("model %s: %v %s", actor, err, raw)
+					}
+					var reply struct {
+						Args      decision
+						ToolCalls []json.RawMessage `json:"tool_calls"`
+						ReadArgs  json.RawMessage   `json:"read_args"`
+						Error     string
+						In        int `json:"input_tokens"`
+						Out       int `json:"output_tokens"`
+					}
+					if err := json.Unmarshal(raw, &reply); err != nil {
+						t.Fatal(err, string(raw))
+					}
+					inferences++
+					inputs += reply.In
+					outputs += reply.Out
+					t.Logf("actor=%s stage=%s %s", actor, stage, raw)
+					if reply.Error != "" {
+						t.Fatal(reply.Error)
+					}
+					catalog := mode == "catalog" && reply.Args.Action == "files_list"
+					if !follow || (reply.Args.Action != "get" && !catalog) {
+						return reply.Args
+					}
+					// Limit only this experiment's inference spend. Never redirect the model
+					// to a particular write or substitute the expected answer.
+					if len(reads) >= 2 {
+						t.Fatal("read follow-up budget exhausted")
+					}
+					if len(reply.ToolCalls) != 1 || len(reply.ReadArgs) == 0 {
+						t.Fatal("missing native read")
+					}
+					caller := leader
+					if role == "worker" {
+						caller = &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: actor, Team: "alpha"}
+					}
+					r := httptest.NewRequest("GET", "/api/v1/tasks/"+id, nil)
+					r.SetPathValue("id", id)
+					w := httptest.NewRecorder()
+					if catalog {
+						h.GetTaskFiles(w, withCaller(r, caller))
+					} else {
+						h.GetTaskResource(w, withCaller(r, caller))
+					}
+					calls++
+					if w.Code != 200 {
+						t.Fatalf("task read %d: %s", w.Code, w.Body.String())
+					}
+					reads = append(reads, map[string]any{"call": reply.ToolCalls[0], "args": reply.ReadArgs, "response": json.RawMessage(w.Body.Bytes())})
 				}
-				var reply struct {
-					Args  decision
-					Error string
-					In    int `json:"input_tokens"`
-					Out   int `json:"output_tokens"`
-				}
-				if err := json.Unmarshal(raw, &reply); err != nil {
-					t.Fatal(err, string(raw))
-				}
-				inferences++
-				inputs += reply.In
-				outputs += reply.Out
-				t.Logf("actor=%s stage=%s %s", actor, stage, raw)
-				if reply.Error != "" {
-					t.Fatal(reply.Error)
-				}
-				return reply.Args
 			}
-			h, store, leader, _ := taskPlanFixture(t)
 			const root = "teams/alpha/shared/tasks/"
 			read := func(id string) map[string]any {
 				record, err := h.coordination.read(t.Context(), root+id+"/meta.json")
@@ -87,7 +130,13 @@ func TestLocalModelTeam(t *testing.T) {
 			main["spec"] = goal
 			putTask(store, root+"main/meta.json", main)
 			handoff := roster + "The team has just received this new request. No steps exist yet. Customer: " + goal
-			if native || os.Getenv("AT_EVAL_SNAPSHOT") == "1" {
+			if os.Getenv("AT_EVAL_PUBLIC_HANDOFF") == "1" {
+				snapshot, err := json.Marshal(publicTaskResource("main", "alpha", read("main")))
+				if err != nil {
+					t.Fatal(err)
+				}
+				handoff = roster + "\nCurrent record: " + string(snapshot)
+			} else if native || os.Getenv("AT_EVAL_SNAPSHOT") == "1" {
 				record := read("main")
 				snapshot, err := json.Marshal(map[string]any{
 					"task_id": record["task_id"], "task_kind": record["task_kind"],

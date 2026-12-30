@@ -12,6 +12,32 @@ assets = scripts.parent / "plugins/teamharness"
 
 
 class NativeRequestTest(unittest.TestCase):
+    def test_multiple_calls_are_recorded_without_dispatch(self):
+        calls = [{"function": {"name": name, "arguments": "{}"}}
+                 for name in ("task_status", "task_review")]
+        grade = bench["assess"]({"tool_calls": calls}, self.fail, "get", {})
+        self.assertEqual(grade["calls"], calls)
+        self.assertFalse(grade["valid"])
+
+    def test_followup_replays_only_the_calls_and_public_results(self):
+        append = runpy.run_path(str(scripts / "task_model_turn.py"))["append_reads"]
+        messages = []
+        reads = []
+        for i, action in enumerate(("get", "files_list")):
+            fn = {"name": "task", "arguments": json.dumps({"action": action, "taskId": "abc"})}
+            reads.append({"call": {"index": 0, "id": str(i), "function": fn},
+                          "args": json.loads(fn["arguments"]), "response": {"files": []}})
+        with patch.dict("os.environ", AT_EVAL_BACKEND="dashscope"):
+            append(messages, reads, lambda args, read: {"id": args["taskId"]})
+        self.assertEqual([m["role"] for m in messages], ["assistant", "tool"] * 2)
+        for index in range(2):
+            call = messages[index * 2]["tool_calls"][0]
+            self.assertEqual(call["function"], reads[index]["call"]["function"])
+            self.assertNotIn("index", call)
+            self.assertEqual(messages[index * 2 + 1]["tool_call_id"], str(index))
+        self.assertEqual(json.loads(messages[1]["content"]), {"id": "abc"})
+        self.assertEqual(json.loads(messages[3]["content"]), {"files": []})
+
     def test_catalog_preserves_the_complete_role_interface(self):
         cli = runpy.run_path(str(assets / "mcp/common/task_cli.py"))
         for role in ("manager", "leader", "worker", "remote-member"):

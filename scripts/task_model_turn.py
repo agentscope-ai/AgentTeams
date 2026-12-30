@@ -12,6 +12,24 @@ def obj(**fields):
     return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
 
+def append_reads(messages, reads, model_get):
+    """Replay the actual function calls and public Controller results in order."""
+    for read in reads:
+        call = read["call"]
+        fn = call["function"]
+        result = read["response"]
+        if read["args"]["action"] == "get":
+            result = model_get(read["args"], lambda _: read["response"])
+        if os.getenv("AT_EVAL_BACKEND") == "dashscope":
+            assistant_call = dict(id=call["id"], type="function", function=fn)
+            link = dict(tool_call_id=call["id"])
+        else:
+            assistant_call = call
+            link = dict(tool_name=fn["name"])
+        messages.append(dict(role="assistant", content="", tool_calls=[assistant_call]))
+        messages.append(dict(role="tool", content=json.dumps(result, ensure_ascii=False), **link))
+
+
 def main():
     turn = json.load(sys.stdin)
     root = Path(os.environ["AT_MODEL_ASSETS"])
@@ -69,6 +87,10 @@ def main():
         else:
             payload["tools"] = [dict(type="function", function=dict(
                 name="task", description=schema["description"], parameters=schema["inputSchema"]))]
+    follow = os.getenv("AT_EVAL_FOLLOW_READS")
+    if native and follow in {"1", "catalog"}:
+        model_get = runpy.run_path(str(root / "mcp/common/task_context.py"))["model_get"]
+        append_reads(payload["messages"], turn.get("reads") or [], model_get)
     start = time.monotonic()
     from task_model_backend import chat
     result = chat(payload)
@@ -98,7 +120,23 @@ def main():
             if answer.get("taskId") != turn["taskId"]:
                 raise ValueError("Missing or incorrect task ID")
             cli["command"].__globals__["shutil"] = SimpleNamespace(which=lambda key: key)
-            cli["command"](answer)
+            if follow == "catalog" and answer.get("action") == "files_list":
+                if answer.get("team", "alpha") != "alpha":
+                    raise ValueError("Incorrect team")
+                cli["command"](answer)
+                metrics["read_args"] = answer
+            elif answer.get("action") == "get" and follow in {"1", "catalog"}:
+                if answer.get("team", "alpha") != "alpha":
+                    raise ValueError("Incorrect team")
+                def validate(args):
+                    cli["command"](args)
+                    return {}
+                checked = model_get(answer, validate)
+                if checked.get("ok") is False:
+                    raise ValueError(checked["error"])
+                metrics["read_args"] = answer
+            else:
+                cli["command"](answer)
         else:
             answer = json.loads(result["message"]["content"])
         output = answer.pop("output", None)

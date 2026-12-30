@@ -82,7 +82,7 @@ def assess(message, command, expected, match, record=None, receipts=None, name="
     if not calls:
         return dict(action="wait", valid=expected == "wait", no_call=True)
     if len(calls) != 1:
-        return dict(action="multiple", valid=False, count=len(calls))
+        return dict(action="multiple", valid=False, count=len(calls), calls=calls)
     fn = calls[0].get("function", {})
     args = fn.get("arguments")
     try:

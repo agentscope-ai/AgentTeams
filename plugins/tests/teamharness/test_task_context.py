@@ -531,3 +531,79 @@ def test_compact_get_fetches_every_time_and_preserves_changed_evidence():
     results = [json.loads(context.model_json(context.model_get({"taskId": "t1"}, lambda _: next(views))))
                for _ in range(2)]
     assert [(v["version"], v["task"]["status"]) for v in results] == [("v1", "submitted"), ("v2", "completed")]
+
+
+def ready_output(text="Résumé\n"):
+    import hashlib
+
+    event, result = closure()
+    task = result["task"]
+    task["team"] = "sample"
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    artifact = dict(name="release.txt", artifactId="final", kind="output",
+                    version=digest, sha256=digest, size=len(text.encode()))
+    task["acceptedResults"][0]["candidate"]["artifacts"].append(artifact)
+    return context.prepare("main_task_ready", event, result), dict(
+        taskId="t1", name=artifact["name"], version=digest, text=text, truncated=False)
+
+
+def test_ready_pairs_author_claim_and_exact_file_without_changing_receipt():
+    prepared, view = ready_output()
+    before = copy.deepcopy(prepared)
+    calls = []
+    enriched = context.with_ready_evidence(prepared, lambda args: calls.append(args) or view)
+    assert calls == [dict(action="files_read", team="sample", taskId="t1", artifactId="final",
+                          name="release.txt", version=view["version"], limit=len(view["text"].encode()))]
+    node = context.model_context(enriched["context"])["nodes"][0]
+    assert node["submissionState"] == "accepted" and node["submissionId"] == "s1"
+    assert context.model_context(enriched["context"])["deliveryReview"] == [
+        dict(taskId="t1", submissionClaim="Verified result", actualFileContents={"release.txt": view["text"]})]
+    assert node["artifacts"][0]["artifactId"] == "final"
+    assert prepared == before
+    assert "verifiedFileContents" not in context.model_context(enriched["context"])
+    assert context.prepared_text(enriched).count("Verified result") == 1
+
+
+@pytest.mark.parametrize("update", [
+    dict(ok=False), dict(sensitive=True), dict(truncated=True), dict(text=""),
+    dict(taskId="other"), dict(name="draft.txt"), dict(version="old"), dict(text="123456789"),
+])
+def test_ready_omits_unverified_text_but_keeps_explicit_reads_available(update):
+    prepared, view = ready_output()
+    assert context.with_ready_evidence(prepared, lambda _: {**view, **update}) is prepared
+    assert context.model_context(prepared["context"])["nodes"][0]["artifacts"][0]["version"] == view["version"]
+
+
+def test_ready_skips_large_sensitive_and_non_output_references_and_falls_back_on_failure():
+    prepared, view = ready_output()
+    artifacts = prepared["context"]["acceptedResults"][0]["candidate"]["artifacts"]
+    artifacts.extend([{**artifacts[0], **change} for change in (
+        dict(sensitive=True), dict(size=4097), dict(kind="intermediate"), dict(sha256="changed"))])
+    calls = []
+
+    def unavailable(args):
+        calls.append(args)
+        raise TimeoutError()
+
+    assert context.with_ready_evidence(prepared, unavailable) is prepared
+    assert len(calls) == 1
+    assert context.with_ready_evidence({}, unavailable) == {}
+    assert len(calls) == 1
+
+
+def test_refresh_reuses_verified_text_only_on_identical_task_submission_and_file_version():
+    prepared, view = ready_output()
+    ready = context.with_ready_evidence(prepared, lambda _: view)["context"]
+    status = context.model_context(dict(task=prepared["context"]))
+    refreshed = context.reuse_ready_evidence(status, ready)
+    assert refreshed["task"]["deliveryReview"][0]["actualFileContents"] == {view["name"]: view["text"]}
+    assert "deliveryReview" not in status["task"]
+    for field in ("id", "team", "roomId", "projectId", "status", "taskId", "submissionId",
+                  "artifactId", "name", "version"):
+        changed = copy.deepcopy(status)
+        task = changed["task"]
+        node = task["nodes"][0]
+        target = (node["artifacts"][0] if field in {"artifactId", "name", "version"} else
+                  node if field in {"taskId", "submissionId"} else task)
+        target[field] = "changed"
+        assert context.reuse_ready_evidence(changed, ready) == changed

@@ -389,7 +389,12 @@ At `main_task_ready` or follow-up there, verify every requirement against
 summaries, reports and actual files. Never infer correctness from a filename
 or summary alone. Follow `nextOffset` via main `get` with `offset` through
 all pages. Resolve pending reviews by exact execution and submission first.
-Use `complete` with main `taskId` and one concise requester-facing `report`
+If an accepted result fails a requirement, use `rework` on the execution
+that produced the defect. Copy its `taskId` and `submissionId` together.
+Give the correction in `spec` and evidence in `note`. The system reruns the
+affected steps. At the next readiness notification, inspect the new versions
+and any dependent outputs. Use the current plan for file selection.
+When the request is met, use `complete` with main `taskId` and one concise requester-facing `report`
 covering verdict, checks, gaps and available link. Set `artifacts` to requested
 accepted final IDs only, checking versions for duplicate names. Use `[]` for
 report only. Leave stage files and logs in Task storage.

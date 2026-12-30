@@ -94,7 +94,8 @@ TASK_SCHEMA = {
             "team": {"type": "string", "description": "Only when the task system reports an ambiguous task ID."},
             "name": {"type": "string", "description": "For files_put: task-local artifact name, defaulting to the source filename. With artifactId, this is an optional consistency check and must match that artifact."},
             "eventId": {"type": "string", "description": "Exact failed notifications.submitted.eventId from task get."},
-            "artifactId": {"type": "string"}, "version": {"type": "string"},
+            "artifactId": {"type": "string", "description": "For files_read or files_get, select a file by artifactId or name from the same taskId. Use files_list to discover selectors."},
+            "version": {"type": "string", "description": "For a specific revision, copy version from that file reference."},
             "offset": {"type": "integer", "description": "For get: zero-based node offset. Follow nextOffset until absent. For files_read: nonnegative byte offset."},
             "limit": {"type": "integer", "description": "For get: nodes per page (up to 6). For files_read: maximum number of bytes, from 4 to 32768."},
             "source": {"type": "string", "description": "For files_put: file relative to your prepared task output directory, including scratch intermediates. The Controller sets the per-file limit. For capacity checks use GET /api/v1/files/policy and local file sizes. Do not create or publish large dummy test files."},
@@ -201,10 +202,13 @@ def schema(role: str) -> dict:
             "Required for " + ", ".join(team_required) + ". Otherwise supply only to disambiguate a task ID."
         )
         properties["action"]["description"] = (
-            "First graph only: plan. Existing plan changes (add, replace or revise steps): amend. "
+            "First graph only: plan the execution work. You review and deliver on readiness, outside the graph. Existing plan changes (add, replace or revise steps): amend. "
             "Ongoing follow-up, monitoring or turning it off: persist. Unknown state: get. "
-            "Defective pending submission: reject. Failed review notification only: recover_review."
+            "Defective pending submission: reject. Defect after acceptance (completed step): rework. Failed review notification only: recover_review."
         )
+        properties["taskId"]["description"] += " For rework, use the affected execution's taskId from the current plan."
+        properties["spec"]["description"] += " For rework, required correction instructions for the accepted execution."
+        properties["note"]["description"] += " For rework, describe the observed defect and evidence."
     if role in {"worker", "remote-member"}:
         result["description"] = (
             "Use the prepared begin receipt or begin your assigned execution once. "
@@ -376,7 +380,8 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
     if action in {"complete", "force_finish"} and arguments.get("artifacts") == []:
         argv.append("--no-artifacts")
     if action in {"files_read", "files_get"} and not (arguments.get("name") or arguments.get("artifactId")):
-        raise ValueError("name or artifactId required")
+        raise ValueError("name or artifactId required. Copy one from the file entry for this taskId, or use files_list to locate it. "
+                         "For an input, use the upstream taskId with the name from its files.")
     env = os.environ.copy()
     if action == "create":
         source = arguments.get("_nativeSource")
@@ -415,7 +420,7 @@ def retryable_cli_error(message: str) -> bool:
     return bool(re.match(r'^(?:Error: )?(?:Get|Post|Put|Patch|Delete|Head) "https?://[^"\n]+": ', first))
 
 
-def _run(arguments: dict, *, run_id=None) -> dict:
+def _run(arguments: dict, *, run_id=None, preview=False) -> dict:
     failure_effect = "none"
     try:
         argv, env = command(arguments)
@@ -436,6 +441,8 @@ def _run(arguments: dict, *, run_id=None) -> dict:
             failure_effect = "unknown"
         transfers = arguments['action'] in {'files_put', 'files_get', 'begin'} or arguments.get('files')
         timeout = 900 if transfers else 120
+        if preview and arguments["action"] == "files_read":
+            timeout = 2
         if arguments["action"] == "files_put" and arguments.get("optional") is True:
             timeout = 10
         process = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
@@ -453,6 +460,11 @@ def _run(arguments: dict, *, run_id=None) -> dict:
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         return {"ok": False, "error": "task_operation_unavailable", "message": str(error)[:2048],
                 "retryable": isinstance(error, subprocess.TimeoutExpired), "effect": failure_effect}
+
+
+def preview_text(arguments: dict) -> dict:
+    """Optional, read-only materialization for an already authorized Task view."""
+    return _run({**arguments, "action": "files_read"}, preview=True)
 
 
 def _validate_mutation(arguments: dict) -> None:

@@ -1046,3 +1046,31 @@ def test_all_grouped_leader_calls_build_the_same_cli_invocation(bridge, monkeypa
                 bridge.invoke(dict(request, functionName=name, arguments=fields if len(actions) == 1 else args),
                               call=capture)
             assert single.value.args == grouped.value.args, action
+
+
+def test_ready_event_uses_optional_short_read_without_changing_explicit_tool(bridge, monkeypatch):
+    import hashlib
+
+    digest = hashlib.sha256(b"approved").hexdigest()
+    file = dict(name="check.txt", kind="output", size=8, artifactId="art", sha256=digest, version=digest)
+    child = dict(id="step", kind="execution", mainTaskId="main", status="completed", submissionId="s",
+                 candidate=dict(id="s", artifacts=[file]), resultStatus="SUCCESS",
+                 handoff=dict(actorRole="worker", actorName="editor", submissionId="s"))
+    task = dict(id="main", kind="main", status="in_progress", nodes=[dict(taskId="step", status="completed")],
+                acceptedResults=[child])
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs["timeout"]))
+        result = (dict(task=task) if "get" in argv else
+                  dict(taskId="step", name=file["name"], version=digest, text="approved", truncated=False))
+        return subprocess.CompletedProcess(argv, 0, json.dumps(result), "")
+
+    monkeypatch.setattr(bridge.task_cli.shutil, "which", lambda _: "/bin/agt")
+    monkeypatch.setattr(bridge.task_cli.subprocess, "run", run)
+    prepared = bridge.invoke(dict(operation="prepare_event", event=dict(kind="main_task_ready", main_task_id="main")))
+    assert "approved" in bridge.task_context.prepared_text(prepared)
+    assert calls[1][0][:5] == ["/bin/agt", "task", "files", "read", "step"]
+    assert "--artifact" in calls[1][0] and digest in calls[1][0]
+    bridge.task_cli.run(dict(action="files_read", taskId="step", artifactId="art"))
+    assert [timeout for _, timeout in calls] == [120, 2, 120]

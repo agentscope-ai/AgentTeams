@@ -283,7 +283,9 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
                 "or permission to repeat completed work. Do not reconstruct Task requirements from Matrix chat history."}
     if operation == "prepare_event":
         # Paths and tuples remain native in prepare(); JSON is this bridge's IO.
-        return json.loads(json.dumps(task_context.prepare_event(payload.get("event"), call), default=str))
+        prepared = task_context.prepare_event(payload.get("event"), call)
+        read = task_cli.preview_text if call is task_cli.run else call
+        return json.loads(json.dumps(task_context.with_ready_evidence(prepared, read), default=str))
     if operation == "delivery_context":
         room, middle = payload.get("room"), payload.get("middle")
         input_text = payload.get("inputText", "")
@@ -443,6 +445,7 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
     if action == "get":
         snapshot = task_context.model_get(arguments, call)
         prepared = context.get("context") or {}
+        snapshot = task_context.reuse_ready_evidence(snapshot, prepared)
         task = snapshot.get("task") or {}
         if (identity and identity == context.get("execution") == task.get("id")
                 and task.get("status") == "in_progress" and task.get("assignmentId")
@@ -517,7 +520,10 @@ def invoke(payload, *, call=None, get_json=None, notify=None):
         started = True
         return (call or task_cli.run)(arguments)
     try:
-        return _invoke(payload, call=invoke_cli, get_json=get_json, notify=notify)
+        # Only task operations need the write-attempt tracker. During
+        # preparation keep the native read transport's short preview timeout.
+        transport = call if isinstance(payload, dict) and payload.get("operation") == "prepare_event" else invoke_cli
+        return _invoke(payload, call=transport, get_json=get_json, notify=notify)
     except (ValueError, KeyError, TypeError) as error:
         if isinstance(payload, dict) and payload.get("operation") == "task" and not started:
             raise NativeTaskValidationError(str(error)) from error

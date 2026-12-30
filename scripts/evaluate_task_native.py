@@ -1,0 +1,137 @@
+"""Natural requests with native tool calling. Never dispatch a generated command."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+from types import SimpleNamespace
+
+from task_model_backend import chat
+
+ROOT = Path(__file__).resolve().parent
+SUITE = ROOT / "tests/data/task_native_requests.json"
+
+
+def contract(root):
+    cli = runpy.run_path(str(root / "mcp/common/task_cli.py"))
+    # Resolve only the executable name for argv construction, never execute it.
+    cli["command"].__globals__["shutil"] = SimpleNamespace(which=lambda name: name)
+    schema = cli["schema"]("leader")
+    function = dict(name="task", description=schema["description"], parameters=schema["inputSchema"])
+    text = (root / "skills/team/task-management/SKILL.md").read_text()
+    system = (root / "prompts/agent/leader.md").read_text() + "\n" + cli["role_instructions"](text, "leader")
+    return cli["command"], system, function
+
+
+def mcp_tools(root, fn):
+    """Discover the Leader surface from this revision's stdio server in isolation."""
+    request = json.dumps(dict(jsonrpc="2.0", id=1, method="tools/list")) + "\n"
+    raw = subprocess.check_output([sys.executable, "-B", str(root / "mcp/server.py")],
+                                  input=request, text=True, timeout=20,
+                                  env={"AGENTTEAMS_AGENT_ROLE": "leader", "PATH": os.environ["PATH"]})
+    tools = json.loads(raw)["result"]["tools"]
+    functions = [dict(name="teamharness__" + t["name"], description=t["description"],
+                      parameters=t["inputSchema"]) for t in tools]
+    if dict(fn, name="teamharness__task") not in functions:
+        raise ValueError("MCP and Leader schema differ")
+    return [dict(type="function", function=f) for f in functions]
+
+
+def sources(receipts, record):
+    return receipts["creation_sources"](dict(event_id=record.get("eventId"), room_id=record.get("roomId"),
+                                              sender_id=record.get("sender")))
+
+
+def public_record(receipts, record):
+    view = dict(record)
+    if frames := sources(receipts, record):
+        view.pop("eventId")
+        view["inputId"] = frames[0]["inputId"]
+    return view
+
+
+def payload(system, function, record, request, model, seed):
+    return dict(model=model, stream=False, think=False,
+                messages=[dict(role="system", content=system + "\n" + json.dumps(record, ensure_ascii=False)),
+                          dict(role="user", content=request)],
+                tools=[dict(type="function", function=function)],
+                options=dict(num_ctx=20480, num_predict=1024, temperature=0, seed=seed))
+
+
+def assess(message, command, expected, match, record=None, receipts=None, name="task"):
+    calls = message.get("tool_calls") or []
+    if not calls:
+        return dict(action="wait", valid=expected == "wait", no_call=True)
+    if len(calls) != 1:
+        return dict(action="multiple", valid=False, count=len(calls))
+    fn = calls[0].get("function", {})
+    args = fn.get("arguments")
+    try:
+        if isinstance(args, str):
+            args = json.loads(args)
+        if fn.get("name") != name:
+            return dict(action=None, valid=False, tool=fn.get("name"), args=args)
+        if not isinstance(args, dict):
+            raise ValueError("unexpected tool or arguments")
+        bound = args.copy()
+        if "_nativeSource" in args:
+            raise ValueError("Model supplied a private source")
+        if args.get("action") == "create" and record:
+            bound["_nativeSource"] = receipts["select_creation_source"](
+                sources(receipts, record), args.get("inputId"), args.get("relatedInputIds"))
+        command(bound)
+    except (ValueError, TypeError, AttributeError, KeyError) as error:
+        return dict(action=args.get("action") if isinstance(args, dict) else None,
+                    valid=False, error=str(error), args=args)
+    missing = [k for k, v in match.items() if k not in args or args[k] != v]
+    return dict(action=args["action"], valid=not missing and args["action"] == expected,
+                mismatch=missing, args=args)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--baseline", type=Path, required=True)
+    parser.add_argument("--candidate", type=Path, default=ROOT.parent / "plugins/teamharness")
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--cases", type=Path, default=SUITE)
+    parser.add_argument("--mcp", action="store_true", help="Use the namespaced Leader MCP catalog and team prompt")
+    args = parser.parse_args()
+    raw = args.cases.read_bytes()
+    cases = json.loads(raw)
+    report = dict(model=args.model, backend=os.getenv("AT_EVAL_BACKEND", "ollama"),
+                  seed=args.seed, mcp=args.mcp, suite=hashlib.sha256(raw).hexdigest())
+    for side, root in [("before", args.baseline), ("after", args.candidate)]:
+        command, system, fn = contract(root)
+        actions = fn["parameters"]["properties"]["action"]["enum"]
+        if sorted(actions + ["wait"]) != sorted(c["expected"] for c in cases):
+            raise ValueError("Need exactly one sample per action")
+        receipts = runpy.run_path(str(root / "mcp/common/task_receipt.py"))
+        if args.mcp:
+            system = (root / "prompts/team/TEAMS.md").read_text().strip() + "\n\n" + system
+        tools = mcp_tools(root, fn) if args.mcp else [dict(type="function", function=fn)]
+        name = "teamharness__task" if args.mcp else "task"
+        bodies = [dict(payload(system, fn, public_record(receipts, c["record"]), c["request"],
+                               args.model, args.seed), tools=tools) for c in cases]
+        rows = []
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            for c, response in zip(cases, pool.map(chat, bodies), strict=True):
+                grade = assess(response["message"], command, c["expected"], c["match"], c["record"], receipts, name)
+                rows.append(dict(id=c["id"], expected=c["expected"], **grade,
+                                 input_tokens=response["prompt_eval_count"], output_tokens=response["eval_count"]))
+        report[side] = dict(rows=rows, contract=hashlib.sha256(json.dumps([system, tools]).encode()).hexdigest(),
+                            correct=sum(r["action"] == r["expected"] for r in rows),
+                            valid=sum(r["valid"] for r in rows),
+                            total_tokens=sum(r["input_tokens"] + r["output_tokens"] for r in rows))
+    report["regressions"] = [a["id"] for a, b in zip(report["before"]["rows"], report["after"]["rows"], strict=True)
+                             if a["valid"] and not b["valid"]]
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

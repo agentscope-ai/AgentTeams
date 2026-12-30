@@ -40,3 +40,16 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(body["messages"], payload["messages"])
         self.assertEqual(body["response_format"]["json_schema"]["schema"], payload["format"])
         self.assertEqual(result, dict(message=message, prompt_eval_count=12, eval_count=3))
+
+
+    def test_auto_tool_choice_does_not_require_a_function_call(self):
+        message = {"content": "Waiting."}
+        self.data = json.dumps(dict(choices=[dict(message=message)],
+                                    usage=dict(prompt_tokens=12, completion_tokens=3))).encode()
+        with patch.dict(os.environ, {"AT_EVAL_BACKEND": "dashscope", "AGENTTEAMS_LLM_API_KEY": "test"}), \
+                patch.dict(chat.__globals__, {"urlopen": self.reply}):
+            result = chat(dict(payload, tools=[{"type": "function"}]))
+        body = json.loads(self.req.data)
+        self.assertEqual(body["tool_choice"], "auto")
+        self.assertNotIn("response_format", body)
+        self.assertEqual(result["message"], message)

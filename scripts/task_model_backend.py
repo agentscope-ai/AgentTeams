@@ -18,9 +18,12 @@ def chat(payload):
         options = payload["options"]
         body = dict(model=payload["model"], messages=payload["messages"],
                     temperature=options["temperature"], seed=options["seed"],
-                    enable_thinking=payload["think"], max_tokens=options["num_predict"],
-                    response_format=dict(type="json_schema", json_schema=dict(
-                        name="response", strict=True, schema=payload["format"])))
+                    enable_thinking=payload["think"], max_tokens=options["num_predict"])
+        if "tools" in payload:
+            body.update(tools=payload["tools"], tool_choice="auto")
+        else:
+            body["response_format"] = dict(type="json_schema", json_schema=dict(
+                name="response", strict=True, schema=payload["format"]))
     else:
         raise ValueError("Unknown AT_EVAL_BACKEND")
     req = Request(url, json.dumps(body).encode(), headers)

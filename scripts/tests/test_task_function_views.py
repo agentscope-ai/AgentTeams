@@ -41,3 +41,9 @@ class TaskViewsTest(unittest.TestCase):
                 self.assertEqual(views["canonical"](name, args), {"action": action})
         self.assertCountEqual(actions, cli["role_actions"]("leader"))
         self.assertEqual(original, cli["schema"]("leader")["inputSchema"]["properties"])
+
+    def test_native_receipt_bindings_remain_optional(self):
+        schemas = {f["function"]["name"]: f["function"]["parameters"] for f in views["functions"](cli)}
+        self.assertNotIn("submissionId", schemas["task_review"]["required"])
+        self.assertNotIn("taskId", schemas["task_files"]["required"])
+        self.assertTrue({"team", "main", "generation", "reason"} <= set(schemas["task_recovery"]["required"]))

@@ -38,12 +38,16 @@ def functions(cli, prefix=""):
             mandatory, optional, repeated = cli["_ACTIONS"][action]
             fields.update((*mandatory, *optional, *repeated))
             common = set(mandatory)
+            # Prepared native turns bind these before invoking the CLI.
+            if action in ("accept", "reject"):
+                common.discard("submissionId")
             if action == "amend":
                 fields.update(("resolvedBy", "title"))
                 common.discard("spec")
             if action != "create":
                 fields.add("taskId")
-                common.add("taskId")
+                if action != "files_read":
+                    common.add("taskId")
             required = common if required is None else required & common
         if len(actions) > 1:
             fields.add("action")

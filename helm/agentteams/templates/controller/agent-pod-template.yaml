@@ -7,6 +7,17 @@
 {{- fail (printf "agent.podTemplate.%s must be a map" $key) }}
 {{- end }}
 {{- end }}
+{{- /* A nested selector makes the controller discard the whole Pod overlay.
+       Helm --set treats unescaped dots in label keys as map separators. */ -}}
+{{- $selector := (.spec | default dict).nodeSelector -}}
+{{- if and (not (kindIs "invalid" $selector)) (not (kindIs "map" $selector)) -}}
+{{- fail "agent.podTemplate.spec.nodeSelector must be a map of label keys to values" -}}
+{{- end -}}
+{{- range $key, $value := $selector -}}
+{{- if or (kindIs "map" $value) (kindIs "slice" $value) -}}
+{{- fail (printf "agent.podTemplate.spec.nodeSelector has a nested value for %q. Escape dots in --set label keys (e.g. 'kubernetes\\.io/arch') or use a values file." $key) -}}
+{{- end -}}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

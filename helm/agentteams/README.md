@@ -102,6 +102,13 @@ agent:
               readOnly: true
 ```
 
+In a values file, use the literal label key shown above. On the command line,
+escape the dot so Helm keeps `kubernetes.io/arch` as a single key.
+
+```bash
+--set-string 'agent.podTemplate.spec.nodeSelector.kubernetes\.io/arch=arm64'
+```
+
 Helm renders the controller's existing `pod-template.yaml` ConfigMap entry.
 Leave the value empty if you already manage that ConfigMap, including a
 remote template, to avoid an ownership conflict. Existing Pods keep their

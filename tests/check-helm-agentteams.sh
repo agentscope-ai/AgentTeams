@@ -51,6 +51,19 @@ grep -q '^  pod-template.yaml: |' "${upg_render}"
 grep -q 'kubernetes.io/arch: arm64' "${upg_render}"
 grep -q 'name: agent-settings' "${upg_render}"
 grep -q 'mountPath: /etc/agent-settings' "${upg_render}"
+helm template prod "${CHART}" "${COMMON_ARGS[@]}" \
+    --show-only templates/controller/agent-pod-template.yaml \
+    --set-string 'agent.podTemplate.spec.nodeSelector.kubernetes\.io/arch=arm64' > "${upg_render}"
+grep -Fq 'kubernetes.io/arch: arm64' "${upg_render}"
+for selector in '.kubernetes.io/arch=arm64' '.zone[0]=west' '=arm64'; do
+    if helm template prod "${CHART}" "${COMMON_ARGS[@]}" \
+        --set-string "agent.podTemplate.spec.nodeSelector${selector}" > /dev/null 2> "${drift_err}"; then
+        echo "Accepted a malformed node selector: ${selector}" >&2
+        exit 1
+    fi
+    grep -Fq 'agent.podTemplate.spec.nodeSelector' "${drift_err}"
+done
+echo "PASS: CLI architecture selectors preserve literal dots and reject nested values"
 if helm template prod "${CHART}" "${COMMON_ARGS[@]}" --set agent.podTemplate.kind=Pod > /dev/null 2> "${drift_err}"; then
     echo "Accepted a Pod instead of an agent PodTemplateSpec" >&2
     exit 1

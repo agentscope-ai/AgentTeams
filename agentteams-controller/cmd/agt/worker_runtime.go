@@ -45,10 +45,12 @@ func workerRuntimeCmd(switchRuntime bool) *cobra.Command {
 		}
 		if switchRuntime {
 			requestID := id
+			op := state.Handoff
+			sameTarget := op != nil && op.TargetRuntime == target && op.TargetSubscription == subscription
 			if requestID == "" {
 				// Replaying a failed target's ID only reads the old operation.
 				// A fresh ID asks the Controller to recheck it under If-Match.
-				if op := state.Handoff; op != nil && state.TargetFailure == "" && op.TargetRuntime == target && op.TargetSubscription == subscription {
+				if sameTarget && state.TargetFailure == "" {
 					requestID = op.ID
 				} else {
 					requestID = uuid.NewString()
@@ -67,7 +69,18 @@ func workerRuntimeCmd(switchRuntime bool) *cobra.Command {
 			} else {
 				headers.Set("If-Match", etag)
 			}
-			resp, err = client.doWithHeaders(http.MethodPost, path, map[string]string{"request_id": requestID, "target_runtime": target, "target_subscription": subscription}, headers)
+			request := map[string]string{"request_id": requestID, "target_runtime": target, "target_subscription": subscription}
+			// A handoff started by another client may specify a native model
+			// and effort. Both are part of the Controller's retry identity.
+			if sameTarget && (id == "" || id == op.ID) {
+				if op.NativeModel != "" {
+					request["nativeModel"] = op.NativeModel
+				}
+				if op.NativeEffort != "" {
+					request["nativeEffort"] = op.NativeEffort
+				}
+			}
+			resp, err = client.doWithHeaders(http.MethodPost, path, request, headers)
 			if err != nil {
 				return fmt.Errorf("handoff %s: %w", requestID, err)
 			}

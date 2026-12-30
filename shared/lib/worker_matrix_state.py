@@ -452,7 +452,9 @@ class WorkerMatrix:
                 return
             result = self._message_update(key, view, "recovery_failed")
             if result["recovery"] == "done":
-                logging.error("Matrix message %s stopped after three recovery retries", key)
+                logging.error("Matrix message %s stopped after recovery retries (event_id=%r, reason=%r)",
+                              key, (result.get("input") or view.get("input") or {}).get("event_id"),
+                              (result.get("execution") or {}).get("failure_reason", "DISPATCH_FAILED"))
         except Exception as exc:
             # Failure reporting must never interrupt the rest of the scan.
             logging.warning("Cannot record Matrix recovery failure for %s (%s)", key, type(exc).__name__)

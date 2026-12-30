@@ -39,6 +39,18 @@ class NativeRequestTest(unittest.TestCase):
             self.assertNotIn("expected", c["record"])
             self.assertIsInstance(c["match"], dict)
 
+    def test_cross_domain_dialogues_keep_tool_names_out_of_the_conversation(self):
+        cases = json.loads(bench["SUITE"].with_name("task_native_fresh.json").read_text())
+        _, _, fn = bench["contract"](assets)
+        actions = fn["parameters"]["properties"]["action"]["enum"]
+        self.assertCountEqual([c["expected"] for c in cases], actions + ["wait"])
+        self.assertEqual(len(cases), len({c["id"] for c in cases}))
+        for case in cases:
+            # Real conversations include member names, units and file formats.
+            for text in [case["request"], *(m["content"] for m in case["history"])]:
+                self.assertNotRegex(text, r"调用工具|请选择动作|teamharness__|task_|taskId|action=|\b(" + "|".join(actions) + r")\b")
+            self.assertFalse({"match", "expected", "action"} & case["record"].keys())
+
     def test_dialogue_preserves_history_and_separates_grading(self):
         cases = json.loads(bench["SUITE"].with_name("task_native_dialogues.json").read_text())
         self.check_cases(cases)

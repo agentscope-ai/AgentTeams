@@ -55,7 +55,9 @@ def main():
         if mode not in {"single", "grouped"}:
             raise ValueError("Unknown function surface")
         payload.pop("format")
-        payload["messages"][0]["content"] = prompt + "\n" + cli["role_instructions"](skill, role)
+        instructions = (cli["role_instructions"](skill, role) if "role_instructions" in cli
+                        else cli["worker_instructions"](skill) if role == "worker" else skill)
+        payload["messages"][0]["content"] = prompt + "\n" + instructions
         if mode == "grouped" and role == "leader":
             groups = runpy.run_path(str(root / "mcp/common/task_groups.py"))
             payload["tools"] = groups["functions"](cli)

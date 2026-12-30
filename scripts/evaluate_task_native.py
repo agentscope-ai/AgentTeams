@@ -23,7 +23,7 @@ def contract(root):
     schema = cli["schema"]("leader")
     function = dict(name="task", description=schema["description"], parameters=schema["inputSchema"])
     text = (root / "skills/team/task-management/SKILL.md").read_text()
-    system = (root / "prompts/agent/leader.md").read_text() + "\n" + cli["role_instructions"](text, "leader")
+    system = (root / "prompts/agent/leader.md").read_text() + "\n" + (cli["role_instructions"](text, "leader") if "role_instructions" in cli else text)
     return cli["command"], system, function
 
 

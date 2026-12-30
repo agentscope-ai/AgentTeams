@@ -38,7 +38,7 @@ func TestPromptMigrationImageVersion(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(fmt.Sprintf("%s/local=%t", tc.version, tc.allowDV), func(t *testing.T) {
-			if got := promptMigrationImageVersion(tc.version, tc.allowDV); got != tc.want {
+			if got := eligiblePromptVersion(tc.version, tc.allowDV, false); got != tc.want {
 				t.Fatalf("eligible = %t, want %t", got, tc.want)
 			}
 		})
@@ -109,6 +109,42 @@ func TestResolveWorkspacePromptImageChecksResolvedRelease(t *testing.T) {
 			id, err := d.ResolveWorkspacePromptImage(t.Context(), RuntimeCodex, "")
 			if (id == imageID) != tc.wantID || (err == nil) != tc.wantID {
 				t.Fatalf("resolved ID = %q, error = %v", id, err)
+			}
+		})
+	}
+}
+
+func TestPreviewOnlyReplacesExistingWorkspacePromptImage(t *testing.T) {
+	for _, tc := range []struct {
+		version, capability string
+		eligible            bool
+	}{
+		{"v1.3.2-preview-0b07bfd9", "workspace-v1", true},
+		{"1.3.2-preview", "workspace-v1", true},
+		{"1.3.2-preview-0b07bfd9", "", false},
+		{"1.3.2-preview-0b07bfd9", "workspace-v2", false},
+		{"1.3.0-preview", "workspace-v1", false},
+		{"1.3.2-preview-other", "workspace-v1", false},
+		{"1.3.2-rc.1", "workspace-v1", false},
+		{" 1.3.2-preview", "workspace-v1", false},
+	} {
+		t.Run(tc.version+"/"+tc.capability, func(t *testing.T) {
+			const imageID = "sha256:exact-preview"
+			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/images/qwenpaw:requested/json" {
+					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+				}
+				fmt.Fprintf(w, `{"Id":%q,"Config":{"Labels":{"io.agentteams.harness.version":%q,"io.agentteams.harness.prompt-source":%q}}}`, imageID, tc.version, tc.capability)
+			}))
+			t.Cleanup(daemon.Close)
+			d := newTestDockerBackend(t, daemon.URL)
+			id, err := d.ResolveWorkspacePromptImage(t.Context(), RuntimeQwenPaw, "qwenpaw:requested")
+			if (err == nil) != tc.eligible || (id == imageID) != tc.eligible {
+				t.Fatalf("replacement id=%q err=%v", id, err)
+			}
+			id, err = d.PrepareWorkspacePromptMigrationImage(t.Context(), RuntimeQwenPaw, "qwenpaw:requested")
+			if err != nil || id != "" {
+				t.Fatalf("legacy migration id=%q err=%v", id, err)
 			}
 		})
 	}

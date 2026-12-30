@@ -186,6 +186,9 @@ func TestManagerRoleProjectionAcrossHarnesses(t *testing.T) {
 				t.Fatal(err)
 			}
 			root := t.TempDir()
+			if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("LEGACY_MANAGER_RUNTIME_CLI"), 0644); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.MkdirAll(filepath.Join(root, "manager-agent"), 0755); err != nil {
 				t.Fatal(err)
 			}
@@ -327,4 +330,32 @@ func TestQwenPawManagerRuntimeDocumentProjectsMatrixTransport(t *testing.T) {
 		}
 	}
 
+}
+
+func TestManagerRefreshKeepsUnmarkedCustomPrompt(t *testing.T) {
+	ctx := t.Context()
+	store := ossfake.NewMemory()
+	const key = "agents/manager/AGENTS.md"
+	const custom = "My own unmarked instructions."
+	if err := store.PutObject(ctx, key, []byte(custom)); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "manager-agent")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	d := NewDeployer(DeployerConfig{OSS: store, WorkerAgentDir: filepath.Join(root, "worker-agent")})
+	for _, builtin := range []string{"First policy", "Second policy", "Second policy"} {
+		if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(builtin), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.prepareAndPushAgentsMD(ctx, "manager", "agents/manager", "manager", "hermes", "", "", "", nil, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := store.GetObject(ctx, key)
+	if err != nil || strings.Contains(string(got), "First policy") || strings.Count(string(got), "Second policy") != 1 || strings.Count(string(got), custom) != 1 {
+		t.Fatalf("unexpected refreshed prompt: %s %v", got, err)
+	}
 }

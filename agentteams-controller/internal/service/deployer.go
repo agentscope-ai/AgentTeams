@@ -1868,16 +1868,22 @@ func (d *Deployer) prepareAndPushAgentsMD(ctx context.Context, workerName, agent
 			if os.IsNotExist(err) {
 				logger.Info("AGENTS.md package/OSS source not found", "worker", workerName, "key", agentPrefix+"/AGENTS.md")
 			} else {
-				logger.Error(err, "AGENTS.md package/OSS source read failed; continuing with empty content", "worker", workerName, "key", agentPrefix+"/AGENTS.md")
+				return fmt.Errorf("read existing AGENTS.md for %s: %w", workerName, err)
 			}
 		} else {
 			logger.Info("AGENTS.md package/OSS source loaded", "worker", workerName, "key", agentPrefix+"/AGENTS.md", "bytes", len(existing), "hasBuiltinMarkers", strings.Contains(string(existing), "<!-- agentteams-builtin-start -->"))
 		}
 		content = string(existing)
-		// Old Manager builtins can name a different Harness's CLI. Replace
-		// those instructions while preserving custom text outside marked builtins.
-		if role == "manager" && !strings.Contains(content, "<!-- agentteams-builtin-end -->") {
-			content = ""
+		// An unmarked prompt may contain user edits. Only discard a known
+		// unmodified legacy Manager template when switching Harnesses.
+		if role == "manager" && content != "" && !strings.Contains(content, agentconfig.BuiltinStart) {
+			root := filepath.Dir(d.workerAgentDir)
+			for _, path := range []string{builtinPath, filepath.Join(root, "AGENTS.md"), filepath.Join(root, "copaw-manager-agent", "AGENTS.md")} {
+				if template, err := os.ReadFile(path); err == nil && strings.TrimSpace(content) == strings.TrimSpace(string(template)) {
+					content = ""
+					break
+				}
+			}
 		}
 	}
 	logger.Info("AGENTS.md source selected", "worker", workerName, "source", source, "bytes", len(content), "hasBuiltinMarkers", strings.Contains(content, "<!-- agentteams-builtin-start -->"))

@@ -322,6 +322,16 @@ func submitPlannedWithDelivery(t *testing.T, h *TaskHandler, store *ossfake.Memo
 
 func submitPlannedAfterBegin(t *testing.T, h *TaskHandler, store *ossfake.Memory, id, worker, content string, deliver bool, afterBegin func(), resultStatuses ...string) string {
 	t.Helper()
+	return runPlannedWorker(t, h, store, id, worker, deliver, func() string {
+		if afterBegin != nil {
+			afterBegin()
+		}
+		return content
+	}, resultStatuses...)
+}
+
+func runPlannedWorker(t *testing.T, h *TaskHandler, store *ossfake.Memory, id, worker string, deliver bool, produce func() string, resultStatuses ...string) string {
+	t.Helper()
 	key := "teams/alpha/shared/tasks/" + id + "/meta.json"
 	child, err := h.coordination.read(t.Context(), key)
 	if err != nil {
@@ -339,9 +349,7 @@ func submitPlannedAfterBegin(t *testing.T, h *TaskHandler, store *ossfake.Memory
 	if w.Code != 200 {
 		t.Fatalf("begin %s: %d %s", id, w.Code, w.Body.String())
 	}
-	if afterBegin != nil {
-		afterBegin()
-	}
+	content := produce()
 	r = httptest.NewRequest(http.MethodPost, "/files?name=output.txt&kind=output", strings.NewReader(content))
 	r.SetPathValue("id", id)
 	r.Header.Set("X-AgentTeams-Process-ID", "process-1")

@@ -263,8 +263,10 @@ class RecoveryTests(unittest.TestCase):
         identity = {**self.task["execution"], "task_id": "stable-task", "team_id": "team"}
         digest = self.recovery.digest(self.task["execution"]["checkpoint"])
         posts = []
+        reads = []
         def request(method, path, body=None, etag=None):
             if method == "GET":
+                reads.append(path)
                 return copy.deepcopy(self.snapshot)
             posts.append((body, etag))
             if len(posts) == 1:
@@ -274,10 +276,23 @@ class RecoveryTests(unittest.TestCase):
             return {"checkpoint": body["checkpoint"]}
         self.recovery.request = request
         result = self.recovery.checkpoint("stable-task", "team", {"version": 4},
-            expected_identity=identity, expected_digest=digest)
+            expected_identity=identity, expected_digest=digest, snapshot=copy.deepcopy(self.snapshot))
         self.assertEqual(result["checkpoint"], {"version": 4})
         self.assertEqual([etag for _, etag in posts], ["read-version", "amended-version"])
         self.assertEqual(posts[0][0], posts[1][0])
+        self.assertEqual(reads, ["tasks/recoverable?task_id=stable-task&team=team"])
+
+    def test_checkpoint_conflict_cannot_reuse_snapshot_after_reassignment_or_progress(self):
+        for change in ("generation", "process_id", "checkpoint"):
+            with self.subTest(change=change):
+                fresh = copy.deepcopy(self.snapshot)
+                execution = fresh["tasks"][0]["task"]["execution"]
+                execution[change] = {"generation": 3, "process_id": "other", "checkpoint": {"version": 4}}[change]
+                request = Mock(side_effect=[MetadataConflict("metadata race"), fresh])
+                with self.assertRaises(RecoveryConflict):
+                    Recovery(request=request).checkpoint("stable-task", "team", {"version": 4},
+                                                         snapshot=copy.deepcopy(self.snapshot))
+                self.assertEqual([c.args[0] for c in request.call_args_list], ["POST", "GET"])
 
     def test_checkpoint_lost_response_reads_back_exact_commit_without_repeating_write(self):
         for change in ("none", "checkpoint", "generation", "process", "missing"):
@@ -285,8 +300,10 @@ class RecoveryTests(unittest.TestCase):
                 snapshot = copy.deepcopy(self.snapshot)
                 expected = {"version": 4, "operation": {"id": "native-call", "state": "started"}}
                 posts = []
+                reads = []
                 def request(method, path, body=None, etag=None):
                     if method == "GET":
+                        reads.append(path)
                         return copy.deepcopy(snapshot)
                     posts.append(body)
                     execution = snapshot["tasks"][0]["task"]["execution"]
@@ -302,12 +319,13 @@ class RecoveryTests(unittest.TestCase):
                     raise RecoveryUnavailable("response lost after commit")
                 recovery = Recovery(request=request)
                 if change == "none":
-                    result = recovery.checkpoint("stable-task", "team", expected)
+                    result = recovery.checkpoint("stable-task", "team", expected, snapshot=copy.deepcopy(self.snapshot))
                     self.assertEqual(result["execution"]["checkpoint"], expected)
                     self.assertTrue(result["idempotent_hit"])
                 else:
                     with self.assertRaises(RecoveryUnavailable):
-                        recovery.checkpoint("stable-task", "team", expected)
+                        recovery.checkpoint("stable-task", "team", expected, snapshot=copy.deepcopy(self.snapshot))
+                self.assertEqual(reads, ["tasks/recoverable?task_id=stable-task&team=team"])
                 self.assertEqual(len(posts), 1, "read-back must not replay the write or native tool")
 
     def test_released_execution_cannot_confirm_a_normal_checkpoint_with_identical_progress(self):

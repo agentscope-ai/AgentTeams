@@ -237,6 +237,26 @@ func TestRecoverableTasksOnlyReturnsOwnAssignments(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || len(result.Tasks) != 1 {
 		t.Fatalf("scope leaked: %s (%v)", w.Body, err)
 	}
+	for _, tc := range []struct {
+		query       string
+		code, count int
+	}{
+		{"team=alpha-team&task_id=t1", 200, 1},
+		{"team=alpha-team&task_id=other", 200, 0},
+		{"team=alpha-team&task_id=done", 200, 0},
+		{"team=alpha-team&task_id=missing", 200, 0},
+		{"team=other-team&task_id=foreign", 200, 0},
+		{"team=alpha-team&task_id=../other", 400, 0},
+		{"task_id=t1", 400, 0},
+		{"team=alpha-team&task_id=t1&leaderChecks=1", 400, 0},
+	} {
+		r.URL.RawQuery = tc.query
+		w := httptest.NewRecorder()
+		h.ListRecoverableTasks(w, r)
+		if w.Code != tc.code || (tc.code == 200 && (json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Tasks) != tc.count)) {
+			t.Errorf("%s: %d %s", tc.query, w.Code, w.Body)
+		}
+	}
 }
 
 func TestStandaloneWorkerDiscoveryIsEmptyWithoutInspectingStorageOrBackend(t *testing.T) {
@@ -623,5 +643,40 @@ func TestTaskRecoveryContinuesIndependentWorkAfterLostReceipt(t *testing.T) {
 	h.SubmitTask(w, withCaller(r, caller))
 	if w.Code != 200 {
 		t.Fatalf("partial submission: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestCheckpointRevalidatesReusedEvidenceAndResults(t *testing.T) {
+	store := ossfake.NewMemory()
+	h := NewTaskRecoveryHandler(newTaskTestHandler(t, store, teamWithRoster("alpha-team")), ServerDeps{})
+	digest := strings.Repeat("a", 64)
+	a := taskArtifact{Key: "teams/alpha-team/shared/tasks/t1/checkpoints/tools-" + digest + ".txt", SHA256: digest, Size: 3}
+	old := &taskCheckpoint{Version: 1, Artifacts: []taskArtifact{a}}
+	cp := &taskCheckpoint{Version: 2, Artifacts: []taskArtifact{a}}
+	if err := h.validateCheckpoint(t.Context(), taskMetaKey, old, cp); err != nil {
+		t.Fatal(err)
+	}
+	cp.Artifacts[0].Size++
+	if h.validateCheckpoint(t.Context(), taskMetaKey, old, cp) == nil {
+		t.Fatal("modified receipt accepted without checking storage")
+	}
+	cp.Artifacts[0] = a
+	other := a
+	other.Key = strings.Replace(a.Key, "/checkpoints/", "/outputs/", 1)
+	old.Artifacts = append(old.Artifacts, other)
+	cp.Artifacts = append(cp.Artifacts, other)
+	if h.validateCheckpoint(t.Context(), taskMetaKey, old, cp) == nil {
+		t.Fatal("mutable output treated as a tool receipt")
+	}
+	old.Artifacts, cp.Artifacts = old.Artifacts[:1], cp.Artifacts[:1]
+	cp.Result = &a
+	if h.validateCheckpoint(t.Context(), taskMetaKey, old, cp) == nil {
+		t.Fatal("missing result accepted")
+	}
+	cp.Result = nil
+	old.Operation = &taskOperation{ID: "call", State: "started"}
+	cp.Operation = &taskOperation{ID: "call", State: "verified", Evidence: a.Key}
+	if h.validateCheckpoint(t.Context(), taskMetaKey, old, cp) == nil {
+		t.Fatal("missing reused operation evidence accepted")
 	}
 }

@@ -53,6 +53,7 @@ func validateWorkCheckpoint(ctx context.Context, store oss.StorageClient, key, a
 		}
 		completed[step] = true
 	}
+	previous := make(map[taskArtifact]bool)
 	if old != nil {
 		for _, step := range old.CompletedSteps {
 			if !completed[step] {
@@ -64,6 +65,11 @@ func validateWorkCheckpoint(ctx context.Context, store oss.StorageClient, key, a
 			retained[artifact] = true
 		}
 		for _, artifact := range old.Artifacts {
+			// Only content-addressed tool receipts are reusable. Mutable
+			// output paths must still be read even if metadata is unchanged.
+			if artifact.Key == artifactPrefix+"checkpoints/tools-"+artifact.SHA256+".txt" {
+				previous[artifact] = true
+			}
 			if !retained[artifact] {
 				return fmt.Errorf("a checkpoint cannot discard persisted artifact references")
 			}
@@ -85,6 +91,13 @@ func validateWorkCheckpoint(ctx context.Context, store oss.StorageClient, key, a
 		if artifact.Size < 0 || len(artifact.SHA256) != 64 || path.Clean(artifact.Key) != artifact.Key || !strings.HasPrefix(artifact.Key, artifactPrefix) || artifact.Key == key {
 			return fmt.Errorf("artifact must reference this work's persisted files")
 		}
+		// The authoritative predecessor already verified the exact key, size
+		// and digest. Always read active evidence (including failed batches)
+		// and delivery results, even when they reuse a historical reference.
+		evidence := unresolvedOperation(old) && cp.Operation != nil && cp.Operation.Evidence == artifact.Key
+		if previous[artifact] && !evidence && (cp.Result == nil || artifact.Key != cp.Result.Key) {
+			continue
+		}
 		if store == nil {
 			return fmt.Errorf("artifact storage unavailable: %s", artifact.Key)
 		}
@@ -96,7 +109,7 @@ func validateWorkCheckpoint(ctx context.Context, store oss.StorageClient, key, a
 		if int64(len(data)) != artifact.Size || hex.EncodeToString(sum[:]) != artifact.SHA256 {
 			return fmt.Errorf("artifact digest mismatch: %s", artifact.Key)
 		}
-		if unresolvedOperation(old) && cp.Operation != nil && cp.Operation.Evidence == artifact.Key {
+		if evidence {
 			cp.failedBatch = failedBatch(old.Operation, data)
 		}
 	}

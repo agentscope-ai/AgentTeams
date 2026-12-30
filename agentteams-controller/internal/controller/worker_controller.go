@@ -54,6 +54,7 @@ const (
 // owned by Team CRs and are reconciled by TeamReconciler through the shared
 // member_reconcile helpers, not by WorkerReconciler.
 type WorkerReconciler struct {
+	ManagerLocalpart string
 	client.Client
 	ObservabilityReader     client.Reader
 	RuntimeStore            *service.WorkerRuntimeStore
@@ -134,7 +135,11 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 
 	// A legacy or directly created CR can share the Manager's credentials.
 	// Even normal cleanup would destroy shared resources.
-	if err := v1beta1.ValidateWorkerIdentity(worker.Name, worker.Spec.WorkerName); err != nil {
+	validateIdentity := v1beta1.ValidateWorkerIdentity
+	if r.ManagerLocalpart == "teami" || worker.Status.MatrixUserID == "" {
+		validateIdentity = v1beta1.ValidateNewWorkerIdentity
+	}
+	if err := validateIdentity(worker.Name, worker.Spec.WorkerName); err != nil {
 		base := client.MergeFrom(worker.DeepCopy())
 		if !worker.DeletionTimestamp.IsZero() {
 			if controllerutil.RemoveFinalizer(&worker, finalizerName) {
@@ -784,7 +789,7 @@ func (r *WorkerReconciler) reconcileManagerAccess(ctx context.Context, w *v1beta
 				// the admin room; IsUserInRoom is queried with the homeserver-admin
 				// token so it is authoritative, and reports true on a lookup error
 				// to keep the removal reachable.
-				managerMatrixID := r.ManagerConfig.MatrixUserID("manager")
+				managerMatrixID := r.ManagerConfig.MatrixUserID(service.ManagerAccount(r.ManagerLocalpart))
 				if inRoom, _ := r.Provisioner.IsUserInRoom(ctx, w.Status.RoomID, managerMatrixID); inRoom {
 					if err := r.Provisioner.ForceLeaveRoom(
 						ctx,

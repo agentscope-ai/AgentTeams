@@ -18,7 +18,7 @@ test_setup "11-github-pr-collab"
 ADMIN_LOGIN=$(matrix_login "${TEST_ADMIN_USER}" "${TEST_ADMIN_PASSWORD}")
 ADMIN_TOKEN=$(echo "${ADMIN_LOGIN}" | jq -r '.access_token')
 
-MANAGER_USER="@manager:${TEST_MATRIX_DOMAIN}"
+MANAGER_USER="@${TEST_MANAGER_LOCALPART:-teami}:${TEST_MATRIX_DOMAIN}"
 
 # Check if GitHub token is configured
 if [ -z "${AGENTTEAMS_GITHUB_TOKEN}" ] && [ -z "${TEST_GITHUB_TOKEN}" ]; then

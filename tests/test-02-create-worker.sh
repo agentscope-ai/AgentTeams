@@ -23,7 +23,7 @@ ADMIN_LOGIN=$(matrix_login "${TEST_ADMIN_USER}" "${TEST_ADMIN_PASSWORD}")
 ADMIN_TOKEN=$(echo "${ADMIN_LOGIN}" | jq -r '.access_token')
 
 # Get admin DM room with Manager (assumes test-01 created it)
-MANAGER_USER="@manager:${TEST_MATRIX_DOMAIN}"
+MANAGER_USER="@${TEST_MANAGER_LOCALPART:-teami}:${TEST_MATRIX_DOMAIN}"
 
 log_section "Request Worker Creation"
 

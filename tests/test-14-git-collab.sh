@@ -24,7 +24,7 @@ TEST_WORKER_RUNTIME="${AGENTTEAMS_DEFAULT_WORKER_RUNTIME:-qwenpaw}"
 ADMIN_LOGIN=$(matrix_login "${TEST_ADMIN_USER}" "${TEST_ADMIN_PASSWORD}")
 ADMIN_TOKEN=$(echo "${ADMIN_LOGIN}" | jq -r '.access_token')
 
-MANAGER_USER="@manager:${TEST_MATRIX_DOMAIN}"
+MANAGER_USER="@${TEST_MANAGER_LOCALPART:-teami}:${TEST_MATRIX_DOMAIN}"
 
 # Generate unique branch names for this test run
 TEST_RUN_ID=$(date +%s)

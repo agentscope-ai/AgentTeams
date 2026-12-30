@@ -1372,7 +1372,7 @@ _task_check_succeeded() {
 }
 
 _delivered_result() {
-    jq -ce --arg sender "@manager:${TEST_MATRIX_DOMAIN}" --arg marker "${MARKER}" \
+    jq -ce --arg sender "@${TEST_MANAGER_LOCALPART:-teami}:${TEST_MATRIX_DOMAIN}" --arg marker "${MARKER}" \
         --arg artifact "${ARTIFACT_ID}" --arg version "${ARTIFACT_VERSION}" \
         --arg filename "${DELIVERABLE_NAME}" '
         [.chunk[]? | select(.type == "m.room.message" and .sender == $sender) |
@@ -1387,7 +1387,7 @@ _delivered_result() {
     ' 2>/dev/null
 }
 
-SOURCE_ROOM=$(matrix_find_dm_room "${ADMIN_TOKEN}" "@manager:${TEST_MATRIX_DOMAIN}" 2>/dev/null || true)
+SOURCE_ROOM=$(matrix_find_dm_room "${ADMIN_TOKEN}" "@${TEST_MANAGER_LOCALPART:-teami}:${TEST_MATRIX_DOMAIN}" 2>/dev/null || true)
 assert_not_empty "${SOURCE_ROOM}" "Original human/Manager conversation found"
 DELIVERABLE_NAME="readiness-${TEST_RUN_ID}.txt"
 TASK_PROMPT="CI input fixture: the test driver will register this request through the public Task CLI; wait for that handoff instead of registering it again. Requirement: ask the registered Team Leader ${TEST_LEADER} to delegate one readiness note to ${TEST_WORKER}. Pass the following literal readiness marker to the Worker unchanged: ${MARKER}. The Worker must write only that marker to ${DELIVERABLE_NAME}, using printf to copy it verbatim. The Leader must independently verify the frozen file against that marker, then complete the main Task. Send me ${DELIVERABLE_NAME} as a file attachment in this original chat together with the final report containing the same marker. Use the public Task tool and the directories from begin. No Project is required."

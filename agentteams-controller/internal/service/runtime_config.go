@@ -468,6 +468,21 @@ func (d *Deployer) projectRuntimeMatrixTransport(ctx context.Context, name strin
 			doc.Matrix = &memberRuntimeConfigMatrix{}
 		}
 		doc.Matrix.Transport = transport
+		// QwenPaw derives its own default allowlist from the role, including
+		// @manager for standalone Workers and Leaders. Project the actual
+		// account through its channel policy without changing the Worker CR.
+		if doc.Member.Runtime == backend.RuntimeQwenPaw && doc.Member.Role != "manager" &&
+			d.agentConfig.ManagerLocalpart() == "teami" && (doc.Team == nil || doc.Member.Role == "team_leader" || doc.Member.Role == "leader") {
+			access := doc.Desired.ChannelPolicy.DeepCopy()
+			if access == nil {
+				access = &v1beta1.ChannelPolicySpec{}
+			}
+			access.GroupAllowExtra = appendUniqueStrings(access.GroupAllowExtra, "teami")
+			access.DmAllowExtra = appendUniqueStrings(access.DmAllowExtra, "teami")
+			access.GroupDenyExtra = appendUniqueStrings(access.GroupDenyExtra, "manager")
+			access.DmDenyExtra = appendUniqueStrings(access.DmDenyExtra, "manager")
+			doc.Desired.ChannelPolicy = access
+		}
 	}
 	return nil
 }

@@ -90,6 +90,7 @@ else
 fi
 # Matrix Domain for user IDs keeps original port (e.g., :9080)
 export AGENTTEAMS_MATRIX_DOMAIN="${MATRIX_DOMAIN_FOR_ID}"
+export AGENTTEAMS_MANAGER_MATRIX_ID="${AGENTTEAMS_MANAGER_MATRIX_ID:-@manager:${MATRIX_DOMAIN_FOR_ID}}"
 # AI Gateway URL: cloud/k8s uses AGENTTEAMS_AI_GATEWAY_URL; local always uses fixed internal domain
 # so workers on agentteams-net can reach Higress regardless of user-configured AI gateway domain.
 if [ -n "${AGENTTEAMS_AI_GATEWAY_URL:-}" ] && [ "${AGENTTEAMS_RUNTIME}" != "docker" ]; then

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -33,6 +34,9 @@ import (
 // not assign one and callers that want password login must follow up
 // with SetUserPassword explicitly.
 func (p *Provisioner) RegisterAppServiceUser(ctx context.Context, username string) (*HumanCredentials, error) {
+	if p.managerLocalpart != "" && strings.EqualFold(username, p.managerLocalpart) {
+		return nil, fmt.Errorf("username reserved for the Manager")
+	}
 	uc, err := p.matrix.EnsureAppServiceUser(ctx, username)
 	if err != nil {
 		return nil, fmt.Errorf("AS register human %s: %w", username, err)
@@ -51,6 +55,9 @@ func (p *Provisioner) RegisterAppServiceUser(ctx context.Context, username strin
 // HumanCredentials always carries a Password since legacy auth has no
 // AS bypass.
 func (p *Provisioner) RegisterLegacyUser(ctx context.Context, username string) (*HumanCredentials, error) {
+	if p.managerLocalpart != "" && strings.EqualFold(username, p.managerLocalpart) {
+		return nil, fmt.Errorf("username reserved for the Manager")
+	}
 	uc, err := p.matrix.EnsureUser(ctx, matrix.EnsureUserRequest{Username: username})
 	if err != nil {
 		return nil, fmt.Errorf("register legacy human %s: %w", username, err)
@@ -111,6 +118,9 @@ func (p *Provisioner) LoginWithPassword(ctx context.Context, username, password 
 // register / set-password primitives so the "set password" side effect
 // is only triggered on first creation.
 func (p *Provisioner) EnsureHumanUser(ctx context.Context, username string) (*HumanCredentials, error) {
+	if p.managerLocalpart != "" && strings.EqualFold(username, p.managerLocalpart) {
+		return nil, fmt.Errorf("username reserved for the Manager")
+	}
 	if p.MatrixAppServiceEnabled() {
 		creds, err := p.RegisterAppServiceUser(ctx, username)
 		if err != nil {

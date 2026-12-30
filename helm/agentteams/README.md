@@ -51,6 +51,33 @@ your values and images pinned on existing Manager and Worker resources.
 
 ## Offline Higress plugins
 
+Choose one source for new Wasm plugins before registering providers. If the
+gateway cannot download a configured plugin during a cold start, it may remain
+in `INITIALIZING` with both HTTP and HTTPS unavailable.
+
+### Bundled HTTP plugin server
+
+Mirror the Higress `plugin-server` image along with the gateway images and
+enable its Service in the release namespace.
+
+```yaml
+higress:
+  global:
+    enablePluginServer: true
+  higress-core:
+    pluginServer:
+      hub: harbor.example.internal
+```
+
+The gateway resolves `higress-plugin-server` in its own namespace. If you
+change the Service name or port, or use a separate static mirror, override
+`higress.higress-console.pluginServer.urlPattern` with a reachable URL such as
+`http://mirror.internal:8081/plugins/${name}/${version}/plugin.wasm`.
+Check that the server contains the required plugin versions.
+
+### OCI registry
+
+Leave `higress.global.enablePluginServer` disabled for OCI downloads.
 When using the bundled Higress chart, mirror the Wasm artifacts in addition to
 the container images. Set the following values before registering providers.
 Use a registry host without a URL scheme. Check that the gateway can pull the
@@ -66,6 +93,9 @@ higress:
 
 Higress Console 2.2.8 uses these settings for new plugins. For example, a new
 AI provider can create `oci://harbor.example.internal/mirror-plugins/ai-proxy:2.0.5`.
+
+### Existing installations
+
 Verify the installed version in your cluster. Existing plugin URLs can persist
 across Console restarts and additional provider registrations.
 

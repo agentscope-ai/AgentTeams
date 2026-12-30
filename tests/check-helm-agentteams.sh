@@ -65,6 +65,22 @@ grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_REGISTRY' "${upg_render}" | grep
 grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_NAMESPACE' "${upg_render}" | grep -q 'value: "mirror-plugins"'
 echo "PASS: Higress Console receives the offline Wasm registry and namespace"
 
+if grep -q 'name: HIGRESS_ADMIN_WASM_PLUGIN_CUSTOM_IMAGE_URL_PATTERN' "${upg_render}"; then
+    echo "Disabled plugin server overrides the configured OCI registry" >&2
+    exit 1
+fi
+helm template prod "${CHART}" "${COMMON_ARGS[@]}" --namespace agentteams-system \
+    --set higress.global.enablePluginServer=true > "${upg_render}"
+grep -A2 '^  name: higress-plugin-server$' "${upg_render}" | grep -q 'namespace: agentteams-system'
+grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_CUSTOM_IMAGE_URL_PATTERN' "${upg_render}" | \
+    grep -Fq 'value: "http://higress-plugin-server/plugins/${name}/${version}/plugin.wasm"'
+helm template prod "${CHART}" "${COMMON_ARGS[@]}" --namespace agentteams-system \
+    --set higress.global.enablePluginServer=true \
+    --set-string 'higress.higress-console.pluginServer.urlPattern=http://mirror.internal:8081/${name}/${version}/plugin.wasm' > "${upg_render}"
+grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_CUSTOM_IMAGE_URL_PATTERN' "${upg_render}" | \
+    grep -Fq 'value: "http://mirror.internal:8081/${name}/${version}/plugin.wasm"'
+echo "PASS: bundled Higress plugin server uses the release namespace and respects URL overrides"
+
 for scheme in oci https; do
     if helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" \
         --set "higress.higress-console.pluginServer.imageRegistry=${scheme}://harbor.example.internal:5443" \

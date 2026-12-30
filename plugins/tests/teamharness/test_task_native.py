@@ -992,3 +992,57 @@ def test_grouped_registration_keeps_the_canonical_role_and_command(bridge):
         with pytest.raises(bridge.NativeTaskValidationError):
             bridge.invoke(dict(payload, **change), call=run)
     assert len(calls) == 2
+
+
+def test_all_grouped_leader_calls_build_the_same_cli_invocation(bridge, monkeypatch):
+    """Cover the full public partition including arguments bound by the native receipt."""
+    import task_groups
+
+    monkeypatch.setattr(bridge.task_cli.shutil, "which", lambda _: "agt")
+    source = bridge.receipts.creation_sources(dict(event_id="$request", room_id="!team:test",
+                                                   sender_id="@human:test"))
+    review = dict(review=["work", "submission"])
+    node = dict(id="audit", assignedTo="worker", spec="verify total", dependsOn=[])
+    accepted = dict(mainTaskId="main", id="work", submissionId="submission", status="completed")
+    ready = dict(completion="main", context=dict(acceptedResults=[accepted]))
+    recovery = dict(taskId="work", team="alpha", main="main", generation="4", reason="interrupted")
+    examples = {
+        "create": (dict(sources=source), dict(leader="lead", title="Quarterly audit")),
+        "get": ({}, dict(taskId="main", offset=0, limit=3)),
+        "plan": (dict(planning=["main"]), dict(taskId="main", nodes=[node], overview="Verify accounts")),
+        "amend": ({}, dict(taskId="main", spec="add audit", note="new scope", replacementNodes=[node])),
+        "accept": (review, dict(taskId="work", note="total verified")),
+        "reject": (review, dict(taskId="work", note="wrong total", replacementSpec="fix the total",
+                                replacementNodes=[node])),
+        "rework": (ready, dict(taskId="work", submissionId="submission", spec="revise", note="missing item")),
+        "recover_review": ({}, dict(taskId="work", submissionId="submission", eventId="failed")),
+        "request_blocker_review": ({}, dict(recovery, reviewToken="current")),
+        "retry_execution": ({}, dict(recovery, instructions="use verified inputs")),
+        "persist": (dict(persistTurn=dict(taskId="main", generation="watch")), dict(taskId="main", mode="off")),
+        "files_list": ({}, dict(taskId="work")),
+        "files_read": ({}, dict(taskId="work", artifactId="file", version="v1", offset=0, limit=512)),
+        "files_get": ({}, dict(taskId="work", name="result.csv")),
+        "complete": (ready, dict(taskId="main", report="verified", artifacts=[])),
+        "cancel": ({}, dict(taskId="main", reason="withdrawn")),
+        "force_finish": ({}, dict(taskId="main", reason="unrecoverable", report="incomplete")),
+    }
+    assert set(examples) == set(bridge.task_cli.role_actions("leader"))
+
+    class Captured(Exception):
+        pass
+
+    def capture(arguments):
+        argv, env = bridge.task_cli.command(arguments)
+        raise Captured(argv, {k: v for k, v in env.items() if k.startswith("AGENTTEAMS_ORIGIN_")})
+
+    for name, (actions, _) in task_groups.GROUPS.items():
+        for action in actions:
+            context, fields = examples[action]
+            args = dict(fields, action=action)
+            request = dict(operation="task", context=dict(context, role="leader"), arguments=args)
+            with pytest.raises(Captured) as single:
+                bridge.invoke(request, call=capture)
+            with pytest.raises(Captured) as grouped:
+                bridge.invoke(dict(request, functionName=name, arguments=fields if len(actions) == 1 else args),
+                              call=capture)
+            assert single.value.args == grouped.value.args, action

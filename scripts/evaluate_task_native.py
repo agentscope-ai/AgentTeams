@@ -115,6 +115,35 @@ def assess(message, command, expected, match, record=None, receipts=None, name="
                 mismatch=missing, args=args)
 
 
+def first_decision(row):
+    """Classify strict grades without treating a read as successful delivery."""
+    if row["valid"]:
+        return "passed"
+    if row.get("no_call"):
+        return "no_call"
+    if row["action"] == "multiple":
+        return "multiple_calls"
+    if row["action"] == row["expected"]:
+        return "arguments"
+    if row["action"] == "get" and not row.get("error"):
+        return "status_first"
+    return "other"
+
+
+def decision_changes(before, after):
+    """Retain paired changes even when aggregate scores happen to tie."""
+    changes = {}
+    for left, right in zip(before, after, strict=True):
+        if (left["id"], left["expected"]) != (right["id"], right["expected"]):
+            raise ValueError("Different cases in paired trial")
+        if left["valid"] == right["valid"]:
+            continue
+        direction = "lost" if left["valid"] else "gained"
+        outcome = first_decision(right if left["valid"] else left)
+        changes.setdefault(direction, {}).setdefault(outcome, []).append(left["id"])
+    return changes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--main", type=Path, help="Also evaluate a separate mainline reference with its original tools")
@@ -169,6 +198,7 @@ def main():
                             correct=sum(r["action"] == r["expected"] for r in rows),
                             valid=sum(r["valid"] for r in rows),
                             total_tokens=sum(r["input_tokens"] + r["output_tokens"] for r in rows))
+    report["first_decision_changes"] = decision_changes(report["before"]["rows"], report["after"]["rows"])
     report["regressions"] = [a["id"] for a, b in zip(report["before"]["rows"], report["after"]["rows"], strict=True)
                              if a["valid"] and not b["valid"]]
     print(json.dumps(report, indent=2, ensure_ascii=False))

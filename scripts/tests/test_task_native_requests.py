@@ -219,3 +219,19 @@ class NativeRequestTest(unittest.TestCase):
             result = bench["assess"](message, command, "create", {}, record, receipts, "teamharness__task")
             self.assertEqual(result["valid"], valid)
             self.assertNotIn("_nativeSource", args)
+
+    def test_equal_totals_do_not_hide_status_first_or_argument_regressions(self):
+        passed = [dict(id=str(i), action="complete", expected="complete", valid=True) for i in range(4)]
+        reads = dict(passed[0], action="get", valid=False)
+        invalid = dict(passed[1], valid=False, mismatch=["artifacts"])
+        none = dict(passed[2], action="wait", no_call=True, valid=False)
+        many = dict(passed[3], action="multiple", valid=False)
+        before = [*passed[:2], none, many]
+        after = [reads, invalid, *passed[2:]]
+        self.assertEqual(bench["decision_changes"](before, after), {
+            "lost": {"status_first": ["0"], "arguments": ["1"]},
+            "gained": {"no_call": ["2"], "multiple_calls": ["3"]},
+        })
+        self.assertEqual(bench["first_decision"](dict(reads, error="unknown tool")), "other")
+        with self.assertRaises(ValueError):
+            bench["decision_changes"](before, after[::-1])

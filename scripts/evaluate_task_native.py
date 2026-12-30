@@ -54,15 +54,15 @@ def public_record(receipts, record):
     return view
 
 
-def payload(system, function, record, request, model, seed):
+def payload(system, function, record, request, model, seed, history=()):
     return dict(model=model, stream=False, think=False,
                 messages=[dict(role="system", content=system + "\n" + json.dumps(record, ensure_ascii=False)),
-                          dict(role="user", content=request)],
+                          *history, dict(role="user", content=request)],
                 tools=[dict(type="function", function=function)],
                 options=dict(num_ctx=20480, num_predict=1024, temperature=0, seed=seed))
 
 
-def assess(message, command, expected, match, record=None, receipts=None, name="task"):
+def assess(message, command, expected, match, record=None, receipts=None, name="task", groups=None):
     calls = message.get("tool_calls") or []
     if not calls:
         return dict(action="wait", valid=expected == "wait", no_call=True)
@@ -73,7 +73,15 @@ def assess(message, command, expected, match, record=None, receipts=None, name="
     try:
         if isinstance(args, str):
             args = json.loads(args)
-        if fn.get("name") != name:
+        if groups:
+            prefix = name[:-4]
+            key = fn.get("name", "").removeprefix(prefix)
+            if fn.get("name") != prefix + key or key not in groups["GROUPS"] or not isinstance(args, dict):
+                return dict(action=None, valid=False, tool=fn.get("name"), args=args)
+            if args.get("action", groups["GROUPS"][key][0][0]) not in groups["GROUPS"][key][0]:
+                return dict(action=None, valid=False, tool=fn.get("name"), args=args)
+            args = groups["canonical"](key, args)
+        elif fn.get("name") != name:
             return dict(action=None, valid=False, tool=fn.get("name"), args=args)
         if not isinstance(args, dict):
             raise ValueError("unexpected tool or arguments")
@@ -101,12 +109,13 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--cases", type=Path, default=SUITE)
     parser.add_argument("--strict", action="store_true", help="Exit nonzero if any previously valid call regresses")
+    parser.add_argument("--grouped", action="store_true", help="Evaluate grouped candidate functions before deployment")
     parser.add_argument("--mcp", action="store_true", help="Use the namespaced Leader MCP catalog and team prompt")
     args = parser.parse_args()
     raw = args.cases.read_bytes()
     cases = json.loads(raw)
     report = dict(model=args.model, backend=os.getenv("AT_EVAL_BACKEND", "ollama"),
-                  seed=args.seed, mcp=args.mcp, suite=hashlib.sha256(raw).hexdigest())
+                  seed=args.seed, mcp=args.mcp, grouped=args.grouped, suite=hashlib.sha256(raw).hexdigest())
     prepared = {}
     for side, root in [("before", args.baseline), ("after", args.candidate)]:
         command, system, fn = contract(root)
@@ -118,15 +127,21 @@ def main():
             system = (root / "prompts/team/TEAMS.md").read_text().strip() + "\n\n" + system
         tools = mcp_tools(root, fn) if args.mcp else [dict(type="function", function=fn)]
         name = "teamharness__task" if args.mcp else "task"
+        groups = None
+        if args.grouped and side == "after":
+            groups = runpy.run_path(str(root / "mcp/common/task_groups.py"))
+            cli = runpy.run_path(str(root / "mcp/common/task_cli.py"))
+            tools = [t for t in tools if t["function"]["name"] != name]
+            tools.extend(groups["functions"](cli, name[:-4]))
         bodies = [dict(payload(system, fn, public_record(receipts, c["record"]), c["request"],
-                               args.model, args.seed), tools=tools) for c in cases]
-        prepared[side] = command, receipts, name, bodies, system, tools
+                               args.model, args.seed, c.get("history", [])), tools=tools) for c in cases]
+        prepared[side] = command, receipts, name, bodies, system, tools, groups
     # Capture both revisions and requests before making the first network call.
-    for side, (command, receipts, name, bodies, system, tools) in prepared.items():
+    for side, (command, receipts, name, bodies, system, tools, groups) in prepared.items():
         rows = []
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             for c, response in zip(cases, pool.map(chat, bodies), strict=True):
-                grade = assess(response["message"], command, c["expected"], c["match"], c["record"], receipts, name)
+                grade = assess(response["message"], command, c["expected"], c["match"], c["record"], receipts, name, groups)
                 rows.append(dict(id=c["id"], expected=c["expected"], **grade,
                                  input_tokens=response["prompt_eval_count"], output_tokens=response["eval_count"]))
         report[side] = dict(rows=rows, contract=hashlib.sha256(json.dumps([system, tools]).encode()).hexdigest(),

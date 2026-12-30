@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -332,6 +333,17 @@ func submitPlannedAfterBegin(t *testing.T, h *TaskHandler, store *ossfake.Memory
 
 func runPlannedWorker(t *testing.T, h *TaskHandler, store *ossfake.Memory, id, worker string, deliver bool, produce func() string, resultStatuses ...string) string {
 	t.Helper()
+	status := "SUCCESS"
+	if len(resultStatuses) > 0 {
+		status = resultStatuses[0]
+	}
+	return runWorkerSubmission(t, h, store, id, worker, deliver, func() (string, string, taskSubmitRequest) {
+		return "output.txt", produce(), taskSubmitRequest{Summary: "Candidate " + id, Status: status}
+	})
+}
+
+func runWorkerSubmission(t *testing.T, h *TaskHandler, store *ossfake.Memory, id, worker string, deliver bool, produce func() (string, string, taskSubmitRequest)) string {
+	t.Helper()
 	key := "teams/alpha/shared/tasks/" + id + "/meta.json"
 	child, err := h.coordination.read(t.Context(), key)
 	if err != nil {
@@ -349,8 +361,8 @@ func runPlannedWorker(t *testing.T, h *TaskHandler, store *ossfake.Memory, id, w
 	if w.Code != 200 {
 		t.Fatalf("begin %s: %d %s", id, w.Code, w.Body.String())
 	}
-	content := produce()
-	r = httptest.NewRequest(http.MethodPost, "/files?name=output.txt&kind=output", strings.NewReader(content))
+	name, content, submission := produce()
+	r = httptest.NewRequest(http.MethodPost, "/files?name="+url.QueryEscape(name)+"&kind=output", strings.NewReader(content))
 	r.SetPathValue("id", id)
 	r.Header.Set("X-AgentTeams-Process-ID", "process-1")
 	w = httptest.NewRecorder()
@@ -359,12 +371,11 @@ func runPlannedWorker(t *testing.T, h *TaskHandler, store *ossfake.Memory, id, w
 		t.Fatalf("publish: %d %s", w.Code, w.Body.String())
 	}
 	var file publishedTaskFile
-	_ = json.Unmarshal(w.Body.Bytes(), &file)
-	status := "SUCCESS"
-	if len(resultStatuses) > 0 {
-		status = resultStatuses[0]
+	if err := json.Unmarshal(w.Body.Bytes(), &file); err != nil || file.Name != name || file.ArtifactID == "" {
+		t.Fatalf("published file mismatch: %v %s", err, w.Body.String())
 	}
-	body, _ := json.Marshal(taskSubmitRequest{Summary: "Candidate " + id, Artifacts: []string{file.ArtifactID}, Status: status})
+	submission.Artifacts = []string{file.ArtifactID}
+	body, _ := json.Marshal(submission)
 	r = httptest.NewRequest(http.MethodPost, "/submit", strings.NewReader(string(body)))
 	r.SetPathValue("id", id)
 	r.Header.Set("X-AgentTeams-Process-ID", "process-1")

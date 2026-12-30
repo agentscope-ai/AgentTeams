@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -30,15 +31,19 @@ func TestLocalModelTeam(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			native := os.Getenv("AT_EVAL_FUNCTIONS") != ""
+			named := os.Getenv("AT_EVAL_NAMED_FILES") == "1"
+			if named && !native {
+				t.Fatal("named files require native function calls")
+			}
 			start := time.Now()
 			var inputs, outputs, calls, inferences int
 			defer func() {
 				t.Logf("TEAM case=%s success=%t input=%d output=%d calls=%d turns=%d elapsed_ms=%d", tc.name, !t.Failed(), inputs, outputs, calls, inferences, time.Since(start).Milliseconds())
 			}()
 			type decision struct {
-				Action, Report, Summary, Overview string
-				Nodes                             []taskPlanNode
-				Artifacts, Files                  []string
+				Action, Report, Summary, Overview, Filename, Status, Handoff string
+				Nodes                                                        []taskPlanNode
+				Artifacts, Files                                             []string
 			}
 			turn := func(role, actor, stage, id, question string) decision {
 				t.Helper()
@@ -125,7 +130,7 @@ func TestLocalModelTeam(t *testing.T) {
 					t.Fatal("outage lost or duplicated assignments", err, len(entries))
 				}
 			}
-			var accepted, receipts, artifactIDs []string
+			var accepted, receipts, artifactIDs, names []string
 			for idx, node := range planning.Nodes {
 				id := taskPlanExecutionID("alpha", "main", node.ID)
 				child := read(id)
@@ -141,29 +146,31 @@ func TestLocalModelTeam(t *testing.T) {
 					question += " File from worker-cr: " + accepted[0]
 				}
 				var result decision
-				receipt := runPlannedWorker(t, h, store, id, node.AssignedTo, true, func() string {
+				receipt := runWorkerSubmission(t, h, store, id, node.AssignedTo, true, func() (string, string, taskSubmitRequest) {
 					result = turn("worker", node.AssignedTo, "produce", id, question)
 					if result.Summary == "" {
 						t.Fatal("empty file")
 					}
-					dir := t.TempDir()
-					if err := os.WriteFile(dir+"/output.txt", []byte(result.Summary), 0600); err != nil {
-						t.Fatal(err)
+					name := "output.txt"
+					if named {
+						name = result.Filename
 					}
-					content, err := os.ReadFile(dir + "/output.txt")
-					if err != nil {
-						t.Fatal(err)
-					}
-					state := fmt.Sprintf("%s\nYour execution is in progress. Your output directory now contains output.txt with %q. No receipt yet.", question, string(content))
+					names = append(names, name)
+					content := materializeModelOutput(t, name, result.Summary)
+					state := fmt.Sprintf("%s\nYour execution is in progress. Your output directory now contains %s with %q. No receipt yet.", question, name, content)
 					next := turn("worker", node.AssignedTo, "assignment", id, state)
-					if native && !reflect.DeepEqual(next.Files, []string{"output.txt"}) {
+					if native && !reflect.DeepEqual(next.Files, []string{name}) {
 						t.Fatal("submission did not select the produced file")
 					}
 					if next.Action != "submit" {
 						t.Fatal("missing submission")
 					}
 					calls++
-					return string(content)
+					submission := taskSubmitRequest{Summary: "Candidate " + id, Status: "SUCCESS"}
+					if named {
+						submission = taskSubmitRequest{Summary: next.Summary, Report: next.Report, Status: next.Status, Handoff: next.Handoff}
+					}
+					return name, content, submission
 				})
 				if receipt == "" || read(id)["status"] != "completed" {
 					t.Fatal("missing accepted submission")
@@ -180,7 +187,7 @@ func TestLocalModelTeam(t *testing.T) {
 			if ready["recipient"] != "lead-cr" {
 				t.Fatal("missing Leader notification")
 			}
-			delivery := fmt.Sprintf("%sCustomer: %s\nBoth steps are done. Accepted files: worker-cr/output.txt contains %q, second-cr/output.txt contains %q. No delivery yet.", roster, goal, accepted[0], accepted[1])
+			delivery := fmt.Sprintf("%sCustomer: %s\nBoth steps are done. Accepted files: worker-cr/%s contains %q, second-cr/%s contains %q. No delivery yet.", roster, goal, names[0], accepted[0], names[1], accepted[1])
 			if native {
 				if len(artifactIDs) != 2 {
 					t.Fatal("missing artifacts")
@@ -209,5 +216,36 @@ func TestLocalModelTeam(t *testing.T) {
 				t.Fatal("completion or artifact failure", w.Body.String())
 			}
 		})
+	}
+}
+
+func materializeModelOutput(t *testing.T, name, content string) string {
+	t.Helper()
+	if !localModelFilename(name) {
+		t.Fatalf("invalid workspace filename %q", name)
+	}
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func localModelFilename(name string) bool {
+	return filepath.IsLocal(name) && name != "." && filepath.Base(name) == name && !strings.ContainsAny(name, "\\\r\n\x00")
+}
+
+func TestLocalModelFilename(t *testing.T) {
+	for _, name := range []string{"", ".", "..", "../bad", "/tmp/file", "nested/file", "nested\\file", "bad\nname"} {
+		if localModelFilename(name) {
+			t.Errorf("unexpected filename %q", name)
+		}
+	}
+	if materializeModelOutput(t, "第一班 & 第二班.txt", "hello") != "hello" {
+		t.Fatal("valid filename rejected")
 	}
 }

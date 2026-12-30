@@ -40,8 +40,13 @@ def main():
     wire = {"oneOf": alternatives}
     if turn["stage"] == "produce":
         # A separate file-generation turn, outside the tool selection metric.
-        system += "\nYour response is saved as output.txt. Return its exact content in the output field."
-        wire = obj(output=string)
+        if os.getenv("AT_EVAL_NAMED_FILES") == "1":
+            system += ("\nYour workspace saves one file. Choose a filename without directories "
+                       "and return its exact content in the output field.")
+            wire = obj(filename=string, output=string)
+        else:
+            system += "\nYour response is saved as output.txt. Return its exact content in the output field."
+            wire = obj(output=string)
     else:
         system += "\nRespond in JSON with one action and its relevant fields. The host binds task IDs and file references. Use wait for no action."
     message = turn["request"]

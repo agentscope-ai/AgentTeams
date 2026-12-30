@@ -1,12 +1,14 @@
-"""Paired local evaluation. Ground truth is used only by the scorer."""
+"""Paired model evaluation. Ground truth is used only by the scorer."""
 import argparse
 from collections import Counter
 import hashlib
+import os
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import runpy
 import time
-from urllib.request import Request, urlopen
+
 
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE.parent / "plugins/teamharness"
@@ -53,10 +55,8 @@ def payload(system, actions, context, request, model, seed):
 
 def predict(body):
     start = time.monotonic()
-    req = Request("http://127.0.0.1:11434/api/chat", json.dumps(body).encode(),
-                  {"Content-Type": "application/json"})
-    with urlopen(req, timeout=180) as response:
-        result = json.load(response)
+    from task_model_backend import chat
+    result = chat(body)
     try:
         action = json.loads(result["message"]["content"])["action"]
     except (ValueError, KeyError, TypeError):
@@ -89,18 +89,27 @@ def main():
     parser.add_argument("--model", default="qwen3:1.7b")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--strict", action="store_true", help="Exit nonzero on any new mistake")
+    parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--only", nargs="+", help="Recheck selected case IDs after validating the full suite")
     args = parser.parse_args()
     raw = args.cases.read_bytes()
     cases = json.loads(raw)
     versions = {"before": contract(args.baseline), "after": contract(args.candidate)}
     for _, choices in versions.values():
         validate(cases, choices)
+    if args.only:
+        selected = set(args.only)
+        cases = [c for c in cases if c["id"] in selected]
+        if len(cases) != len(selected):
+            parser.error("Unknown case ID in --only")
     rows = [{"id": item["id"], "expected": item["expected"]} for item in cases]
     for version, (system, choices) in versions.items():
-        for row, case in zip(rows, cases, strict=True):
-            row[version] = predict(payload(system, choices, case["context"], case["request"], args.model, args.seed))
+        bodies = [payload(system, choices, c["context"], c["request"], args.model, args.seed) for c in cases]
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            for row, answer in zip(rows, pool.map(predict, bodies), strict=True):
+                row[version] = answer
     summary = score(rows)
-    print(json.dumps(dict(model=args.model, seed=args.seed, suite=hashlib.sha256(raw).hexdigest(),
+    print(json.dumps(dict(backend=os.getenv("AT_EVAL_BACKEND", "ollama"), model=args.model, seed=args.seed, suite=hashlib.sha256(raw).hexdigest(),
                           contracts={v: hashlib.sha256(s.encode()).hexdigest() for v, (s, _) in versions.items()},
                           summary=summary, cases=rows), ensure_ascii=False, indent=2))
     return int(args.strict and bool(summary["regressions"]))

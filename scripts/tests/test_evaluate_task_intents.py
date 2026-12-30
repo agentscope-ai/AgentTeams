@@ -17,7 +17,11 @@ class TaskIntentTest(unittest.TestCase):
         self.assertNotIn("submit", tool["action"]["enum"])
 
     def test_leader_has_balanced_natural_requests_without_answer_hints(self):
-        cases = json.loads(bench["CASES"].read_text())
+        for name in ("task_intents_heldout.json", "task_intents_transfer.json"):
+            with self.subTest(suite=name):
+                self.check_suite(json.loads(bench["CASES"].with_name(name).read_text()))
+
+    def check_suite(self, cases):
         system, choices = bench["contract"](bench["ASSETS"])
         bench["validate"](cases, choices)
         self.assertEqual(Counter(c["expected"] for c in cases), Counter({k: 2 for k in choices}))

@@ -1,11 +1,10 @@
-"""Run one isolated Ollama turn for TestLocalModelTeam. No shell or network tools."""
+"""Run one isolated model turn for TestLocalModelTeam. No shell or network tools."""
 import json
 import os
 from pathlib import Path
 import runpy
 import sys
 import time
-from urllib.request import Request, urlopen
 
 
 def obj(**fields):
@@ -49,10 +48,8 @@ def main():
                    messages=[dict(role="system", content=system), dict(role="user", content=message)],
                    format=wire, options=dict(num_ctx=20480, num_predict=512, temperature=0, seed=42))
     start = time.monotonic()
-    req = Request("http://127.0.0.1:11434/api/chat", json.dumps(payload).encode(),
-                  {"Content-Type": "application/json"})
-    with urlopen(req, timeout=180) as response:
-        result = json.load(response)
+    from task_model_backend import chat
+    result = chat(payload)
     metrics = dict(input_tokens=result["prompt_eval_count"], output_tokens=result["eval_count"],
                    elapsed_ms=round(1000 * (time.monotonic() - start)))
     try:

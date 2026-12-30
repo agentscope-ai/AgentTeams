@@ -16,7 +16,7 @@ import (
 // Only this in-memory team's allowlisted operations can be dispatched.
 func TestLocalModelTeam(t *testing.T) {
 	if os.Getenv("AT_LOCAL_MODEL") == "" || os.Getenv("AT_MODEL_ASSETS") == "" {
-		t.Skip("requires local Ollama and an explicit TeamHarness asset directory")
+		t.Skip("requires an explicit evaluation model and TeamHarness asset directory")
 	}
 	for _, tc := range []struct {
 		name, request, first, second string
@@ -79,7 +79,19 @@ func TestLocalModelTeam(t *testing.T) {
 			main := read("main")
 			main["spec"] = goal
 			putTask(store, root+"main/meta.json", main)
-			planning := turn("leader", "lead-cr", "handoff", "main", roster+"The team has just received this new request. No steps exist yet. Customer: "+goal)
+			handoff := roster + "The team has just received this new request. No steps exist yet. Customer: " + goal
+			if os.Getenv("AT_EVAL_SNAPSHOT") == "1" {
+				record := read("main")
+				snapshot, err := json.Marshal(map[string]any{
+					"task_id": record["task_id"], "task_kind": record["task_kind"],
+					"status": record["status"], "tasks": record["tasks"],
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				handoff += "\nCurrent record: " + string(snapshot)
+			}
+			planning := turn("leader", "lead-cr", "handoff", "main", handoff)
 			if planning.Action != "plan" || len(planning.Nodes) != 2 || strings.TrimSpace(planning.Overview) == "" {
 				t.Fatal("missing first plan")
 			}

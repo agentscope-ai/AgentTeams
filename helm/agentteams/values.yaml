@@ -223,6 +223,11 @@ unifiedEntry:
   # Dashboard upstream served at /dashboard when the dashboard is deployed.
   dashboardURL: ""
 
+# Optional PodTemplateSpec for new in-cluster Manager and Worker Pods.
+# Leave empty if managing the controller's overlay ConfigMap separately.
+agent:
+  podTemplate: {}
+
 # ── Controller (CRD reconciler + worker lifecycle + gateway + credentials) ─
 controller:
   # Preinstalled Localhost profiles for local Codex Manager and Worker Pods only.

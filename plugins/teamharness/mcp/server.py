@@ -60,7 +60,7 @@ from mcp.common.config import _load_runtime_config, _section
 from mcp.common.constants import TOOL_NAMES
 from mcp.common.tool_schemas import TOOL_SCHEMAS
 from mcp.common.task_context import model_get
-from mcp.common.task_cli import run as _task, schema as _task_schema
+from mcp.common.task_cli import run as _task, schema as _task_schema, role_actions
 from mcp.artifact.publish import _artifact
 from mcp.lifecycle.review_context import build_review_context
 from mcp.room.rooms import _roomflow
@@ -136,7 +136,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
             args = {**args, "workspaceDir": str(outbox.parent)}
         payload = _artifact(args, room_reply=room_reply, outbox=outbox)
     elif name == "task":
-        actions = _task_schema(_runtime_role())["inputSchema"]["properties"]["action"]["enum"]
+        actions = role_actions(_runtime_role())
         if args.get("action") not in actions:
             payload = {"ok": False, "error": "forbidden_action", "tool": name,
                        "message": "Task action is unavailable to this role"}

@@ -106,6 +106,53 @@ def test_scheduled_check_uses_full_progress_without_masking_blockers():
             context.prepare("task_persist", event, {"task": task})
 
 
+def scheduled_check(nodes, **changes):
+    task = {"id": "main", "kind": "main", "status": "in_progress", "nodes": nodes,
+            "persist": {"delivery": "d1", "generation": "g1", "goal": "Review", **changes}}
+    return context.prepare("task_persist", {"main_task_id": "main", "delivery_id": "d1"}, {"task": task})
+
+
+def test_scheduled_recovery_targets_review_beyond_first_page_before_execution_retry():
+    nodes = [{"taskId": str(i), "status": "in_progress"} for i in range(context.NODE_PAGE_SIZE)]
+    nodes.append({"taskId": "review-last", "status": "submitted"})
+    prepared = scheduled_check(nodes, details={"stalled": True})
+    assert prepared["persistTurn"] == {"taskId": "main", "generation": "g1"}
+    fact = prepared["fact"]
+    assert "review-last" in fact and "recover_review" in fact and "eventId" in fact
+    assert "humanApproval" in fact and "retry_execution" not in fact
+    assert prepared["context"]["nodes"] == nodes
+
+
+def test_stalled_execution_requires_receipts_and_does_not_imply_replay():
+    nodes = [{"taskId": "step", "status": "in_progress"}]
+    live = scheduled_check(nodes)["fact"]
+    assert "retry_execution" not in live and "NO_REPLY" in live
+    stalled = scheduled_check(nodes, details={"stalled": True})["fact"]
+    assert "step" in stalled and "reviewToken" in stalled and "retry_execution" in stalled
+    assert "NO_REPLY now" not in stalled and "prior effects" in stalled
+    assert "executionGeneration" in stalled and "replay is safe" in stalled
+
+
+def test_completed_steps_still_require_goal_evidence():
+    fact = scheduled_check([{"taskId": "done", "status": "completed"}])["fact"]
+    assert "external evidence" in fact and "persist mode off" in fact and "replacementNodes" in fact
+    assert "retry_execution" not in fact
+    assert context.persist_guidance({"nodes": []}) == ""
+
+
+@pytest.mark.parametrize("changes", [{"mode": "off"}, {"generation": None}, {"generation": ""}, {"delivery": "old"}])
+def test_inactive_or_unbound_scheduled_turn_fails_closed(changes):
+    with pytest.raises(ValueError, match="superseded"):
+        scheduled_check([], **changes)
+
+
+def test_cancellation_takes_precedence_over_queued_persist_delivery():
+    task = {"id": "main", "kind": "main", "status": "in_progress", "cancellation": {},
+            "persist": {"generation": "g", "delivery": "d"}}
+    with pytest.raises(ValueError, match="superseded"):
+        context.prepare("task_persist", {"main_task_id": "main", "delivery_id": "d"}, {"task": task})
+
+
 def test_recovery_review_does_not_treat_missing_artifacts_as_failed_work():
     event = {"task_id": "t1", "main_task_id": "main", "submission_id": "s1"}
     task = {"id": "t1", "mainTaskId": "main", "status": "submitted", "submissionId": "s1",

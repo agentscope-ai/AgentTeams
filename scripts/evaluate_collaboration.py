@@ -43,11 +43,14 @@ def context_tokens():
 
     encode = tiktoken.get_encoding("o200k_base").encode_ordinary
     plugin = ROOT / "plugins/teamharness"
-    schema = runpy.run_path(str(plugin / "mcp/common/task_cli.py"))["schema"]
+    cli = runpy.run_path(str(plugin / "mcp/common/task_cli.py"))
+    schema = cli["schema"]
+    task = (plugin / "skills/team/task-management/SKILL.md").read_text()
     sizes = {}
     for role, path in (("manager", "manager/AGENTS"), ("leader", "agent/leader"),
                        ("worker", "agent/worker"), ("remote-member", "agent/remote-member")):
         sizes[role + "_prompt"] = len(encode((plugin / f"prompts/{path}.md").read_text()))
+        sizes[role + "_skill"] = len(encode(cli["role_instructions"](task, role)))
         tool = json.dumps(schema(role), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         sizes[role + "_tool"] = len(encode(tool))
     sizes["task_skill"] = len(encode((plugin / "skills/team/task-management/SKILL.md").read_text()))
@@ -88,7 +91,13 @@ def compare(report, baseline):
             raise ValueError("Different measurement fields")
         return {k: new[k] - old[k] for k in new}
 
-    changes = {"tokens": delta(report["tokens"], baseline["tokens"]), "observations": []}
+    # Earlier reports measured only the source skill. Keep new role projections
+    # in the report, but do not invent historical values for their deltas.
+    current = report["tokens"].copy()
+    projected = {role + "_skill" for role in ("manager", "leader", "worker", "remote-member")}
+    if projected.isdisjoint(baseline["tokens"]):
+        current = {k: v for k, v in current.items() if k not in projected}
+    changes = {"tokens": delta(current, baseline["tokens"]), "observations": []}
     for new, old in zip(report["observations"], baseline["observations"], strict=True):
         identity = {k: new[k] for k in ("harness", "model", "case", "trials")}
         if any(old[k] != v for k, v in identity.items()):

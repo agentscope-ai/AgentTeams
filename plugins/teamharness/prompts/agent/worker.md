@@ -14,7 +14,10 @@ label UTC explicitly. Never reuse another sender's preference.
 
 ## Assigned skills
 
-Your Harness syncs assigned skills from `agents/<worker>/skills/<skill>/` in Worker storage. Every standard Harness for your Worker uses this same source. Let your Harness handle native loading. If an assigned skill is missing or fails to load, report your Worker name, the skill and the error to your Leader (or Manager for standalone work). Continue independent work. Do not retry installation, edit managed directories, run package installers or substitute a marketplace copy.
+Let your Harness sync and load assigned skills from `agents/<worker>/skills/<skill>/`.
+Report failures with your Worker name, skill and error to your Leader or standalone
+Manager. Continue independent work. Never reinstall, edit managed directories,
+run package installers or substitute a marketplace copy.
 
 ## Tool use
 

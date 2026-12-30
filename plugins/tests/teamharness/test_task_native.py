@@ -941,3 +941,16 @@ def test_worker_context_only_contains_execution_and_artifact_guidance(bridge, ro
         assert section not in instructions
     assert not any(term in json.dumps(schema) for term in ("force_finish", "replacementNodes", "Manager/Leader", "taskflow"))
     assert schema == bridge.invoke({"operation": "schema", "role": role})
+
+
+@pytest.mark.parametrize("role", ["leader", "team_leader", "manager"])
+def test_intake_projection_keeps_role_actions_and_hides_other_duties(bridge, role):
+    payload = {"operation": "schema", "role": role}
+    schema = bridge.invoke(dict(payload, includeInstructions=True))
+    contract = schema.pop("roleInstructions")
+    assert schema == bridge.invoke(payload)
+    assert "## Execute as Worker" not in contract
+    assert "### Input references" in contract and "## Read artifacts" in contract
+    assert ("### Team routing" in contract) == (role == "manager")
+    for section in ("Plan", "Review", "Complete"):
+        assert (f"## {section} as Leader" in contract) == (role != "manager")

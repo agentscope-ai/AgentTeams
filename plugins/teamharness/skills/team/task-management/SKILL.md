@@ -26,6 +26,8 @@ and wait. After the Human confirms the specific Issue, register its real Task
 once. These instructions also apply to a Leader's direct Human intake below.
 
 
+### Team routing
+
 When you receive a business request, match the requested outcome against the
 registered Team roster before using any tool to do the work yourself. A
 suitable Team must receive the request through `task create` with its registered
@@ -50,15 +52,11 @@ management tools for AgentTeams administration. You may perform business work
 yourself after comparing it with the roster and verifying that none of the
 registered Teams can take it. Resolve an unavailable roster first.
 
+### Input references
+
 When you receive Human input, interpret each supplied message in the conversation.
 A complete work request asks you to perform work; a question, amendment, answer
 or withdrawal can require no new Task. Determine that meaning before operating.
-
-Decide from the current Human input first. If it asks for a deliverable, match it
-to the roster and call `task create` when a Team can take it. Do this before
-opening old Task records or starting the work yourself. A clear, complete
-request for another run needs no clarification when the only apparent ambiguity
-is that its body equals an earlier input.
 
 Your framework identifies transport copies by their source event identity.
 Each distinct input that independently requests work needs its own creation

@@ -54,3 +54,10 @@ def test_plan_does_not_select_client_views(monkeypatch):
     assert json.loads(argv[argv.index("--json")+1]) == {"nodes": args["nodes"]}
     with pytest.raises(ValueError, match="unsupported arguments"):
         task_cli.command({**args, "workbenches": ["ppt"]})
+
+
+def test_unknown_role_cannot_invoke_operations_from_supplied_role(monkeypatch):
+    monkeypatch.setattr(server, "_runtime_role", lambda: "unknown")
+    monkeypatch.setattr(server, "_task", lambda _: (_ for _ in ()).throw(AssertionError("unexpected call")))
+    result = server.call_tool("task", {"action": "plan", "role": "leader", "taskId": "existing"})
+    assert json.loads(result["content"][0]["text"])["error"] == "forbidden_action"

@@ -116,23 +116,61 @@ TASK_SCHEMA["inputSchema"]["properties"]["replacementNodes"]["items"]["propertie
 }
 
 
+_LEADER_SECTIONS = {
+    "Plan as Leader", "Review as Leader", "Correct an existing Task",
+    "Recover a stalled review as Leader", "Force completion as Leader",
+    "Complete as Leader", "Retry a stalled execution as its Leader",
+}
+
+
+def role_instructions(text: str, role: str) -> str:
+    """Render a stable role contract. Never infer authority from the event or phase."""
+    role = {"team_leader": "leader", "standalone": "worker"}.get(role, role)
+    wanted = {"Read artifacts"}
+    if role in {"worker", "remote-member"}:
+        wanted.add("Execute as Worker")
+    elif role == "manager":
+        wanted.add("Manager intake")
+    elif role == "leader":
+        wanted.update(_LEADER_SECTIONS)
+        wanted.add("Leader intake")
+    else:
+        raise ValueError("unknown Task role")
+    header, *parts = re.split(r"^## ", text, flags=re.MULTILINE)
+    selected = [header]
+    for part in parts:
+        title = part.partition("\n")[0]
+        if title == "Manager intake" and role == "leader":
+            boundary, manager = part.split("### Team routing", 1)
+            _, shared = manager.split("### Input references", 1)
+            part = boundary.replace(title, "Leader intake", 1) + "### Input references" + shared
+            title = "Leader intake"
+        if title in wanted:
+            wanted.remove(title)
+            selected.append("## " + part)
+    if wanted:
+        raise ValueError(f"Task skill is missing {role} sections: {sorted(wanted)}")
+    return "".join(selected).strip()
+
+
 def worker_instructions(text: str) -> str:
-    """Project the installed Task skill without intake or review instructions."""
-    sections = re.split(r"^## ", text, flags=re.MULTILINE)
-    selected = [part for part in sections[1:] if part.splitlines()[0] in {"Execute as Worker", "Read artifacts"}]
-    if len(selected) != 2:
-        raise ValueError("Task skill is missing Worker instructions")
-    return (sections[0].split("# Task Collaboration", 1)[-1] + "".join("## " + part for part in selected)).strip()
+    return role_instructions(text, "worker").split("# Task Collaboration", 1)[-1].strip()
 
 
-def schema(role: str) -> dict:
-    """Present each runtime role's operations; API authorization remains final."""
+def role_actions(role: str) -> tuple[str, ...]:
+    """Share the operation allowlist across schema, MCP and native dispatch."""
     allowed = {
         "manager": {"create", "get", "cancel", "files_list", "files_read", "files_get"},
         "leader": {"persist", "recover_review", "retry_execution", "request_blocker_review", "amend", "rework", "create", "plan", "get", "accept", "reject", "complete", "cancel", "force_finish", "files_list", "files_read", "files_get"},
         "worker": {"begin", "get", "submit", "files_list", "files_read", "files_get", "files_put"},
         "remote-member": {"begin", "get", "submit", "files_list", "files_read", "files_get", "files_put"},
-    }.get(role, set(_ACTIONS))
+    }.get(role, set())
+    return tuple(action for action in _ACTIONS if action in allowed)
+
+
+def schema(role: str) -> dict:
+    """Present each runtime role's operations. API authorization remains final."""
+    allowed = role_actions(role)
     result = copy.deepcopy(TASK_SCHEMA)
     if role == "manager":
         result["description"] = (
@@ -143,21 +181,25 @@ def schema(role: str) -> dict:
         )
     elif role == "leader":
         result["description"] = (
-            "Use request_blocker_review with the current reviewToken to preserve an uncertain interrupted operation for BLOCKED review. Use retry_execution only after confirming the old run stopped and replay is safe. "
-            "In a Task room, enable or update persist on its main taskId only when the Human explicitly requests it. Use follow_up and preserve the original goal and conditions in goal. Never infer permission from monitoring. Use off for an explicit stop or verified goal attainment. Never change the goal from a scheduled turn. "
-            "Use create for authorized work from your registered Team Admin in any non-Task conversation. "
-            "Set leader to your own registered identity. Omit inputId for one input; for multiple inputs select only a current reference. "
-            "Preserve its receipt and wait for the admitted handoff before plan. "
-            "Use force_finish on your main Task only after you diagnose an abnormal state that cannot reasonably be corrected. Include the evidence, unfinished steps and missing outputs in reason. Use the normal final report and optional accepted artifacts. The Task succeeds with a forced completion note. Use complete for verified delivery and cancel for explicit withdrawal. "
-            "When notifications.submitted.status is failed, use recover_review with that execution taskId, submissionId and eventId to restart only the review. When humanApproval is pending, present the candidate and wait for independent approval. Never use force_finish to bypass approval. "
-            "With plan, include the room overview alongside nodes. In the assigned Task room you may supply the first plan if none was saved, review a submitted node by exact submissionId or complete verified work after the notification turn ends. "
-            "To rename your main Task use amend with taskId, title and note only. Use amend on an unfinished execution in your registered Team: use its execution ID, updated spec and note. To add omitted work such as an independent review, use amend with the main Task ID, spec, note and replacementNodes. This is available in ordinary task-room follow-ups and at final acceptance, including after completion. Use acceptedInputIds on each appended node to select accepted execution IDs, [] for none, or omit to inherit all at entry nodes only; the main Task waits for the new steps. Resume a withdrawn Task only on a fresh Human instruction. "
-            "With replacementNodes you can reassign or restructure that node before submission, preserving its history and downstream dependencies. Unverified in-flight effects must be resolved before structural replacement. "
-            "After structural amendment, continue the replacement nodes, not the retired node. For submitted or blocked candidates use reject with their exact submissionId and correction DAG. "
-            "For a reviewed obsolete blocker, use amend on its execution ID with note and either resolvedBy for verified replacement evidence or remove=true when the step is no longer required. Omit spec. Preserve mandatory dependencies and approvals. "
-            "If an accepted result is itself defective, use rework from its Task room, your dedicated Leader inbox or the prepared final acceptance, with the exact execution taskId, submissionId, correction spec and note. The system reruns the affected steps on the saved graph."
+            "Create for your Team Admin outside Task rooms as yourself. Wait for admitted handoff. "
+            "Use get to check state, plan once with overview and nodes, amend to rename, revise or append "
+            "replacementNodes (acceptedInputIds selects historical inputs). Review exact submissionId: "
+            "accept verified work, reject with corrections, rework defective accepted results. "
+            "Use recover_review with submissionId and eventId only for failed notification delivery. "
+            "For uncertain effects use request_blocker_review with reviewToken. Use retry_execution only "
+            "after confirming the old run stopped and replay is safe. Wait for pending humanApproval. "
+            "Use persist follow_up only on explicit Human request with original goal, off to stop monitoring "
+            "or after verification. Never change the goal on scheduled checks. Complete verified delivery, "
+            "cancel explicit withdrawals. Reserve force_finish for irrecoverable abnormal states with evidence "
+            "and missing outputs in reason. Never bypass approval."
         )
     properties = result["inputSchema"]["properties"]
+    if role == "leader":
+        properties["action"]["description"] = (
+            "First graph only: plan. Existing plan changes (add, replace or revise steps): amend. "
+            "Ongoing follow-up, monitoring or turning it off: persist. Unknown state: get. "
+            "Defective pending submission: reject. Failed review notification only: recover_review."
+        )
     if role in {"worker", "remote-member"}:
         result["description"] = (
             "Use the prepared begin receipt or begin your assigned execution once. "
@@ -174,7 +216,7 @@ def schema(role: str) -> dict:
     if "amend" in allowed:
         fields.update(("resolvedBy","title"))
     result["inputSchema"]["properties"] = {key: value for key, value in properties.items() if key in fields}
-    result["inputSchema"]["properties"]["action"]["enum"] = [action for action in _ACTIONS if action in allowed]
+    result["inputSchema"]["properties"]["action"]["enum"] = list(allowed)
     if "create" not in allowed:
         result["inputSchema"]["required"] = ["action", "taskId"]
     return result

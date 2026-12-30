@@ -220,9 +220,13 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
     if operation == "schema":
         role = native_role(payload.get("role"))
         result = task_cli.schema(role)
-        if payload.get("includeInstructions") and role in {"worker", "remote-member"}:
+        if payload.get("includeInstructions"):
             skill = Path(__file__).resolve().parents[2] / "skills/team/task-management/SKILL.md"
-            result["workerInstructions"] = task_cli.worker_instructions(skill.read_text(encoding="utf-8"))
+            text = skill.read_text(encoding="utf-8")
+            if role in {"worker", "remote-member"}:
+                result["workerInstructions"] = task_cli.worker_instructions(text)
+            else:
+                result["roleInstructions"] = task_cli.role_instructions(text, role)
         return result
     if operation == "model_context":
         if not isinstance(payload.get("context"), dict):
@@ -300,7 +304,7 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
         raise ValueError("model arguments cannot supply native source or run identity")
     arguments = dict(arguments)
     action, identity = arguments.get("action"), arguments.get("taskId")
-    allowed = task_cli.schema(native_role(context.get("role")))["inputSchema"]["properties"]["action"]["enum"]
+    allowed = task_cli.role_actions(native_role(context.get("role")))
     if action not in allowed:
         raise ValueError("task action unavailable to this runtime role")
     if action == "persist":

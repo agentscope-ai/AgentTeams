@@ -74,7 +74,13 @@ def test_build_qwenpaw_native_plugin_package(tmp_path: Path) -> None:
         # Its phase-ending rule must not contradict multi-request intake.
         task_skill = archive.read(f"{root}/teamharness/skills/team/task-management/SKILL.md").decode("utf-8")
         exposed_task_skill = archive.read(f"{root}/teamharness/qwenpaw-skills/task-management/SKILL.md").decode("utf-8")
-        assert exposed_task_skill == task_skill
+        if f"{root}/teamharness/qwenpaw-leader-skills/task-management/SKILL.md" in names:
+            assert "## Execute as Worker" in exposed_task_skill and "## Plan as Leader" not in exposed_task_skill
+            assert f"{root}/teamharness/qwenpaw-skills/roomflow/SKILL.md" not in names
+            leader = archive.read(f"{root}/teamharness/qwenpaw-leader-skills/task-management/SKILL.md").decode()
+            assert "## Plan as Leader" in leader and "## Execute as Worker" not in leader
+        else:
+            assert exposed_task_skill == task_skill
         repository_skill = archive.read(f"{root}/teamharness/qwenpaw-skills/repository-changes/SKILL.md").decode("utf-8")
         assert "name: teamharness-repository-changes" in repository_skill
         assert "`teamharness-repository-changes`" in task_skill

@@ -89,6 +89,11 @@ func (h *Handler) Register(m *http.ServeMux) {
 	m.HandleFunc("POST /api/v1/workers", h.createWorker)
 	m.HandleFunc("GET /api/v1/workers", h.listWorkers)
 	m.HandleFunc("GET /api/v1/workers/{name}", h.getWorker)
+	m.HandleFunc("DELETE /api/v1/workers/{name}", h.deleteWorker)
+	// Internal face for the controller's delete wiring (T-54): the
+	// controller tombstones the service row before deleting the CR, so a
+	// 204 no longer depends on async reconciliation.
+	m.HandleFunc("DELETE /internal/v1/workers/{name}", h.deleteWorker)
 	if h.Teams != nil {
 		m.HandleFunc("GET /api/v1/teams", h.listTeams)
 		m.HandleFunc("GET /api/v1/teams/{name}", h.getTeam)

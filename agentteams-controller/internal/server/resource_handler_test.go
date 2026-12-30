@@ -13,6 +13,7 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -549,6 +550,61 @@ func TestDeleteWorkerRejectsTeamMember(t *testing.T) {
 
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("expected status %d, got %d: %s", http.StatusConflict, rec.Code, rec.Body.String())
+	}
+}
+
+// TestDeleteWorkerTombstonesServiceRowFirst pins T-54: the public DELETE
+// must tombstone the service-side worker row before deleting the CR, and
+// must not delete the CR when the service tombstone fails.
+func TestDeleteWorkerTombstonesServiceRowFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		serviceStatus int
+		wantCode      int
+		wantCRDeleted bool
+	}{
+		{name: "service tombstone ok", serviceStatus: http.StatusNoContent, wantCode: http.StatusNoContent, wantCRDeleted: true},
+		{name: "service already gone", serviceStatus: http.StatusNotFound, wantCode: http.StatusNoContent, wantCRDeleted: true},
+		{name: "service tombstone fails", serviceStatus: http.StatusInternalServerError, wantCode: http.StatusServiceUnavailable, wantCRDeleted: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var serviceCalls int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				serviceCalls++
+				if r.Method != http.MethodDelete || r.URL.Path != "/internal/v1/workers/alpha-dev" {
+					t.Fatalf("unexpected service call: %s %s", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(tc.serviceStatus)
+			}))
+			defer srv.Close()
+			tf, err := taskforge.NewClient(srv.URL, "test-secret")
+			if err != nil {
+				t.Fatal(err)
+			}
+			scheme := newServerTestScheme(t)
+			worker := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "alpha-dev", Namespace: "default"}}
+			k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worker).Build()
+			handler := NewResourceHandler(k8sClient, "default", nil, "", nil).WithTaskForgeClient(tf, "test")
+
+			req := httptest.NewRequest(http.MethodDelete, "/api/v1/workers/alpha-dev", nil)
+			req.SetPathValue("name", "alpha-dev")
+			rec := httptest.NewRecorder()
+			handler.DeleteWorker(rec, req)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status=%d want %d body=%s", rec.Code, tc.wantCode, rec.Body.String())
+			}
+			if serviceCalls != 1 {
+				t.Fatalf("service delete calls=%d, want 1", serviceCalls)
+			}
+			var got v1beta1.Worker
+			err = k8sClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "alpha-dev"}, &got)
+			if tc.wantCRDeleted && !apierrors.IsNotFound(err) {
+				t.Fatalf("CR still present after delete (err=%v)", err)
+			}
+			if !tc.wantCRDeleted && apierrors.IsNotFound(err) {
+				t.Fatal("CR deleted despite failed service tombstone")
+			}
+		})
 	}
 }
 

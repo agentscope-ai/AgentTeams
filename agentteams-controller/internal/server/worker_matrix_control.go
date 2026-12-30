@@ -245,6 +245,7 @@ func (h *WorkerMatrixHandler) UpdateGroupControl(w http.ResponseWriter, r *http.
 		return
 	}
 	if control.Acked {
+		h.probes.Remove(name + "/" + key)
 		_ = h.store.Retire(ctx, name, start, key)
 	}
 	httputil.WriteJSON(w, 200, map[string]any{"apply": apply, "status": control.Status, "reason": control.Reason, "acked": control.Acked})

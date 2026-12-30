@@ -161,7 +161,7 @@ func (h *AssistantHandler) resolveRecipient(ctx context.Context, caller *authpkg
 			}
 			out.owner += ":" + wb.Name() + "/" + status.InstanceID
 		}
-		out.room, out.name, out.kind, out.label, out.agent = manager.Status.RoomID, manager.Name, "manager", "AgentTeams助手", manager.Status.MatrixUserID
+		out.room, out.name, out.kind, out.label, out.agent = manager.Status.RoomID, manager.Name, "manager", "Teami", manager.Status.MatrixUserID
 		if humanName == "" {
 			humanName = h.deps.MatrixConfig.AdminUser
 		}

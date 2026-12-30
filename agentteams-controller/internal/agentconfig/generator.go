@@ -213,7 +213,7 @@ func (g *Generator) GenerateOpenClawConfig(req WorkerConfigRequest) ([]byte, err
 			"elevated": map[string]interface{}{
 				"enabled": true,
 				"allowFrom": map[string]interface{}{
-					"matrix": elevatedAllowFrom(req, matrixDomain, adminMatrixID),
+					"matrix": g.elevatedAllowFrom(req, matrixDomain, adminMatrixID),
 				},
 			},
 		},
@@ -304,6 +304,13 @@ func (g *Generator) matrixIdentity() (string, string) {
 	return matrixDomain, fmt.Sprintf("@%s:%s", g.config.AdminUser, matrixDomain)
 }
 
+func (g *Generator) ManagerLocalpart() string {
+	if g != nil && g.config.ManagerLocalpart != "" {
+		return g.config.ManagerLocalpart
+	}
+	return "manager"
+}
+
 // WorkerMatrixChannel resolves the same transport and channel policy for native
 // configuration files and the Worker-owned runtime document.
 func (g *Generator) WorkerMatrixChannel(req WorkerConfigRequest) map[string]any {
@@ -322,10 +329,14 @@ func (g *Generator) WorkerMatrixChannel(req WorkerConfigRequest) map[string]any 
 }
 
 func (g *Generator) buildMatrixChannelConfig(req WorkerConfigRequest, serverURL, domain, adminMatrixID string) map[string]interface{} {
-	workerMatrixID := fmt.Sprintf("@%s:%s", req.WorkerName, domain)
+	localpart := req.WorkerName
+	if localpart == "manager" {
+		localpart = g.ManagerLocalpart()
+	}
+	workerMatrixID := fmt.Sprintf("@%s:%s", localpart, domain)
 
 	// Default allow list: Manager + Admin
-	managerMatrixID := fmt.Sprintf("@manager:%s", domain)
+	managerMatrixID := fmt.Sprintf("@%s:%s", g.ManagerLocalpart(), domain)
 	groupAllowFrom := []string{managerMatrixID, adminMatrixID}
 	dmAllowFrom := []string{managerMatrixID, adminMatrixID}
 
@@ -394,7 +405,7 @@ func (g *Generator) buildMatrixChannelConfig(req WorkerConfigRequest, serverURL,
 // exec. Mirror the worker template: Manager + Admin for standalone workers,
 // Leader + Admin for team workers. Never use ["*"] — OpenClaw 2026.4.x
 // allowFrom matching is too broad (display-name / case-fold collisions).
-func elevatedAllowFrom(req WorkerConfigRequest, domain, adminMatrixID string) []string {
+func (g *Generator) elevatedAllowFrom(req WorkerConfigRequest, domain, adminMatrixID string) []string {
 	if req.TeamLeaderName != "" {
 		return []string{
 			fmt.Sprintf("@%s:%s", req.TeamLeaderName, domain),
@@ -402,7 +413,7 @@ func elevatedAllowFrom(req WorkerConfigRequest, domain, adminMatrixID string) []
 		}
 	}
 	return []string{
-		fmt.Sprintf("@manager:%s", domain),
+		fmt.Sprintf("@%s:%s", g.ManagerLocalpart(), domain),
 		adminMatrixID,
 	}
 }

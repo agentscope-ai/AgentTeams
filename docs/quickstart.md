@@ -7,7 +7,7 @@ This guide follows the recommended local deployment path. You will install Agent
 ## What you will have
 
 - An AgentTeams instance running on your local machine.
-- A Manager you can talk to through Dashboard (or the optional Element Web client).
+- Teami, the AgentTeams platform assistant (Manager), available through Dashboard (or the optional Element Web client).
 - A Worker created and managed by the Manager.
 - A visible task history involving a Human, the Manager, and the Worker.
 
@@ -33,7 +33,7 @@ With no explicit version, the Bash installer checks the recommended Manager, emb
 
 Wait for Dashboard to open. The installer copies the login password to your clipboard and prefills the username as `admin`; paste the password and sign in. If the browser or clipboard is unavailable, use the URL and credentials printed in the terminal.
 
-If a model has not been configured, open the Manager conversation and click **Configure model**. Save and verify your API key and model in model management, then return to the conversation. You can also export `AGENTTEAMS_LLM_API_KEY` before installation; for a custom endpoint, set `AGENTTEAMS_LLM_PROVIDER=openai-compat`, `AGENTTEAMS_OPENAI_BASE_URL` and `AGENTTEAMS_DEFAULT_MODEL` as well.
+If a model has not been configured, open the conversation with Teami and click **Configure model**. Save and verify your API key and model in model management, then return to the conversation. You can also export `AGENTTEAMS_LLM_API_KEY` before installation; for a custom endpoint, set `AGENTTEAMS_LLM_PROVIDER=openai-compat`, `AGENTTEAMS_OPENAI_BASE_URL` and `AGENTTEAMS_DEFAULT_MODEL` as well.
 
 For OpenAI-compatible services, the Base URL commonly includes `/v1`; follow the requirements of your provider.
 
@@ -69,7 +69,7 @@ By default, open this URL in a browser:
 http://127.0.0.1:13000/
 ```
 
-Sign in with the administrator username and password printed by the installer. You should see a conversation or room for the Manager.
+Sign in with the administrator username and password printed by the installer. You should see a conversation with Teami.
 
 If the page does not load or the Manager is not ready, inspect the logs:
 
@@ -82,11 +82,11 @@ See the [FAQ](usage/troubleshooting/faq.md) for more troubleshooting steps.
 
 ## Step 3: Create your first Worker
 
-Open the Manager conversation in Dashboard and send:
+Open your conversation with Teami in Dashboard and send:
 
 > Create a Worker named alice for Python development and code testing.
 
-The Manager will ask for or confirm the Worker's role, model, runtime, and Skills based on the current configuration. For a first evaluation, accept the recommended options. The selected runtime's image is downloaded when first needed, which can take longer on the first launch.
+Teami will ask for or confirm the Worker's role, model, runtime, and Skills based on the current configuration. For a first evaluation, accept the recommended options. The selected runtime's image is downloaded when first needed, which can take longer on the first launch.
 
 Provisioning normally takes several dozen seconds. The Manager asks the controller to:
 

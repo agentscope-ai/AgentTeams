@@ -23,7 +23,7 @@ ADMIN_LOGIN=$(matrix_login "${TEST_ADMIN_USER}" "${TEST_ADMIN_PASSWORD}")
 ADMIN_TOKEN=$(echo "${ADMIN_LOGIN}" | jq -r '.access_token')
 
 # Get admin DM room with Manager (assumes test-01 created it)
-MANAGER_USER="@manager:${TEST_MATRIX_DOMAIN}"
+MANAGER_USER="@${TEST_MANAGER_LOCALPART:-teami}:${TEST_MATRIX_DOMAIN}"
 
 log_section "Request Worker Creation"
 
@@ -93,7 +93,7 @@ log_info "Waiting for Manager to create Worker Alice..."
 # arrives 5-30s later. matrix_wait_for_reply_matching keeps reading new
 # Manager messages until one matches 'alice' (or until the 5min timeout),
 # while still logging the interim acks so the test artifact captures them.
-REPLY=$(matrix_wait_for_reply_matching "${ADMIN_TOKEN}" "${DM_ROOM}" "@manager" "alice" 300 \
+REPLY=$(matrix_wait_for_reply_matching "${ADMIN_TOKEN}" "${DM_ROOM}" "${MANAGER_USER}" "alice" 300 \
     "${ADMIN_TOKEN}" "${DM_ROOM}" "Please check if the worker creation request has been processed.")
 
 log_section "Verify Manager Response"

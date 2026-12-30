@@ -16,6 +16,7 @@
 #   REPLAY_WAIT                Wait for reply        (default: 1, set 0 to skip)
 #   REPLAY_TIMEOUT             Reply timeout secs    (default: 300)
 #   REPLAY_READY_TIMEOUT       Manager readiness timeout (default: 300)
+#   REPLAY_MANAGER_USER        Matrix localpart (teami, or manager for legacy installations)
 #   REPLAY_MANAGER_CONTAINER   Manager container name    (default: agentteams-manager)
 
 set -e
@@ -53,7 +54,7 @@ ADMIN_PASSWORD="${AGENTTEAMS_ADMIN_PASSWORD:-}"
 MATRIX_DOMAIN="${AGENTTEAMS_MATRIX_DOMAIN:-matrix-local.agentteams.io:${AGENTTEAMS_PORT_GATEWAY:-8080}}"
 WAIT_FOR_REPLY="${REPLAY_WAIT:-1}"
 REPLY_TIMEOUT="${REPLAY_TIMEOUT:-300}"
-MANAGER_USER="manager"
+MANAGER_USER="${REPLAY_MANAGER_USER:-teami}"
 MANAGER_CONTAINER="${REPLAY_MANAGER_CONTAINER:-agentteams-manager}"
 
 # When REPLAY_USE_DOCKER_EXEC=1, all Matrix API calls go through docker exec

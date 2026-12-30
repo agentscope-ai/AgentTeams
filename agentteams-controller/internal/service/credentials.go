@@ -21,9 +21,11 @@ import (
 // WorkerCredentials holds persisted credentials for a worker.
 // These are generated once on first creation and reused across retries.
 type WorkerCredentials struct {
-	MatrixPassword string
-	MinIOPassword  string
-	GatewayKey     string
+	// Only Manager credentials carry this field. Legacy records imply "manager".
+	ManagerLocalpart string
+	MatrixPassword   string
+	MinIOPassword    string
+	GatewayKey       string
 	// MatrixToken is the access token returned by the most recent matrix.Login.
 	// Persisted so that subsequent RefreshManagerCredentials calls can reuse
 	// the cached token instead of issuing a fresh login on every controller
@@ -33,6 +35,32 @@ type WorkerCredentials struct {
 	// → matrix client torn down. May be empty on first boot or when the old
 	// token has been invalidated; callers must re-login in that case.
 	MatrixToken string
+}
+
+// ManagerLocalpart resolves the singleton account before building any allowlists.
+// Old credentials predate the field. Never infer identity from a display name.
+func ManagerLocalpart(creds *WorkerCredentials, matrixID string) (string, error) {
+	if matrixID != "" {
+		localpart, domain, ok := strings.Cut(strings.TrimPrefix(matrixID, "@"), ":")
+		if !ok || domain == "" || !strings.HasPrefix(matrixID, "@") || (localpart != "manager" && localpart != "teami") {
+			return "", fmt.Errorf("invalid Manager Matrix ID")
+		}
+		if creds != nil && creds.ManagerLocalpart != "" && localpart != creds.ManagerLocalpart {
+			return "", fmt.Errorf("Manager Matrix ID conflicts with stored credentials")
+		}
+		return localpart, nil
+	}
+	if creds == nil {
+		return "teami", nil
+	}
+	switch creds.ManagerLocalpart {
+	case "", "manager":
+		return "manager", nil
+	case "teami":
+		return "teami", nil
+	default:
+		return "", fmt.Errorf("invalid stored Manager Matrix localpart")
+	}
 }
 
 // CredentialStore manages worker credential persistence.
@@ -70,6 +98,8 @@ func (s *FileCredentialStore) Load(_ context.Context, workerName string) (*Worke
 		}
 		k, v := parseEnvLine(line)
 		switch k {
+		case "MANAGER_LOCALPART":
+			creds.ManagerLocalpart = v
 		case "WORKER_PASSWORD":
 			creds.MatrixPassword = v
 		case "WORKER_MINIO_PASSWORD":
@@ -92,6 +122,9 @@ func (s *FileCredentialStore) Save(_ context.Context, workerName string, creds *
 		"WORKER_PASSWORD=%q\nWORKER_MINIO_PASSWORD=%q\nWORKER_GATEWAY_KEY=%q\nWORKER_MATRIX_TOKEN=%q\n",
 		creds.MatrixPassword, creds.MinIOPassword, creds.GatewayKey, creds.MatrixToken,
 	)
+	if creds.ManagerLocalpart != "" {
+		content += fmt.Sprintf("MANAGER_LOCALPART=%q\n", creds.ManagerLocalpart)
+	}
 	f, err := os.CreateTemp(s.Dir, "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
@@ -202,10 +235,11 @@ func (s *SecretCredentialStore) Load(ctx context.Context, workerName string) (*W
 		return nil, fmt.Errorf("get credentials secret: %w", err)
 	}
 	return &WorkerCredentials{
-		MatrixPassword: string(secret.Data["WORKER_PASSWORD"]),
-		MinIOPassword:  string(secret.Data["WORKER_MINIO_PASSWORD"]),
-		GatewayKey:     string(secret.Data["WORKER_GATEWAY_KEY"]),
-		MatrixToken:    string(secret.Data["WORKER_MATRIX_TOKEN"]),
+		ManagerLocalpart: string(secret.Data["MANAGER_LOCALPART"]),
+		MatrixPassword:   string(secret.Data["WORKER_PASSWORD"]),
+		MinIOPassword:    string(secret.Data["WORKER_MINIO_PASSWORD"]),
+		GatewayKey:       string(secret.Data["WORKER_GATEWAY_KEY"]),
+		MatrixToken:      string(secret.Data["WORKER_MATRIX_TOKEN"]),
 	}, nil
 }
 
@@ -228,6 +262,9 @@ func (s *SecretCredentialStore) Save(ctx context.Context, workerName string, cre
 		},
 	}
 
+	if creds.ManagerLocalpart != "" {
+		secret.Data["MANAGER_LOCALPART"] = []byte(creds.ManagerLocalpart)
+	}
 	existing, err := s.Client.CoreV1().Secrets(s.Namespace).Get(ctx, s.secretName(workerName), metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {

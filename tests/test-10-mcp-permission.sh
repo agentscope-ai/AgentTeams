@@ -27,7 +27,7 @@ fi
 ADMIN_LOGIN=$(matrix_login "${TEST_ADMIN_USER}" "${TEST_ADMIN_PASSWORD}")
 ADMIN_TOKEN=$(echo "${ADMIN_LOGIN}" | jq -r '.access_token')
 
-MANAGER_USER="@manager:${TEST_MATRIX_DOMAIN}"
+MANAGER_USER="@${TEST_MANAGER_LOCALPART:-teami}:${TEST_MATRIX_DOMAIN}"
 
 log_section "Revoke Alice's MCP Access"
 
@@ -47,7 +47,7 @@ matrix_send_message "${ADMIN_TOKEN}" "${DM_ROOM}" \
     "Please revoke Alice's access to the GitHub MCP Server. She should no longer be able to perform GitHub operations."
 
 log_info "Waiting for Manager to revoke access..."
-REPLY=$(matrix_wait_for_reply "${ADMIN_TOKEN}" "${DM_ROOM}" "@manager" 180 \
+REPLY=$(matrix_wait_for_reply "${ADMIN_TOKEN}" "${DM_ROOM}" "${MANAGER_USER}" 180 \
     "${ADMIN_TOKEN}" "${DM_ROOM}" "Please check if the MCP permission change has been processed.")
 
 assert_not_empty "${REPLY}" "Manager replied to revoke request"
@@ -69,7 +69,7 @@ matrix_send_message "${ADMIN_TOKEN}" "${DM_ROOM}" \
     "Please restore Alice's access to the GitHub MCP Server."
 
 log_info "Waiting for Manager to restore access..."
-REPLY=$(matrix_wait_for_reply "${ADMIN_TOKEN}" "${DM_ROOM}" "@manager" 180 \
+REPLY=$(matrix_wait_for_reply "${ADMIN_TOKEN}" "${DM_ROOM}" "${MANAGER_USER}" 180 \
     "${ADMIN_TOKEN}" "${DM_ROOM}" "Please check if the MCP permission change has been processed.")
 
 assert_not_empty "${REPLY}" "Manager replied to restore request"

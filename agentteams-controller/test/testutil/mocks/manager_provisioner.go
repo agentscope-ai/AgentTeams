@@ -46,6 +46,8 @@ type MockManagerProvisioner struct {
 	}
 }
 
+func (m *MockManagerProvisioner) SyncManagerRoomName(context.Context, string, string) {}
+
 func NewMockManagerProvisioner() *MockManagerProvisioner {
 	return &MockManagerProvisioner{}
 }

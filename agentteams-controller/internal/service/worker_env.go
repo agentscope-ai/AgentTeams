@@ -104,6 +104,7 @@ func (b *WorkerEnvBuilder) BuildManager(managerName string, prov *ManagerProvisi
 		// skip password-based login. Required in AppService mode (no password)
 		// and beneficial in legacy mode (avoids a redundant login round-trip).
 		"AGENTTEAMS_MANAGER_MATRIX_TOKEN": prov.MatrixToken,
+		"AGENTTEAMS_MANAGER_MATRIX_ID":    prov.MatrixUserID,
 		"AGENTTEAMS_FS_ACCESS_KEY":        managerName,
 		"AGENTTEAMS_FS_SECRET_KEY":        prov.MinIOPassword,
 		"OPENCLAW_DISABLE_BONJOUR":        "1",

@@ -21,6 +21,8 @@ func (r *ManagerReconciler) reconcileManagerInfrastructure(ctx context.Context, 
 			return reconcile.Result{}, fmt.Errorf("refresh credentials: %w", err)
 		}
 
+		r.Provisioner.SyncManagerRoomName(ctx, m.Status.RoomID, refreshResult.MatrixToken)
+
 		// Gateway auth errors must propagate so controller-runtime re-queues
 		// the reconcile with backoff. Previously this was swallowed as
 		// "non-fatal", which masked real failures (e.g. Higress Console PUT

@@ -133,6 +133,7 @@ type WorkerEnvBuilderI interface {
 // will unify to RefreshManagerCredentials only.
 type ManagerProvisioner interface {
 	ProvisionManager(ctx context.Context, req ManagerProvisionRequest) (*ManagerProvisionResult, error)
+	SyncManagerRoomName(ctx context.Context, roomID, token string)
 	DeprovisionManager(ctx context.Context, name string) error
 	RefreshCredentials(ctx context.Context, name string) (*RefreshResult, error)
 	RefreshManagerCredentials(ctx context.Context, managerName string) (*RefreshResult, error)

@@ -47,10 +47,17 @@ func workerRuntimeCmd(switchRuntime bool) *cobra.Command {
 			requestID := id
 			op := state.Handoff
 			sameTarget := op != nil && op.TargetRuntime == target && op.TargetSubscription == subscription
+			retry := sameTarget && (id == "" || id == op.ID)
+			// A later start can change the active Harness without replacing the
+			// completed handoff. Compare registered runtimes so a restart of the
+			// same Harness still reuses the request and its native selection.
+			if retry && id == "" && op.Phase == "completed" {
+				retry = state.ActiveStart != nil && op.Target != nil && state.ActiveStart.Runtime == op.Target.Runtime
+			}
 			if requestID == "" {
 				// Replaying a failed target's ID only reads the old operation.
 				// A fresh ID asks the Controller to recheck it under If-Match.
-				if sameTarget && state.TargetFailure == "" {
+				if retry && state.TargetFailure == "" {
 					requestID = op.ID
 				} else {
 					requestID = uuid.NewString()
@@ -72,7 +79,7 @@ func workerRuntimeCmd(switchRuntime bool) *cobra.Command {
 			request := map[string]string{"request_id": requestID, "target_runtime": target, "target_subscription": subscription}
 			// A handoff started by another client may specify a native model
 			// and effort. Both are part of the Controller's retry identity.
-			if sameTarget && (id == "" || id == op.ID) {
+			if retry {
 				if op.NativeModel != "" {
 					request["nativeModel"] = op.NativeModel
 				}

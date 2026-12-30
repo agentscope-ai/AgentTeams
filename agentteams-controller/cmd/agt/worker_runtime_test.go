@@ -95,6 +95,50 @@ func TestSwitchRuntimeRetriesFailedTargetWithFreshRequest(t *testing.T) {
 	}
 }
 
+func TestSwitchRuntimeCompletedHandoff(t *testing.T) {
+	for _, tc := range []struct {
+		name, active    string
+		explicit, reuse bool
+	}{
+		{"different Harness", "qwenpaw", false, false},
+		{"same Harness after restart", "codex", false, true},
+		{"explicit retry after switch", "qwenpaw", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var posted string
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					w.Header().Set("ETag", `"current"`)
+					fmt.Fprintf(w, `{"active_start":{"instance_id":"new","runtime":%q},
+						"handoff":{"id":"first","phase":"completed","target_runtime":"codex",
+						"target":{"instance_id":"old","runtime":"codex"}}}`, tc.active)
+					return
+				}
+				var req map[string]string
+				if r.Method != http.MethodPost || r.Header.Get("If-Match") != `"current"` || json.NewDecoder(r.Body).Decode(&req) != nil {
+					t.Error("expected conditional handoff request")
+				}
+				posted = req["request_id"]
+				fmt.Fprint(w, `{}`)
+			}))
+			defer s.Close()
+			t.Setenv("AGENTTEAMS_CONTROLLER_URL", s.URL)
+			cmd := workerCmd()
+			args := []string{"switch-runtime", "--name", "alice", "--runtime", "codex"}
+			if tc.explicit {
+				args = append(args, "--request-id", "first")
+			}
+			cmd.SetArgs(args)
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if posted == "" || (posted == "first") != tc.reuse {
+				t.Fatalf("request_id=%q, want reuse=%v", posted, tc.reuse)
+			}
+		})
+	}
+}
+
 func TestWorkerRuntimeStatusOnlyReadsCurrentOperation(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" {

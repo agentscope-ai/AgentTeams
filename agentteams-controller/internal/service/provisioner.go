@@ -1069,7 +1069,8 @@ func (p *Provisioner) ProvisionTeamRooms(ctx context.Context, req TeamRoomReques
 			return nil, fmt.Errorf("verify assistant recipient: %w", readErr)
 		}
 	}
-	if leaderDMRoom.RoomID == "" {
+	reuseLeaderDM := leaderDMRoom.RoomID != ""
+	if !reuseLeaderDM {
 		leaderDMRoom, err = p.matrix.CreateRoom(ctx, matrix.CreateRoomRequest{
 			Name:          fmt.Sprintf("%s助手", req.TeamName),
 			Topic:         fmt.Sprintf("DM channel for team leader %s", req.LeaderName),
@@ -1083,8 +1084,6 @@ func (p *Provisioner) ProvisionTeamRooms(ctx context.Context, req TeamRoomReques
 		if err != nil {
 			return nil, fmt.Errorf("leader DM room creation failed: %w", err)
 		}
-	} else if err := p.matrix.SetRoomName(ctx, leaderDMRoom.RoomID, req.TeamName+"助手", req.TeamAdminActorToken); err != nil {
-		return nil, fmt.Errorf("update team assistant name: %w", err)
 	}
 	logger.Info("leader DM room ready", "roomID", leaderDMRoom.RoomID, "created", leaderDMRoom.Created)
 
@@ -1110,9 +1109,16 @@ func (p *Provisioner) ProvisionTeamRooms(ctx context.Context, req TeamRoomReques
 		} else {
 			leaderDMInviteToken = token
 			leaderDMInviteActor = "leader"
-			if err := p.matrix.JoinRoom(ctx, leaderDMRoom.RoomID, token); err != nil {
+			if err := p.joinExistingRoomAsLeader(ctx, leaderDMRoom.RoomID, leaderMatrixID, token, ""); err != nil {
 				return nil, fmt.Errorf("leader join leader DM room: %w", err)
 			}
+		}
+	}
+	// Renaming requires joined membership and state-event power. Restore
+	// both first, and only reuse the room after checking its recipient.
+	if reuseLeaderDM {
+		if err := p.matrix.SetRoomName(ctx, leaderDMRoom.RoomID, req.TeamName+"助手", req.TeamAdminActorToken); err != nil {
+			return nil, fmt.Errorf("update team assistant name: %w", err)
 		}
 	}
 	if hasTeamAdmin || leaderDMInviteToken != "" {
@@ -1153,21 +1159,28 @@ func (p *Provisioner) ensureExistingRoomTeamAdminPower(ctx context.Context, room
 	if err != nil {
 		return fmt.Errorf("load leader token to grant team admin power: %w", err)
 	}
-	if err := p.matrix.JoinRoom(ctx, roomID, token); err != nil {
-		if !matrix.IsForbidden(err) {
-			return fmt.Errorf("leader join room to grant team admin power: %w", err)
-		}
-		// The Team Admin has already joined this existing room. A recreated
-		// Leader may need a fresh invitation before it can restore admin power.
-		leaderID := p.matrix.UserID(req.LeaderName)
-		if inviteErr := p.matrix.InviteToRoomWithToken(ctx, roomID, leaderID, req.TeamAdminActorToken); inviteErr != nil {
-			return fmt.Errorf("leader join failed (%v), team admin invite %s to %s: %w", err, leaderID, roomID, inviteErr)
-		}
-		if retryErr := p.matrix.JoinRoom(ctx, roomID, token); retryErr != nil {
-			return fmt.Errorf("leader join room after team admin invite: %w", retryErr)
-		}
+	if err := p.joinExistingRoomAsLeader(ctx, roomID, p.matrix.UserID(req.LeaderName), token, req.TeamAdminActorToken); err != nil {
+		return fmt.Errorf("leader join room to grant team admin power: %w", err)
 	}
 	return p.EnsureRoomPowerLevel(ctx, roomID, teamAdminID, 100, token, "")
+}
+
+func (p *Provisioner) joinExistingRoomAsLeader(ctx context.Context, roomID, leaderID, leaderToken, adminToken string) error {
+	err := p.matrix.JoinRoom(ctx, roomID, leaderToken)
+	if !matrix.IsForbidden(err) {
+		return err
+	}
+	// Only legacy rooms without a Team Admin use the global admin.
+	var inviteErr error
+	if adminToken == "" {
+		inviteErr = p.matrix.InviteToRoom(ctx, roomID, leaderID)
+	} else {
+		inviteErr = p.matrix.InviteToRoomWithToken(ctx, roomID, leaderID, adminToken)
+	}
+	if inviteErr != nil {
+		return fmt.Errorf("leader join failed (%v), invite %s to %s: %w", err, leaderID, roomID, inviteErr)
+	}
+	return p.matrix.JoinRoom(ctx, roomID, leaderToken)
 }
 
 func (p *Provisioner) ensureTeamAdminJoinedRoom(ctx context.Context, roomID, teamAdminID, teamAdminToken, leaderCredentialName, leaderName, teamName string, created bool) error {

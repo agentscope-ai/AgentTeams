@@ -840,7 +840,7 @@ func (h *TaskHandler) nativeInputRefreshReceipt(w http.ResponseWriter, r *http.R
 // Use the plan's own conditional write to order a replacement against a
 // delayed CLI call. Either its receipt wins, or its change ID is retired
 // before we replace the ledger entry. A failed ledger CAS is safe to retry.
-func (h *ProjectHandler) retireUncommittedChange(r *http.Request, store conditionalWriter, saved, next canonicalNativeOperation, mainID string, args map[string]any) bool {
+func (h *TaskHandler) retireUncommittedChange(r *http.Request, store conditionalWriter, saved, next canonicalNativeOperation, mainID string, args map[string]any) bool {
 	if !isSafeTaskID(mainID) || strings.TrimSpace(coordinationString(args, "spec")) == "" || strings.TrimSpace(coordinationString(args, "note")) == "" {
 		return false
 	}

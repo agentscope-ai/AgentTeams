@@ -180,7 +180,7 @@ func (h *TaskHandler) listMainTasks(ctx context.Context, prefixes []string, acce
 
 // Project a stalled Leader correction without changing the durable plan or
 // the replay fence. A revision alone can be normal work awaiting a decision.
-func (h *ProjectHandler) correctionAwaitingVerification(ctx context.Context, team string, main map[string]any, records map[string]map[string]any) bool {
+func (h *TaskHandler) correctionAwaitingVerification(ctx context.Context, team string, main map[string]any, records map[string]map[string]any) bool {
 	nodes, _ := main["tasks"].([]any)
 	stalled := false
 	for _, item := range nodes {

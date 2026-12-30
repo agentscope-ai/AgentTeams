@@ -126,6 +126,32 @@ class PersistTests(unittest.TestCase):
         self.loop.inspect(self.row)
         self.assertNotIn("stalled", self.checks.controller.call_args.args[1]["details"])
 
+    def test_stuck_plan_uses_same_wake_cadence_and_binds_status_snapshot(self):
+        import hashlib
+        import json
+
+        self.row["steps"] = [["a", "completed", "s1"], ["b", "planned", ""]]
+        watch = self.row["persist"]
+        self.loop.inspect(self.row)
+        for tick in (1, 2):
+            report = self.checks.controller.call_args.args[1]
+            watch.update(report)
+            watch["lastWake"] = "1970-01-01T00:00:00Z"
+            with patch.object(persist.time, "time", return_value=tick * 300):
+                self.loop.inspect(self.row)
+            report = self.checks.controller.call_args.args[1]
+            digest = hashlib.sha256(json.dumps([self.row["steps"], False]).encode()).hexdigest()
+            self.assertEqual(report["fingerprint"], hashlib.sha256(f"{digest}:{tick}".encode()).hexdigest())
+        self.assertTrue(report["details"]["stalled"])
+        snapshot = json.dumps([["a", "completed"], ["b", "planned"]]).encode()
+        self.assertEqual(report["details"]["statusDigest"], hashlib.sha256(snapshot).hexdigest())
+        watch.update(report)
+        self.row["steps"][0][2] = "s2"
+        self.loop.inspect(self.row)
+        fresh = self.checks.controller.call_args.args[1]
+        self.assertNotIn("stalled", fresh["details"])
+        self.assertNotIn("statusDigest", fresh["details"])
+
     def test_no_change_backoff_and_progress_reset(self):
         watch = self.row["persist"]
         self.loop.inspect(self.row)

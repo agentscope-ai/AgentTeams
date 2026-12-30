@@ -140,6 +140,83 @@ def test_completed_steps_still_require_goal_evidence():
     assert context.persist_guidance({"nodes": []}) == ""
 
 
+def test_stalled_schedule_separates_dependencies_and_never_dispatches():
+    nodes = [
+        {"taskId": "source", "status": "completed"},
+        {"taskId": "busy", "status": "in_progress"},
+        {"taskId": "independent", "status": "planned", "dependsOn": ["source"]},
+        {"taskId": "waiting", "status": "planned", "dependsOn": ["busy"]},
+        {"taskId": "missing", "status": "planned", "acceptedInputIds": ["unknown"]},
+    ]
+    original = copy.deepcopy(nodes)
+    prepared = scheduled_check(nodes, details={"stalled": True, "sequence": 3})
+    check = context.model_context(prepared["context"])["persistCheck"]
+    assert check["inspectDispatch"] == ["independent"]
+    assert check["inspectExecution"] == ["busy"]
+    assert check["inspectDependencies"] == ["missing"]
+    assert "waiting" not in str(check) and "unknown" not in str(check)
+    assert "change strategy" in prepared["fact"] and "dispatch" in prepared["fact"]
+    assert "retry_execution" not in prepared["fact"]
+    assert nodes == original
+
+
+def test_stale_stall_hint_cannot_recommend_replay_after_progress():
+    import hashlib
+    import json
+
+    digest = hashlib.sha256(json.dumps([["t", "assigned"]]).encode()).hexdigest()
+    details = {"stalled": True, "sequence": 2, "statusDigest": digest}
+    same = scheduled_check([{"taskId": "t", "status": "assigned"}], details=details)
+    assert same["context"]["persistCheck"]["inspectExecution"] == ["t"]
+    fresh = scheduled_check([{"taskId": "t", "status": "in_progress"}], details=details)
+    assert "inspectExecution" not in fresh["context"]["persistCheck"]
+    assert fresh["context"]["persist"]["details"] == {"sequence": 2}
+    assert details["stalled"] is True and details["statusDigest"] == digest
+    assert "stalled" not in fresh["fact"] and "retry_execution" not in fresh["fact"]
+
+
+def test_persist_summary_bounds_ids_and_keeps_parallel_recovery_visible():
+    nodes = [{"taskId": str(i), "status": "submitted"} for i in range(100)]
+    nodes += [{"taskId": "active", "status": "assigned"}, {"taskId": "../other", "status": "submitted"}]
+    prepared = scheduled_check(nodes, details={"stalled": True, "sequence": 2})
+    check = context.model_context(prepared["context"])["persistCheck"]
+    assert check["inspectReview"] == ["0", "1", "2"] and check["more"] is True
+    assert check["inspectExecution"] == ["active"]
+    assert "retry_execution" not in prepared["fact"] and "humanApproval" in prepared["fact"]
+    assert "other" not in str(check)
+
+
+def test_failed_ready_notice_points_to_delivery_and_never_restarts_execution():
+    event, result = closure()
+    task = result["task"]
+    event["delivery_id"] = "delivery"
+    task.update(persist={"generation": "gen", "delivery": "delivery"},
+                notifications={"ready": {"status": "failed"}})
+    prepared = context.prepare("task_persist", event, result)
+    assert prepared["context"]["persistCheck"] == {"verifyGoal": True, "readyFailed": True}
+    assert "failed" in prepared["fact"] and "retry_execution" not in prepared["fact"]
+    assert "persistCheck" not in task and "persistCheck" not in context.model_context(task)
+
+
+def test_scheduled_decision_only_reads_the_current_main_once():
+    calls = []
+    task = {"kind": "main", "id": "main", "status": "assigned",
+            "nodes": [{"taskId": "old", "status": "in_progress"}],
+            "persist": {"generation": "g", "delivery": "d", "details": {"stalled": True}}}
+    original = copy.deepcopy(task)
+
+    def call(args):
+        calls.append(args)
+        return {"task": task}
+
+    prepared = context.prepare_event({"kind": "task_persist", "main_task_id": "main",
+                                      "delivery_id": "d", "task_id": "untrusted"}, call)
+    assert calls == [{"action": "get", "taskId": "main"}] and task == original
+    assert prepared["context"]["persistCheck"]["inspectExecution"] == ["old"]
+    assert "action=retry_execution" in prepared["fact"]
+    assert "action=amend" in prepared["fact"]
+
+
 @pytest.mark.parametrize("changes", [{"mode": "off"}, {"generation": None}, {"generation": ""}, {"delivery": "old"}])
 def test_inactive_or_unbound_scheduled_turn_fails_closed(changes):
     with pytest.raises(ValueError, match="superseded"):

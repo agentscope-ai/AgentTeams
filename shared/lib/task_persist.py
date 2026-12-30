@@ -68,7 +68,12 @@ class PersistLoop:
         report = {"mode": "observe", "generation": generation, "state": state,
                   "details": {"done": done, "total": len(steps), "digest": digest, "sequence": sequence},
                   "previous": watch.get("fingerprint", ""), "fingerprint": fingerprint}
-        if not row["ready"] and sequence >= 2 and any(step[1] in {"assigned", "in_progress", "blocked"} for step in steps):
+        if not row["ready"] and sequence >= 2 and any(
+                step[1] in {"planned", "assigned", "in_progress", "submitted", "blocked"} for step in steps):
+            # A queued wake may arrive after a different node made progress.
+            # Match only fields also present in the public main Task snapshot.
+            statuses = json.dumps([step[:2] for step in steps]).encode()
+            report["details"]["statusDigest"] = hashlib.sha256(statuses).hexdigest()
             report["details"]["stalled"] = True
         self.checks.controller("tasks/" + urllib.parse.quote(row["id"], safe="") + "/persist", report)
 

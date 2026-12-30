@@ -125,7 +125,7 @@ func (c *APIClient) taskFileLimit(ctx context.Context) (int64, error) {
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		resp.Body.Close()
-		return taskblob.DefaultMaxBytes, nil // Controller predates the policy endpoint.
+		return taskblob.LegacyMaxBytes, nil // Controller predates the policy endpoint.
 	}
 	var policy taskblob.Policy
 	if err := decodeJSONResponse(resp, &policy); err != nil {

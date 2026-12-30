@@ -1379,9 +1379,10 @@ func normalizeDockerStatus(status string) WorkerStatus {
 	switch strings.ToLower(status) {
 	case "running":
 		return StatusRunning
-	case "exited", "dead":
+	// A created container needs an explicit Start before token rotation can exec.
+	case "created", "exited", "dead":
 		return StatusStopped
-	case "created", "restarting":
+	case "restarting":
 		return StatusStarting
 	default:
 		return StatusUnknown

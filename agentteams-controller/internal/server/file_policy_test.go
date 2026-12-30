@@ -23,11 +23,11 @@ func TestFilePolicy(t *testing.T) {
 		code     int
 		contains string
 	}{
-		{"", 200, "67108864"}, {"1GiB", 200, "1073741824"}, {"invalid", 503, "AGENTTEAMS_FILE_MAX_SIZE"},
+		{"", 200, "268435456"}, {"1GiB", 200, "1073741824"}, {"invalid", 503, "AGENTTEAMS_FILE_MAX_SIZE"},
 	} {
 		t.Setenv("AGENTTEAMS_FILE_MAX_SIZE", tc.value)
 		w := httptest.NewRecorder()
-		getFilePolicy(w, httptest.NewRequest("GET", "/api/v1/files/policy", nil))
+		filePolicyHandler(ossfake.NewMemory())(w, httptest.NewRequest("GET", "/api/v1/files/policy", nil))
 		if w.Code != tc.code || !strings.Contains(w.Body.String(), tc.contains) || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("%d %s", w.Code, w.Body.String())
 		}
@@ -118,4 +118,50 @@ func TestTaskFilePolicyRoundTrip(t *testing.T) {
 		t.Fatalf("download %d bytes %d", out.Code, out.n)
 	}
 	t.Logf("uploaded, verified and downloaded %d bytes", out.n)
+}
+
+func TestFilePolicyLiveOverride(t *testing.T) {
+	t.Setenv("AGENTTEAMS_FILE_MAX_SIZE", "128MiB")
+	store := ossfake.NewMemory()
+	update := func(role, body string, code int) taskFilePolicy {
+		t.Helper()
+		r := httptest.NewRequest("PUT", "/api/v1/files/policy", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		filePolicyHandler(store)(w, withCaller(r, &authpkg.CallerIdentity{Role: role}))
+		if w.Code != code {
+			t.Fatalf("got %d want %d: %s", w.Code, code, w.Body)
+		}
+		var got taskFilePolicy
+		if code == 200 {
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			actual, err := filePolicy(t.Context(), store)
+			if err != nil || actual != got {
+				t.Fatalf("read back %+v %v", actual, err)
+			}
+		}
+		return got
+	}
+	const set = `{"maxBytes":5368709120,"revision":"default"}`
+	update(authpkg.RoleWorker, set, 403)
+	update(authpkg.RoleManager, set, 403)
+	for _, b := range []string{`{}`, `{"maxBytes":0}`, `{"maxBytes":5368709121}`, `{"maxBytes":1,"reset":true}`, `{"reset":true}{}`} {
+		update(authpkg.RoleAdmin, b, 400)
+	}
+	p := update(authpkg.RoleAdmin, set, 200)
+	if p.MaxBytes != 5<<30 || !p.Overridden {
+		t.Fatal(p)
+	}
+	update(authpkg.RoleAdmin, set, 409)
+	r := httptest.NewRequest("GET", "/api/v1/files/policy", nil)
+	w := httptest.NewRecorder()
+	filePolicyHandler(store)(w, withCaller(r, &authpkg.CallerIdentity{Role: authpkg.RoleWorker}))
+	if strings.TrimSpace(w.Body.String()) != `{"maxBytes":5368709120}` {
+		t.Fatal(w.Body)
+	}
+	p = update(authpkg.RoleAdmin, `{"reset":true,"revision":"`+p.Revision+`"}`, 200)
+	if p.MaxBytes != 128<<20 || p.Overridden {
+		t.Fatal(p)
+	}
 }

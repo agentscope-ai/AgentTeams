@@ -205,7 +205,7 @@ wait_for_manager_agent_ready() {
     local access_token="${3:-}"
     local infra_container="${TEST_CONTROLLER_CONTAINER:-agentteams-controller}"
     local agent_container="${TEST_AGENT_CONTAINER:-${infra_container}}"
-    local manager_user="manager"
+    local manager_user="${TEST_MANAGER_LOCALPART:-teami}"
     local matrix_domain="${TEST_MATRIX_DOMAIN:-matrix-local.agentteams.io:${TEST_GATEWAY_PORT}}"
 
     local elapsed=0

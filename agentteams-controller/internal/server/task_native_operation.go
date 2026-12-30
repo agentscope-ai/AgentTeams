@@ -84,7 +84,12 @@ func (h *TaskHandler) nativeOperationScope(w http.ResponseWriter, r *http.Reques
 			writeError(w, 503, "registered native start unavailable")
 			return "", scope, false
 		}
-		if process == "" || state.ActiveStart.ProcessID != process || state.ActiveStart.InstanceID == "" {
+		// First boot: no start has been registered yet (InstanceID empty),
+		// so there is no previous life to protect — accept the presented
+		// process and let the harness's start registration establish the
+		// record. Once a start exists, a mismatched process_id is a stale
+		// process from a previous life and stays fenced (Y-29).
+		if process == "" || (state.ActiveStart.InstanceID != "" && state.ActiveStart.ProcessID != process) {
 			writeError(w, 409, "native process was replaced")
 			return "", scope, false
 		}

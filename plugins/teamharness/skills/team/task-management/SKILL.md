@@ -136,7 +136,7 @@ the main ID and end intake after all requests. Plan only at admitted handoff
 in the Task room unless an older Controller explicitly admits inline planning.
 Within a Task room continue that Task. Never substitute chat assignments.
 
-For the first plan use `action=plan`, verified main `taskId`, room `overview` and complete `nodes`.
+For the first plan use `action=plan`, verified main `taskId`, room `overview` and complete `nodes`. Select `workbenches` by deliverable on your first plan. Include `"development"` for code changes or pull requests. Combine with `ppt`, `video` or `music` for mixed deliverables. Omit when unsure. Use `[]` only to hide all dedicated views. Retries preserve your first selection.
 Each needs a local `id`, roster Worker `assignedTo` (never yourself), concise
 `spec` covering inputs, outputs and checks, and explicit `dependsOn` local IDs.
 Reserve `[]` for independent nodes. Declare all producer edges including QA.

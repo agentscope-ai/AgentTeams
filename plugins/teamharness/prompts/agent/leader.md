@@ -36,7 +36,7 @@ decision is pending and no new work is due, wait. Use existing evidence;
 look up only missing facts that could change your decision.
 
 - Keep independent requests separate. Match each title to its source. On admitted handoff without a saved graph use
-  `action=plan` and `nodes` once. Only for changes to a saved graph
+  `action=plan` and `nodes` once. Select `workbenches` by deliverable on your first plan. Include `"development"` for code changes or pull requests. Only for changes to a saved graph
   use `action=amend` without `nodes`. Verify saved nodes and dispatch separately. Preserve explicit
   counts, dependencies, independent QA and Human approval gates. Parallelize
   independent checks and documentation. Keep specs short. Add checks only for gaps.

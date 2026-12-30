@@ -45,11 +45,20 @@ func workerRuntimeCmd(switchRuntime bool) *cobra.Command {
 		}
 		if switchRuntime {
 			requestID := id
+			op := state.Handoff
+			sameTarget := op != nil && op.TargetRuntime == target && op.TargetSubscription == subscription
+			retry := sameTarget && (id == "" || id == op.ID)
+			// A later start can change the active Harness without replacing the
+			// completed handoff. Compare registered runtimes so a restart of the
+			// same Harness still reuses the request and its native selection.
+			if retry && id == "" && op.Phase == "completed" {
+				retry = state.ActiveStart != nil && op.Target != nil && state.ActiveStart.Runtime == op.Target.Runtime
+			}
 			if requestID == "" {
 				// Replaying a failed target's ID only reads the old operation.
 				// A fresh ID asks the Controller to recheck it under If-Match.
-				if canReuseHandoff(state, target, subscription) {
-					requestID = state.Handoff.ID
+				if retry && state.TargetFailure == "" {
+					requestID = op.ID
 				} else {
 					requestID = uuid.NewString()
 				}
@@ -67,7 +76,18 @@ func workerRuntimeCmd(switchRuntime bool) *cobra.Command {
 			} else {
 				headers.Set("If-Match", etag)
 			}
-			resp, err = client.doWithHeaders(http.MethodPost, path, map[string]string{"request_id": requestID, "target_runtime": target, "target_subscription": subscription}, headers)
+			request := map[string]string{"request_id": requestID, "target_runtime": target, "target_subscription": subscription}
+			// A handoff started by another client may specify a native model
+			// and effort. Both are part of the Controller's retry identity.
+			if retry {
+				if op.NativeModel != "" {
+					request["nativeModel"] = op.NativeModel
+				}
+				if op.NativeEffort != "" {
+					request["nativeEffort"] = op.NativeEffort
+				}
+			}
+			resp, err = client.doWithHeaders(http.MethodPost, path, request, headers)
 			if err != nil {
 				return fmt.Errorf("handoff %s: %w", requestID, err)
 			}
@@ -90,15 +110,4 @@ func workerRuntimeCmd(switchRuntime bool) *cobra.Command {
 		return nil
 	}
 	return cmd
-}
-
-func canReuseHandoff(state service.WorkerRuntimeStatus, target, subscription string) bool {
-	op := state.Handoff
-	if op == nil || state.TargetFailure != "" || op.TargetRuntime != target || op.TargetSubscription != subscription {
-		return false
-	}
-	// A later start can change the active Harness without replacing the
-	// completed handoff. Compare registered runtimes so ordinary restarts
-	// of the same Harness still reuse the request.
-	return op.Phase != "completed" || (state.ActiveStart != nil && op.Target != nil && state.ActiveStart.Runtime == op.Target.Runtime)
 }

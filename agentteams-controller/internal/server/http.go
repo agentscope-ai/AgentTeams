@@ -494,6 +494,10 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// qwenpaw app). The dashboard renders a worker's conversation history
 	// for the caller's scoped workers; embedded mode only. ---
 	chatsh := NewChatsHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.ContainerPrefix)
+	publisher := &workerPublisher{deps: deps}
+	for _, method := range []string{"GET", "POST"} {
+		mux.Handle(method+" /api/v1/workers/{name}/publication", mw.Authenticate(publisher))
+	}
 	// L2 participation anchor (room level): the caller's own Matrix token
 	// → homeserver GET /joined_rooms (ListJoinedRooms takes the caller's
 	// token — membership is a property of the token's user, no admin

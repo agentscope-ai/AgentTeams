@@ -86,6 +86,15 @@ Validate public values at render time. Supported combinations:
 {{- fail (printf "gateway.higress.enabled=%t is inconsistent with gateway.provider=%q and gateway.mode=%q; expected %t" $actualHigressEnabled $gatewayProvider $gatewayMode $expectedHigressEnabled) -}}
 {{- end -}}
 
+{{- /* Higress Console adds oci:// when it creates a WasmPlugin. */ -}}
+{{- if $actualHigressEnabled -}}
+  {{- $console := index (.Values.higress | default dict) "higress-console" | default dict -}}
+  {{- $registry := ($console.pluginServer | default dict).imageRegistry | default "" | toString -}}
+  {{- if contains "://" $registry -}}
+    {{- fail "higress.higress-console.pluginServer.imageRegistry must be a registry host without a URL scheme (for example harbor.example.internal:5443). Higress Console adds oci:// automatically." -}}
+  {{- end -}}
+{{- end -}}
+
 {{- /* credential-provider sidecar: required for any cloud provider */ -}}
 {{- $needsSidecar := or (eq $gatewayProvider "ai-gateway") (eq $storageProvider "oss") -}}
 {{- if $needsSidecar -}}

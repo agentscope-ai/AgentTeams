@@ -49,6 +49,9 @@ const LabelWorkerSvcName = "agentteams.io/worker-svc-name"
 // same identity on the remote side.
 const LabelWorkerEdgeUUID = "agentteams.io/worker-edge-uuid"
 
+// WorkerAPIDomain keeps a published Worker awake without changing its pod spec.
+const WorkerAPIDomain = "agentteams.io/worker-api-domain"
+
 // AnnotationEdgeAppliedUUID tracks the UUID that was last used to issue
 // an SA token, used for rotation detection. When the current
 // LabelWorkerEdgeUUID differs from this annotation, the controller

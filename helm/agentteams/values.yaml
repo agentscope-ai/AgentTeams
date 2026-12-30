@@ -183,7 +183,7 @@ higress:
     # For air-gapped deployments mirror the Wasm artifacts separately from
     # container images. Existing WasmPlugins need a URL-only update (README).
     pluginServer:
-      imageRegistry: ""  # e.g. harbor.example.internal
+      imageRegistry: ""  # Host and optional port, e.g. harbor.example.internal:5443. Omit the URL scheme.
       imageNamespace: "" # e.g. mirror-plugins
     admin:
       password: ""   # leave empty — controller initializes via /system/init using credentials.adminPassword

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -261,7 +262,7 @@ func (h *WorkerMatrixHandler) Update(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, 200, map[string]any{"state": state, "etag": etag})
 }
 
-// filterPending hides settled digest notifications and deleted Task work.
+// filterPending hides settled controls and deleted Task work.
 // A task notification stays pending until its Task is settled; when the Task is
 // deleted first, the Worker runtime keeps re-reading work it can never
 // acknowledge. Only a definitive absence (task state backend and object store
@@ -274,6 +275,7 @@ func (h *WorkerMatrixHandler) filterPending(ctx context.Context, name string, st
 		return
 	}
 	kept := make([]string, 0, len(state.Pending))
+	hidden := make(map[string]bool)
 	for _, key := range state.Pending {
 		// One room event can have different work and receipts per Worker.
 		probeKey := name + "/" + key
@@ -285,10 +287,13 @@ func (h *WorkerMatrixHandler) filterPending(ctx context.Context, name string, st
 		}
 		if !verdict.(bool) {
 			kept = append(kept, key)
+		} else if len(state.GroupControls) != 0 {
+			hidden[key] = true
 		}
 	}
 	if len(kept) != len(state.Pending) {
 		state.Pending = kept
+		state.GroupControls = slices.DeleteFunc(state.GroupControls, func(key string) bool { return hidden[key] })
 	}
 }
 
@@ -298,8 +303,9 @@ func (h *WorkerMatrixHandler) probePending(ctx context.Context, name, key string
 		return false, pendingTaskRecheck
 	}
 	if input.Intent == "control" && input.Work == nil {
-		// Native evidence can change independently of the queue ETag.
-		return input.DigestReceiptID() != "", pendingTaskRecheck
+		// Receipts can change independently of the queue ETag.
+		pending, err := input.NeedsPending()
+		return err == nil && !pending, pendingTaskRecheck
 	}
 	if input.Work == nil || input.Work.Kind != "task" {
 		return false, pendingProbeTTL

@@ -101,30 +101,29 @@ func TestSwitchRuntimeCompletedHandoff(t *testing.T) {
 		explicit, reuse bool
 	}{
 		{"different Harness", "qwenpaw", false, false},
-		{"same Harness after restart", "codex", false, true},
+		{"same Harness after restart", "codex-chatgpt", false, true},
 		{"explicit retry after switch", "qwenpaw", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var posted string
+			var posted map[string]string
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
 					w.Header().Set("ETag", `"current"`)
 					fmt.Fprintf(w, `{"active_start":{"instance_id":"new","runtime":%q},
 						"handoff":{"id":"first","phase":"completed","target_runtime":"codex",
-						"target":{"instance_id":"old","runtime":"codex"}}}`, tc.active)
+						"target_subscription":"chatgpt","nativeModel":"gpt-5","nativeEffort":"low",
+						"target":{"instance_id":"old","runtime":"codex-chatgpt"}}}`, tc.active)
 					return
 				}
-				var req map[string]string
-				if r.Method != http.MethodPost || r.Header.Get("If-Match") != `"current"` || json.NewDecoder(r.Body).Decode(&req) != nil {
+				if r.Method != http.MethodPost || r.Header.Get("If-Match") != `"current"` || json.NewDecoder(r.Body).Decode(&posted) != nil {
 					t.Error("expected conditional handoff request")
 				}
-				posted = req["request_id"]
 				fmt.Fprint(w, `{}`)
 			}))
 			defer s.Close()
 			t.Setenv("AGENTTEAMS_CONTROLLER_URL", s.URL)
 			cmd := workerCmd()
-			args := []string{"switch-runtime", "--name", "alice", "--runtime", "codex"}
+			args := []string{"switch-runtime", "--name", "alice", "--runtime", "codex", "--subscription", "chatgpt"}
 			if tc.explicit {
 				args = append(args, "--request-id", "first")
 			}
@@ -132,8 +131,52 @@ func TestSwitchRuntimeCompletedHandoff(t *testing.T) {
 			if err := cmd.Execute(); err != nil {
 				t.Fatal(err)
 			}
-			if posted == "" || (posted == "first") != tc.reuse {
-				t.Fatalf("request_id=%q, want reuse=%v", posted, tc.reuse)
+			if id := posted["request_id"]; id == "" || (id == "first") != tc.reuse {
+				t.Errorf("request_id=%q, want reuse=%v", id, tc.reuse)
+			}
+			if tc.reuse {
+				if posted["nativeModel"] != "gpt-5" || posted["nativeEffort"] != "low" {
+					t.Errorf("lost native selection on retry: %v", posted)
+				}
+			} else if posted["nativeModel"] != "" || posted["nativeEffort"] != "" {
+				t.Errorf("inherited stale native selection: %v", posted)
+			}
+		})
+	}
+}
+
+func TestSwitchRuntimePreservesSelectionOnRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name, failure, explicit string
+		sameID, keepSelection   bool
+	}{
+		{"in progress", "", "", true, true},
+		{"failed target", "OOMKilled", "", false, true},
+		{"explicit replay", "OOMKilled", "old", true, true},
+		{"unrelated request", "OOMKilled", "other", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					w.Header().Set("ETag", `"current"`)
+					fmt.Fprintf(w, `{"handoff":{"id":"old","phase":"creating","target_runtime":"antigravity","target_subscription":"google-ai","nativeModel":"gemini-helium","nativeEffort":"low"},"target_failure":%q}`, tc.failure)
+					return
+				}
+				var req map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req["request_id"] == "" || (req["request_id"] == "old") != tc.sameID {
+					t.Errorf("unexpected retry: %v %v", req, err)
+				}
+				if (req["nativeModel"] == "gemini-helium" && req["nativeEffort"] == "low") != tc.keepSelection {
+					t.Errorf("wrong native selection: %v", req)
+				}
+				fmt.Fprint(w, "{}")
+			}))
+			defer s.Close()
+			t.Setenv("AGENTTEAMS_CONTROLLER_URL", s.URL)
+			cmd := workerCmd()
+			cmd.SetArgs([]string{"switch-runtime", "--name", "alice", "--runtime", "antigravity", "--subscription", "google-ai", "--request-id", tc.explicit})
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

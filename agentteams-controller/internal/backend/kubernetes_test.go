@@ -1203,9 +1203,9 @@ func TestPodReadyCondition(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			msg, ready := podReadyCondition(tc.conditions)
-			if msg != tc.wantMessage {
-				t.Errorf("message = %q, want %q", msg, tc.wantMessage)
+			condition, ready := podReadyCondition(tc.conditions)
+			if condition.Message != tc.wantMessage {
+				t.Errorf("message = %q, want %q", condition.Message, tc.wantMessage)
 			}
 			if ready != tc.wantReady {
 				t.Errorf("ready = %v, want %v", ready, tc.wantReady)

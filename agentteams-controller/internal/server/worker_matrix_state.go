@@ -262,7 +262,14 @@ func (h *WorkerMatrixHandler) Update(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, 200, map[string]any{"state": state, "etag": etag})
 }
 
-// filterPending hides settled controls and deleted Task work.
+// retirePending invalidates the dispatch verdict even if backfill needs the
+// entry as an insertion anchor or a concurrent index update prevents removal.
+func (h *WorkerMatrixHandler) retirePending(ctx context.Context, name string, start service.WorkerStart, key string) error {
+	h.probes.Remove(name + "/" + key)
+	return h.store.Retire(ctx, name, start, key)
+}
+
+// filterPending hides settled inbox entries and deleted Task work.
 // A task notification stays pending until its Task is settled; when the Task is
 // deleted first, the Worker runtime keeps re-reading work it can never
 // acknowledge. Only a definitive absence (task state backend and object store
@@ -300,29 +307,25 @@ func (h *WorkerMatrixHandler) filterPending(ctx context.Context, name string, st
 func (h *WorkerMatrixHandler) probePending(ctx context.Context, name, key string) (bool, time.Duration) {
 	input, err := h.store.Input(ctx, name, key)
 	if err != nil || input == nil {
-		return false, pendingTaskRecheck
-	}
-	if input.Intent == "control" && input.Work == nil {
-		// Receipts can change independently of the queue ETag.
-		pending, err := input.NeedsPending()
-		return err == nil && !pending, pendingTaskRecheck
+		return false, pendingRecheck
 	}
 	if input.Work == nil || input.Work.Kind != "task" {
-		return false, pendingProbeTTL
+		// Use the same evidence as retirement. Native receipt alone cannot
+		// settle message work, and unreadable execution stays visible.
+		pending, err := input.NeedsPending()
+		return err == nil && !pending, pendingRecheck
 	}
 	absent, err := h.taskAbsent(ctx, input.Work)
 	if err != nil || !absent {
-		return false, pendingTaskRecheck
+		return false, pendingRecheck
 	}
 	return true, pendingAbsentTTL
 }
 
 const (
-	// pendingProbeTTL covers immutable inputs that are not task work.
-	pendingProbeTTL = time.Hour
-	// pendingTaskRecheck bounds how long an existing Task is trusted before
-	// its pending entry is re-verified.
-	pendingTaskRecheck = 30 * time.Second
+	// Receipts, executions and Task existence can change on another
+	// Controller independently of the queue ETag.
+	pendingRecheck = 30 * time.Second
 	// pendingAbsentTTL bounds how long a deleted Task keeps its pending
 	// entry hidden. A settled entry is only re-probed when its Task
 	// reappears, which does not happen for one Task identity.

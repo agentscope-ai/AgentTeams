@@ -12,12 +12,25 @@ def obj(**fields):
     return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
 
-def append_reads(messages, reads, model_get):
+def workspace_read(outputs, task_id, args):
+    """Resolve only the current fixture's output, never access host paths."""
+    if not outputs or not isinstance(args, dict) or set(args) != {"path"} or not isinstance(args["path"], str):
+        return None
+    path = args["path"].removeprefix(f"/work/tasks/{task_id}/workspace/").removeprefix("./")
+    if path not in outputs:
+        return {"error": "File not found in the current output directory."}
+    return {"content": outputs[path]}
+
+
+def append_reads(messages, reads, model_get, turn=None):
     """Replay the actual function calls and public Controller results in order."""
     for read in reads:
         call = read["call"]
         fn = call["function"]
-        result = read["response"]
+        if read["args"]["action"] == "read":
+            result = workspace_read(turn["outputs"], turn["taskId"], read["args"]["arguments"])
+        else:
+            result = read["response"]
         if read["args"]["action"] == "get":
             result = model_get(read["args"], lambda _: read["response"])
         if os.getenv("AT_EVAL_BACKEND") == "dashscope":
@@ -30,12 +43,59 @@ def append_reads(messages, reads, model_get):
         messages.append(dict(role="tool", content=json.dumps(result, ensure_ascii=False), **link))
 
 
+def artifact_read(artifacts, args):
+    """Replay only exact, complete Controller responses for these small UTF-8 fixtures."""
+    candidates = [view for key, view in artifacts.items()
+                  if args.get("artifactId", key) == key
+                  and args.get("name", view["name"]) == view["name"]
+                  and args.get("version", view["version"]) == view["version"]
+                  and args.get("taskId") == view["taskId"]]
+    if len(candidates) != 1 or not (args.get("name") or args.get("artifactId")):
+        return None
+    view = candidates[0]
+    limit = args.get("limit", 32768)
+    if (args.get("offset", 0) != 0 or not 4 <= limit <= 32768
+            or view["truncated"] or len(view["text"].encode()) > limit):
+        return None
+    return view
+
+
+def read_batch(payload, result, read, chat):
+    """Follow one batch of independent artifact reads, never a mixed batch of writes."""
+    calls = result["message"].get("tool_calls") or []
+    if not calls or len(calls) > 2:
+        return result
+    responses = []
+    for call in calls:
+        try:
+            fn = call["function"]
+            args = json.loads(fn["arguments"]) if isinstance(fn["arguments"], str) else fn["arguments"]
+            if not isinstance(args, dict) or args.get("action") != "files_read":
+                return result
+            response = read(dict(function=dict(fn, arguments=args)))
+            if response is None:
+                return result
+            responses.append(dict(role="tool", tool_call_id=call["id"], content=json.dumps(response)))
+        except (KeyError, ValueError, TypeError):
+            return result
+    assistant = dict(role="assistant", content="", tool_calls=[
+        dict(id=c["id"], type="function", function=c["function"]) for c in calls])
+    next_result = chat(dict(payload, messages=[*payload["messages"], assistant, *responses]))
+    for field in ("prompt_eval_count", "eval_count"):
+        next_result[field] += result[field]
+    next_result["live_reads"] = calls
+    next_result["read_rounds"] = 1
+    return next_result
+
+
 def local_read(call, turn, groups, command, model_get):
     """Only expose the fixture result for the exact actor, operation and task."""
     fn = call["function"]
     name, args = fn["name"], fn["arguments"]
     if not isinstance(args, dict):
         return None
+    if name == "read":
+        return workspace_read(turn.get("outputs"), turn["taskId"], args)
     if groups:
         if name not in groups["GROUPS"]:
             return None
@@ -43,6 +103,9 @@ def local_read(call, turn, groups, command, model_get):
     elif name != "task":
         return None
     action = args.get("action")
+    if action == "files_read" and turn.get("artifacts") and args.get("team", "alpha") == "alpha":
+        command(args)
+        return artifact_read(turn["artifacts"], args)
     if (action not in turn["snapshots"] or args.get("taskId") != turn["taskId"]
             or args.get("team", "alpha") != "alpha"):
         return None
@@ -123,24 +186,36 @@ def main():
         else:
             payload["tools"] = [dict(type="function", function=dict(
                 name="task", description=schema["description"], parameters=schema["inputSchema"]))]
+    if native and turn.get("outputs"):
+        payload["tools"].append(dict(type="function", function=dict(
+            name="read", description="Read a local workspace file by absolute path or relative to outputDirectory.",
+            parameters=obj(path=string))))
     if turn.get("preparation"):
         if role != "worker":
             raise ValueError("Unexpected Worker receipt")
         payload["messages"][0]["content"] += "\n" + prepared_worker_context(root, turn["taskId"], turn["preparation"])
     follow = os.getenv("AT_EVAL_FOLLOW_READS")
-    if native and follow in {"1", "catalog"}:
+    if native and follow in {"1", "catalog", "workspace", "evidence"}:
         model_get = runpy.run_path(str(root / "mcp/common/task_context.py"))["model_get"]
-        append_reads(payload["messages"], turn.get("reads") or [], model_get)
+        append_reads(payload["messages"], turn.get("reads") or [], model_get, turn)
     start = time.monotonic()
     from task_model_backend import chat
     if native and turn.get("snapshots"):
         cli["command"].__globals__["shutil"] = SimpleNamespace(which=lambda key: key)
+        # Keep the status/catalog budget and allow one read per verified artifact.
+        payload["read_budget"] = 2 + len(turn.get("artifacts") or {})
         payload["read_fixture"] = lambda call: local_read(call, turn, groups, cli["command"], model_get)
     result = chat(payload)
+    if native and turn.get("artifacts") and os.getenv("AT_EVAL_BACKEND") == "dashscope":
+        cli["command"].__globals__["shutil"] = SimpleNamespace(which=lambda key: key)
+        result = read_batch(payload, result,
+                            lambda c: local_read(c, turn, groups, cli["command"], model_get), chat)
     metrics = dict(input_tokens=result["prompt_eval_count"], output_tokens=result["eval_count"],
                    elapsed_ms=round(1000 * (time.monotonic() - start)))
-    if "thread_fingerprint" in result:
+    if "live_reads" in result:
         metrics["live_reads"] = result["live_reads"]
+        metrics["read_rounds"] = result.get("read_rounds", len(result["live_reads"]))
+    if "thread_fingerprint" in result:
         metrics["thread_fingerprint"] = result["thread_fingerprint"]
     if native:
         # Keep the model's original choice for diagnosis, before canonical translation.
@@ -156,6 +231,12 @@ def main():
                 answer = json.loads(answer)
             if not isinstance(answer, dict):
                 raise ValueError("Invalid arguments")
+            if name == "read" and turn.get("outputs"):
+                if workspace_read(turn["outputs"], turn["taskId"], answer) is None:
+                    raise ValueError("Invalid workspace read")
+                metrics["read_args"] = dict(action=name, arguments=answer)
+                print(json.dumps(dict(metrics, args=dict(action=name))))
+                return
             if groups:
                 if name not in groups["GROUPS"] or ("action" in answer and
                         answer["action"] not in groups["GROUPS"][name][0]):
@@ -166,12 +247,12 @@ def main():
             if answer.get("taskId") != turn["taskId"]:
                 raise ValueError("Missing or incorrect task ID")
             cli["command"].__globals__["shutil"] = SimpleNamespace(which=lambda key: key)
-            if follow == "catalog" and answer.get("action") == "files_list":
+            if follow in {"catalog", "workspace", "evidence"} and answer.get("action") == "files_list":
                 if answer.get("team", "alpha") != "alpha":
                     raise ValueError("Incorrect team")
                 cli["command"](answer)
                 metrics["read_args"] = answer
-            elif answer.get("action") == "get" and follow in {"1", "catalog"}:
+            elif answer.get("action") == "get" and follow in {"1", "catalog", "workspace", "evidence"}:
                 if answer.get("team", "alpha") != "alpha":
                     raise ValueError("Incorrect team")
                 def validate(args):

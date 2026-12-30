@@ -25,6 +25,73 @@ class NativeRequestTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare(assets, "other", receipt)
 
+    def test_local_read_is_scoped_to_the_file_actually_materialized(self):
+        read = runpy.run_path(str(scripts / "task_model_turn.py"))["workspace_read"]
+        files = {"结果.txt": "19"}
+        for path in ("结果.txt", "./结果.txt", "/work/tasks/a/workspace/结果.txt"):
+            self.assertEqual(read(files, "a", {"path": path}), {"content": "19"})
+        for path in ("/work/tasks/b/workspace/结果.txt", "../结果.txt", "/etc/hosts", "missing"):
+            self.assertIn("error", read(files, "a", {"path": path}))
+        for args in ({}, {"path": 5}, {"path": "结果.txt", "other": "x"}):
+            self.assertIsNone(read(files, "a", args))
+
+    def test_workspace_read_distinguishes_local_output_from_public_catalog(self):
+        tools = runpy.run_path(str(scripts / "task_model_turn.py"))
+        turn = {"outputs": {"out.txt": "42"}, "taskId": "a", "snapshots": {"files_list": {"files": []}}}
+        args = {"path": "out.txt"}
+        call = {"id": "r1", "function": {"name": "read", "arguments": args}}
+        self.assertEqual(tools["local_read"](call, turn, None, self.fail, self.fail), {"content": "42"})
+        messages = []
+        history = [{"call": call, "args": {"action": "read", "arguments": args}}]
+        with patch.dict("os.environ", AT_EVAL_BACKEND="dashscope"):
+            tools["append_reads"](messages, history, self.fail, turn)
+        self.assertEqual(json.loads(messages[1]["content"]), {"content": "42"})
+        self.assertEqual(messages[1]["tool_call_id"], "r1")
+        self.assertEqual(turn["snapshots"]["files_list"], {"files": []})
+
+    def test_parallel_reads_link_exact_artifacts_and_count_usage_once(self):
+        tools = runpy.run_path(str(scripts / "task_model_turn.py"))
+        files = {key: dict(name="out", taskId=key, version="v", truncated=False, text=key)
+                 for key in ("a", "b")}
+        turn = {"taskId": "parent", "artifacts": files}
+        calls = [dict(id=key, function=dict(name="task", arguments=json.dumps(
+            dict(action="files_read", taskId=key, artifactId=key, version="v")))) for key in files]
+        initial = dict(message=dict(tool_calls=calls), prompt_eval_count=11, eval_count=2)
+        validated = []
+
+        def read(call):
+            return tools["local_read"](call, turn, None, validated.append, self.fail)
+
+        def chat(body):
+            messages = body["messages"]
+            self.assertEqual([m["role"] for m in messages], ["user", "assistant", "tool", "tool"])
+            for call, response in zip(messages[1]["tool_calls"], messages[2:]):
+                self.assertEqual(response["tool_call_id"], call["id"])
+                self.assertEqual(json.loads(response["content"]), files[call["id"]])
+            return dict(message={}, prompt_eval_count=19, eval_count=3)
+
+        payload = dict(messages=[dict(role="user", content="check")])
+        reply = tools["read_batch"](payload, initial, read, chat)
+        self.assertEqual([r["taskId"] for r in validated], ["a", "b"])
+        self.assertEqual(len(payload["messages"]), 1)
+        self.assertEqual(reply["live_reads"], calls)
+        self.assertEqual(reply["read_rounds"], 1)
+        self.assertEqual((reply["prompt_eval_count"], reply["eval_count"]), (30, 5))
+        for override in (dict(action="complete"), dict(version="x"), dict(taskId="a"),
+                         dict(team="other"), dict(offset=1), dict(limit=2)):
+            calls[1]["function"]["arguments"] = dict(
+                {"action": "files_read", "taskId": "b", "artifactId": "b"}, **override)
+            self.assertIs(tools["read_batch"](payload, initial, read, self.fail), initial)
+
+    def test_artifact_read_never_substitutes_an_ambiguous_or_partial_view(self):
+        read = runpy.run_path(str(scripts / "task_model_turn.py"))["artifact_read"]
+        view = dict(name="x", taskId="a", version="v", truncated=False, text="结果")
+        args = dict(taskId="a", name="x")
+        self.assertIsNone(read({"x": view, "y": view}, args))
+        self.assertIsNone(read({"x": dict(view, truncated=True)}, args))
+        self.assertIsNone(read({"x": view}, dict(args, limit=4)))
+        self.assertEqual(read({"x": view}, dict(args, limit=6)), view)
+
     def test_multiple_calls_are_recorded_without_dispatch(self):
         calls = [{"function": {"name": name, "arguments": "{}"}}
                  for name in ("task_status", "task_review")]

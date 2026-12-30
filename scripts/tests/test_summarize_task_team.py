@@ -32,6 +32,15 @@ class TeamLogTest(unittest.TestCase):
         results = bench["parse"](lines + ["--- FAIL: TestLocalModelTeam (2.30s)"])
         self.assertEqual(bench["compare"](results, results)["before"]["reported_usage"]["total_tokens"], 130)
 
+    def test_parallel_reads_share_one_inference_round(self):
+        lines = []
+        for name in bench["CASES"]:
+            lines += ['actor=lead-cr stage=ready {"input_tokens":22,"output_tokens":4,"live_reads":[{},{}],"read_rounds":1}',
+                      f'TEAM case={name} success=true input=22 output=4 calls=3 turns=2 elapsed_ms=50']
+        results = bench["parse"](lines + ["--- PASS: TestLocalModelTeam (2.30s)"])
+        totals = bench["compare"](results, results)["before"]["comparable_totals"]
+        self.assertEqual((totals["calls"], totals["total_tokens"]), (15, 130))
+
     def test_invalid_usage_is_not_a_score(self):
         with self.assertRaisesRegex(ValueError, "Inconsistent token"):
             bench["parse"](['actor=lead-cr stage=handoff {"input_tokens":99,"output_tokens":3}',

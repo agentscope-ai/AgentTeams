@@ -21,7 +21,7 @@ def call(name, **args):
 
 
 class CodexTurnTest(unittest.TestCase):
-    def run_turn(self, events, **data):
+    def run_turn(self, events, *, history=None, **data):
         server = Mock()
         server.stdin = io.StringIO()
         start = [
@@ -30,7 +30,7 @@ class CodexTurnTest(unittest.TestCase):
                 "id": 2,
                 "result": {
                     "model": "example",
-                    "thread": {"id": "new-thread", "turns": []},
+                    "thread": {"id": "new-thread", "turns": history or []},
                 },
             },
         ]
@@ -102,6 +102,29 @@ class CodexTurnTest(unittest.TestCase):
         self.assertEqual(
             result["message"]["tool_calls"], [call("task", action="submit", taskId="t")]
         )
+
+    def test_existing_thread_history_invalidates_the_trial(self):
+        with self.assertRaisesRegex(ValueError, "already has history"):
+            self.run_turn([], history=[{"id": "unrelated"}])
+
+    def test_read_budget_allows_status_and_two_artifacts_in_one_thread(self):
+        operations = ["get", "files_read", "files_read", "complete"]
+        events = [
+            dict(id=i, method="item/tool/call", params=dict(
+                tool="task", arguments=dict(action=op), turnId="turn"))
+            for i, op in enumerate(operations)
+        ] + [
+            notification("thread/tokenUsage/updated",
+                         tokenUsage=dict(total=dict(inputTokens=54, outputTokens=11))),
+            notification("turn/completed", turn=dict(status="interrupted")),
+        ]
+        fixture = Mock(side_effect=[{"task": {}}, {"text": "a"}, {"text": "b"}, None])
+        result, sent = self.run_turn(events, read_fixture=fixture, read_budget=4)
+        # The read callback is responsible for declining writes.
+        self.assertEqual(len(result["live_reads"]), 3)
+        self.assertEqual(result["message"]["tool_calls"], [call("task", action="complete")])
+        self.assertEqual([d["id"] for d in sent if "result" in d], [0, 1, 2])
+        self.assertEqual(result["prompt_eval_count"], 54)
 
     def test_snapshot_scope(self):
         fixture = dict(taskId="t", snapshots={"get": {"task": {"id": "t"}}})

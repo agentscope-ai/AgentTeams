@@ -20,13 +20,14 @@ def parse(lines):
                           "input": decision["input_tokens"], "output": decision["output_tokens"],
                           "action": decision.get("args", {}).get("action"),
                           "live_reads": decision.get("live_reads", []),
+                          "read_rounds": decision.get("read_rounds", len(decision.get("live_reads", []))),
                           "error": decision.get("error")})
         if "TEAM case=" in line:
             fields = dict(field.split("=", 1) for field in line.split("TEAM ", 1)[1].split())
             name = fields["case"]
             # Codex replies to requested reads within a single thread. The
             # token counts already cover the thread, including all reads.
-            count = sum(1 + len(t["live_reads"]) for t in turns)
+            count = sum(1 + t["read_rounds"] for t in turns)
             if name in cases or count != int(fields["turns"]):
                 raise ValueError("Duplicate or incomplete trial: " + name)
             cases[name] = {key: int(fields[key]) for key in ("input", "output", "calls", "elapsed_ms")}

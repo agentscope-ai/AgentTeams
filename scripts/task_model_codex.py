@@ -188,7 +188,8 @@ def chat(payload):
                     usage = a["tokenUsage"]["total"]
                 if method == "item/tool/call":
                     call = dict(function=dict(name=a["tool"], arguments=a["arguments"]))
-                    if not calls and len(reads) < 2 and payload.get("read_fixture"):
+                    if (not calls and payload.get("read_fixture")
+                            and len(reads) < payload.get("read_budget", 2)):
                         try:
                             result = payload["read_fixture"](call)
                         except (ValueError, KeyError, TypeError):

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,15 +50,23 @@ func TestLocalModelTeam(t *testing.T) {
 			}
 			h, store, leader, _ := taskPlanFixture(t)
 			mode := os.Getenv("AT_EVAL_FOLLOW_READS")
-			follow := mode == "1" || mode == "catalog"
+			evidence := mode == "evidence"
+			workspaceReads := mode == "workspace" || evidence
+			catalogReads := mode == "catalog" || workspaceReads
+			follow := mode == "1" || catalogReads
 			if follow && !native {
 				t.Fatal("read follow-ups require native function calls")
 			}
 			nativeReceipts := os.Getenv("AT_EVAL_PUBLIC_CONTEXT") == "native"
+			if workspaceReads && !nativeReceipts {
+				t.Fatal("workspace reads require native preparation")
+			}
 			if nativeReceipts && !native {
 				t.Fatal("native preparation requires native functions")
 			}
 			preparations := map[string]json.RawMessage{}
+			localFiles := map[string]map[string]string{}
+			verified := map[string]json.RawMessage{}
 			turn := func(role, actor, stage, id, question string) decision {
 				t.Helper()
 				snapshot := func(catalog bool) json.RawMessage {
@@ -84,13 +93,17 @@ func TestLocalModelTeam(t *testing.T) {
 				var available map[string]json.RawMessage
 				if follow && os.Getenv("AT_EVAL_BACKEND") == "codex" && stage != "produce" {
 					available = map[string]json.RawMessage{"get": snapshot(false)}
-					if mode == "catalog" {
+					if catalogReads {
 						available["files_list"] = snapshot(true)
 					}
 				}
+				var artifacts map[string]json.RawMessage
+				if evidence && stage == "ready" {
+					artifacts = verified
+				}
 				var reads []map[string]any
 				for {
-					data, err := json.Marshal(map[string]any{"preparation": preparations[id], "snapshots": available, "reads": reads, "role": role, "stage": stage, "taskId": id, "request": question})
+					data, err := json.Marshal(map[string]any{"artifacts": artifacts, "outputs": localFiles[id], "preparation": preparations[id], "snapshots": available, "reads": reads, "role": role, "stage": stage, "taskId": id, "request": question})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -101,18 +114,19 @@ func TestLocalModelTeam(t *testing.T) {
 						t.Fatalf("model %s: %v %s", actor, err, raw)
 					}
 					var reply struct {
-						Args      decision
-						LiveReads []json.RawMessage `json:"live_reads"`
-						ToolCalls []json.RawMessage `json:"tool_calls"`
-						ReadArgs  json.RawMessage   `json:"read_args"`
-						Error     string
-						In        int `json:"input_tokens"`
-						Out       int `json:"output_tokens"`
+						Args       decision
+						ReadRounds int               `json:"read_rounds"`
+						LiveReads  []json.RawMessage `json:"live_reads"`
+						ToolCalls  []json.RawMessage `json:"tool_calls"`
+						ReadArgs   json.RawMessage   `json:"read_args"`
+						Error      string
+						In         int `json:"input_tokens"`
+						Out        int `json:"output_tokens"`
 					}
 					if err := json.Unmarshal(raw, &reply); err != nil {
 						t.Fatal(err, string(raw))
 					}
-					inferences += 1 + len(reply.LiveReads)
+					inferences += 1 + reply.ReadRounds
 					calls += len(reply.LiveReads)
 					inputs += reply.In
 					outputs += reply.Out
@@ -120,8 +134,11 @@ func TestLocalModelTeam(t *testing.T) {
 					if reply.Error != "" {
 						t.Fatal(reply.Error)
 					}
-					catalog := mode == "catalog" && reply.Args.Action == "files_list"
-					if available != nil || !follow || (reply.Args.Action != "get" && !catalog) {
+					catalog := catalogReads && reply.Args.Action == "files_list"
+					local := workspaceReads && stage == "assignment" && reply.Args.Action == "read"
+					// A live batch has already consumed the follow-up. Do not replay
+					// a later decision without that batch in its conversation.
+					if available != nil || len(reply.LiveReads) > 0 || !follow || (reply.Args.Action != "get" && !catalog && !local) {
 						return reply.Args
 					}
 					// Limit only this experiment's inference spend. Never redirect the model
@@ -133,7 +150,11 @@ func TestLocalModelTeam(t *testing.T) {
 						t.Fatal("missing native read")
 					}
 					calls++
-					reads = append(reads, map[string]any{"call": reply.ToolCalls[0], "args": reply.ReadArgs, "response": snapshot(catalog)})
+					entry := map[string]any{"call": reply.ToolCalls[0], "args": reply.ReadArgs}
+					if !local {
+						entry["response"] = snapshot(catalog)
+					}
+					reads = append(reads, entry)
 				}
 			}
 			const root = "teams/alpha/shared/tasks/"
@@ -231,6 +252,11 @@ func TestLocalModelTeam(t *testing.T) {
 					}
 					names = append(names, name)
 					content := materializeModelOutput(t, name, result.Summary)
+					if workspaceReads {
+						// The only readable data is the file read back from this
+						// execution's temporary directory. Never open model paths.
+						localFiles[id] = map[string]string{name: content}
+					}
 					state := fmt.Sprintf("%s\nYour execution is in progress. Your output directory now contains %s with %q. No receipt yet.", question, name, content)
 					if publicContext {
 						// Give an isolated Worker its actual post-begin state. Local
@@ -269,6 +295,21 @@ func TestLocalModelTeam(t *testing.T) {
 				if native {
 					for _, file := range publicTaskCandidate(read(id)).Artifacts {
 						artifactIDs = append(artifactIDs, file.ArtifactID)
+						if evidence {
+							query := url.Values{"view": {"text"}, "artifactId": {file.ArtifactID}, "version": {file.Version}}
+							r := httptest.NewRequest("GET", "/api/v1/tasks/"+id+"/files?"+query.Encode(), nil)
+							r.SetPathValue("id", id)
+							w := httptest.NewRecorder()
+							h.GetTaskFiles(w, withCaller(r, leader))
+							var view struct {
+								TaskID, Version, Text string
+								Truncated             bool
+							}
+							if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &view) != nil || view.TaskID != id || view.Version != file.Version || view.Truncated || view.Text != result.Summary {
+								t.Fatal("accepted artifact verification failed", w.Code)
+							}
+							verified[file.ArtifactID] = json.RawMessage(w.Body.Bytes())
+						}
 					}
 				}
 				accepted = append(accepted, result.Summary)

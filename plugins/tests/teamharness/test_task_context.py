@@ -418,3 +418,67 @@ def test_continuation_keeps_supplements_and_similar_text():
     task.update(kind="execution", team="alpha", roomId="!work:test", spec="v1\nv2", title="A", summary="done")
     receipt["currentExecution"] = dict(task, spec="v1", title="a", summary="done ")
     assert context.model_context(receipt) == receipt
+
+
+def test_stalled_checks_cover_each_category_beyond_the_first_page():
+    nodes = [
+        dict(taskId=f"{prefix}-{i}", status=status)
+        for prefix, status, size in [("review", "submitted", 8), ("busy", "in_progress", 5),
+                                    ("queued", "planned", 4)] for i in range(size)
+    ]
+    original = copy.deepcopy(nodes)
+    for tick in range(3):
+        details = {"stalled": True, "sequence": tick + 2}
+        turn = scheduled_check(nodes, details=details)
+        view = context.model_context(turn["context"])
+        check = view["persistCheck"]
+        assert check["more"] and len(view["nodes"]) == context.NODE_PAGE_SIZE
+        assert check["inspectReview"] == [f"review-{i}" for i in range(8)][tick * 3:tick * 3 + 3]
+        for category, prefix, size in [("inspectExecution", "busy", 5), ("inspectDispatch", "queued", 4)]:
+            start = (tick % 2) * 3
+            assert set(check[category]) == {f"{prefix}-{i}" for i in range(start, min(size, start + 3))}
+        assert all(identity in turn["fact"] for identity in check["inspectReview"])
+        assert "humanApproval" in turn["fact"] and "retry_execution" not in turn["fact"]
+        assert scheduled_check(nodes, details=details) == turn
+    assert nodes == original
+
+
+def test_stall_rotation_resets_on_progress_and_ignores_untrusted_counters():
+    nodes = [dict(taskId=f"s{i}", status="submitted") for i in range(7)]
+    for details in ({"stalled": True, "sequence": n} for n in (None, "3", [], -10, 2.5)):
+        check = scheduled_check(nodes, details=details)["context"]["persistCheck"]
+        assert check["inspectReview"] == ["s0", "s1", "s2"]
+    stale = {"sequence": 3, "stalled": True, "statusDigest": "changed"}
+    nodes[0]["status"] = "completed"
+    check = scheduled_check(nodes, details=stale)["context"]["persistCheck"]
+    assert "stalled" not in check and check["inspectReview"] == ["s1", "s2", "s3"]
+
+
+def test_scheduled_projection_keeps_goal_recovery_and_limits_without_observer_hashes():
+    details = {"digest": "d" * 64, "done": 3, "total": 4, "sequence": 7, "stalled": True}
+    prepared = scheduled_check([dict(taskId="exec", status="assigned")],
+                               fingerprint="f" * 64, details=details, tokensUsed=1234,
+                               maxTokens=5678, deadline="2030-01-01T00:00:00Z")
+    snapshot = prepared["context"]
+    original = copy.deepcopy(snapshot)
+    view = context.model_context(snapshot)
+    assert view["persistCheck"]["inspectExecution"] == ["exec"]
+    assert view["persist"] == dict(delivery="d1", generation="g1", goal="Review", tokensUsed=1234,
+                                   maxTokens=5678, deadline="2030-01-01T00:00:00Z",
+                                   details=dict(done=3, total=4, sequence=7, stalled=True))
+    assert snapshot == original
+    public = dict(original)
+    public.pop("persistCheck")
+    assert context.model_context({"task": public})["task"]["persist"] == original["persist"]
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 4, 6, 7, 10, 32])
+def test_first_read_alone_eventually_visits_every_stalled_target(size):
+    nodes = [dict(taskId=f"s{i}", status="assigned") for i in range(size)]
+    first = set()
+    for i in range(3 * ((size + 2) // 3)):
+        check = scheduled_check(nodes, details={"stalled": True, "sequence": 2 + i})["context"]["persistCheck"]
+        targets = check["inspectExecution"]
+        assert 1 <= len(targets) <= 3 and len(targets) == len(set(targets))
+        first.add(targets[0])
+    assert first == {node["taskId"] for node in nodes}

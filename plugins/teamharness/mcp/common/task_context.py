@@ -133,6 +133,7 @@ def _persist_check(task):
         snapshot = json.dumps([[n.get("taskId"), n.get("status")] for n in nodes]).encode()
         stalled = details["statusDigest"] == hashlib.sha256(snapshot).hexdigest()
     checks = {"stalled": True} if stalled else {}
+    candidates = {}
     for node in nodes:
         status, identity = node.get("status"), node.get("taskId")
         if not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", identity):
@@ -153,10 +154,24 @@ def _persist_check(task):
                 continue
         else:
             continue
-        targets = checks.setdefault(category, [])
-        if len(targets) < 3:
-            targets.append(identity)
-        else:
+        candidates.setdefault(category, []).append(identity)
+
+    # The observer first marks a stall at sequence 2. Rotate each category
+    # independently on later wakes so a long wait for approval cannot hide
+    # other reviews. A redelivery of the same snapshot sees the same hints.
+    sequence = details.get("sequence")
+    page = max(0, sequence - 2) if stalled and isinstance(sequence, int) else 0
+    batch = 3
+    for category, targets in candidates.items():
+        pages = (len(targets) + batch - 1) // batch
+        cycle, index = divmod(page, pages)
+        start = index * batch
+        group = targets[start:start + batch]
+        # A serial caller may only inspect the first ID before its turn ends.
+        # Give each item that position on successive visits to its group.
+        first = cycle % len(group)
+        checks[category] = group[first:] + group[:first]
+        if pages > 1:
             checks["more"] = True
     return checks
 
@@ -387,6 +402,14 @@ def model_context(value, *, offset=0, limit=NODE_PAGE_SIZE):
             # Its entire preview is not an instruction for the next Worker.
             file.pop("preview", None)
     task = projected.get("task", projected)
+    # The observer alone consumes the CAS fingerprint and snapshot digests.
+    # Keep them in the receipt and public get, outside a scheduled prompt.
+    if "persistCheck" in task and task.get("kind") == "main" and isinstance(task.get("persist"), dict):
+        watch = task["persist"]
+        watch.pop("fingerprint", None)
+        if isinstance(watch.get("details"), dict):
+            watch["details"].pop("digest", None)
+            watch["details"].pop("statusDigest", None)
     # Room continuations contain both the pre-begin lookup and the
     # acknowledged execution. Keep recovery metadata and any changed text.
     prior = projected.get("currentExecution")

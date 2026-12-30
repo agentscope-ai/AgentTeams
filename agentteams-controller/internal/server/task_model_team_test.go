@@ -323,6 +323,7 @@ func TestLocalModelTeam(t *testing.T) {
 					}
 				}
 				var result decision
+				var submittedReport string
 				receipt := runWorkerSubmission(t, h, store, id, node.AssignedTo, true, func(prepared json.RawMessage) (string, string, taskSubmitRequest) {
 					if nativeReceipts {
 						preparations[id] = prepared
@@ -372,13 +373,24 @@ func TestLocalModelTeam(t *testing.T) {
 					if named {
 						submission = taskSubmitRequest{Summary: next.Summary, Report: next.Report, Status: next.Status, Handoff: next.Handoff}
 					}
+					submittedReport = submission.Report
+					if submittedReport == "" {
+						submittedReport = submission.Summary
+					}
 					return name, content, submission
 				})
 				if receipt == "" || read(id)["status"] != "completed" {
 					t.Fatal("missing accepted submission")
 				}
 				if native {
-					for _, file := range publicTaskCandidate(read(id)).Artifacts {
+					candidate := publicTaskCandidate(read(id))
+					if evidence {
+						// Reports are readable evidence, never extra deliverables.
+						// Compare against the submitted text, not the clipped model preview.
+						file := candidate.ReportFile
+						verified[file.ArtifactID] = modelArtifact(t, h, leader, id, file, submittedReport)
+					}
+					for _, file := range candidate.Artifacts {
 						artifactIDs = append(artifactIDs, file.ArtifactID)
 						if evidence {
 							verified[file.ArtifactID] = modelArtifact(t, h, leader, id, file, result.Summary)

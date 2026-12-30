@@ -63,11 +63,26 @@ def artifact_read(artifacts, args):
     if len(candidates) != 1 or not (args.get("name") or args.get("artifactId")):
         return None
     view = candidates[0]
-    limit = args.get("limit", 32768)
-    if (args.get("offset", 0) != 0 or not 4 <= limit <= 32768
-            or view["truncated"] or len(view["text"].encode()) > limit):
+    offset, limit = args.get("offset", 0), args.get("limit", 32768)
+    if (type(offset) is not int or type(limit) is not int or not 4 <= limit <= 32768
+            or view["truncated"] or (offset and not args.get("version"))):
         return None
-    return view
+    data = view["text"].encode()
+    if offset == 0 and len(data) <= limit:
+        return view
+    # Mirror GetTaskFiles byte ranges only on a verified complete snapshot.
+    # A versioned read at EOF succeeds with an empty page.
+    if (args.get("action") != "files_read" or view.get("nextOffset") != len(data)
+            or not 0 <= offset <= len(data)):
+        return None
+    try:
+        chunk = data[offset:offset + limit].decode()
+    except UnicodeDecodeError as exc:
+        if exc.reason != "unexpected end of data":
+            return None
+        chunk = data[offset:offset + exc.start].decode()
+    end = offset + len(chunk.encode())
+    return dict(view, text=chunk, nextOffset=end, truncated=end < len(data))
 
 
 def request_usage(result):
@@ -262,7 +277,12 @@ def main():
             prepare = prepared_worker_context
         else:
             raise ValueError("Unexpected task receipt")
-        payload["messages"][0]["content"] += "\n" + prepare(root, turn["taskId"], turn["preparation"])
+        context = prepare(root, turn["taskId"], turn["preparation"])
+        if native and os.getenv("AT_EVAL_PREPARED_ORDER") == "context-first":
+            # Reproduce hosts that inject the prepared record before the role skill.
+            payload["messages"][0]["content"] = "\n".join((prompt, context, instructions))
+        else:
+            payload["messages"][0]["content"] += "\n" + context
     follow = os.getenv("AT_EVAL_FOLLOW_READS")
     if native and follow in {"1", "catalog", "workspace", "evidence"}:
         bridge = runpy.run_path(str(root / "mcp/common/task_context.py"))

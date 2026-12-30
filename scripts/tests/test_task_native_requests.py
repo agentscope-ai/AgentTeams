@@ -1,8 +1,10 @@
+import io
 import json
 from pathlib import Path
 import runpy
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 scripts = Path(__file__).resolve().parents[1]
@@ -24,6 +26,34 @@ class NativeRequestTest(unittest.TestCase):
         self.assertNotIn("outputDirectory", receipt)
         with self.assertRaises(ValueError):
             prepare(assets, "other", receipt)
+
+    def test_prepared_order_changes_only_the_placement_of_the_role_skill(self):
+        runner = runpy.run_path(str(scripts / "task_model_turn.py"))
+        receipt = dict(task=dict(id="step", mainTaskId="parent", assignmentId="dispatch",
+                                 status="in_progress", assignedTo="editor", kind="execution"))
+        turn = dict(role="worker", taskId="step", request="Check the revised draft.",
+                    stage="assignment", preparation=receipt, outputs={"draft": "v2"})
+        seen = []
+
+        def capture(payload):
+            seen.append(payload)
+            return dict(message={}, prompt_eval_count=1, eval_count=1)
+
+        for order in ("context-first", "skill-first"):
+            with patch.dict("os.environ", AT_MODEL_ASSETS=str(assets), AT_LOCAL_MODEL="test",
+                            AT_EVAL_FUNCTIONS="single", AT_EVAL_PREPARED_ORDER=order), \
+                    patch.dict(sys.modules, task_model_backend=SimpleNamespace(chat=capture)), \
+                    patch.object(sys, "stdin", io.StringIO(json.dumps(turn))), \
+                    patch.object(sys, "stdout", io.StringIO()):
+                runner["main"]()
+        before, after = seen
+        context = runner["prepared_worker_context"](assets, "step", receipt)
+        early, late = [p["messages"][0].pop("content") for p in seen]
+        self.assertEqual(before, after)
+        self.assertEqual(early.count(context), 1)
+        self.assertTrue(late.endswith("\n" + context))
+        self.assertEqual(early.replace("\n" + context, ""), late.removesuffix("\n" + context))
+        self.assertLess(early.index(context), early.index("## Execute as Worker"))
 
     def test_local_read_is_scoped_to_the_file_actually_materialized(self):
         read = runpy.run_path(str(scripts / "task_model_turn.py"))["workspace_read"]
@@ -93,6 +123,20 @@ class NativeRequestTest(unittest.TestCase):
         self.assertIsNone(read({"x": dict(view, truncated=True)}, args))
         self.assertIsNone(read({"x": view}, dict(args, limit=4)))
         self.assertEqual(read({"x": view}, dict(args, limit=6)), view)
+
+    def test_verified_report_pages_use_versioned_utf8_offsets_including_eof(self):
+        read = runpy.run_path(str(scripts / "task_model_turn.py"))["artifact_read"]
+        view = dict(name="submission-report.md", taskId="step", text="结果", version="v",
+                    nextOffset=6, truncated=False)
+        args = dict(action="files_read", taskId="step", artifactId="report", limit=4)
+        files = {"report": view}
+        self.assertEqual(read(files, args), dict(view, text="结", nextOffset=3, truncated=True))
+        self.assertIsNone(read(files, dict(args, offset=3)))
+        for offset in (-1, 2, 7):
+            self.assertIsNone(read(files, dict(args, offset=offset, version="v")))
+        self.assertEqual(read(files, dict(args, offset=3, version="v")), dict(view, text="果"))
+        self.assertEqual(read(files, dict(args, offset=6, version="v")), dict(view, text=""))
+        self.assertEqual(view["text"], "结果")
 
     def test_multiple_calls_are_recorded_without_dispatch(self):
         calls = [{"function": {"name": name, "arguments": "{}"}}

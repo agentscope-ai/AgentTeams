@@ -29,6 +29,7 @@ func TestLocalModelTeam(t *testing.T) {
 		{"outage", "Of 20 seats, 8 are taken. How many are free? Separately, how many people are on the waiting list if 9 signed up yesterday and 5 today?", "12", "14", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			native := os.Getenv("AT_EVAL_FUNCTIONS") != ""
 			start := time.Now()
 			var inputs, outputs, calls, inferences int
 			defer func() {
@@ -37,6 +38,7 @@ func TestLocalModelTeam(t *testing.T) {
 			type decision struct {
 				Action, Report, Summary, Overview string
 				Nodes                             []taskPlanNode
+				Artifacts, Files                  []string
 			}
 			turn := func(role, actor, stage, id, question string) decision {
 				t.Helper()
@@ -80,7 +82,7 @@ func TestLocalModelTeam(t *testing.T) {
 			main["spec"] = goal
 			putTask(store, root+"main/meta.json", main)
 			handoff := roster + "The team has just received this new request. No steps exist yet. Customer: " + goal
-			if os.Getenv("AT_EVAL_SNAPSHOT") == "1" {
+			if native || os.Getenv("AT_EVAL_SNAPSHOT") == "1" {
 				record := read("main")
 				snapshot, err := json.Marshal(map[string]any{
 					"task_id": record["task_id"], "task_kind": record["task_kind"],
@@ -123,7 +125,7 @@ func TestLocalModelTeam(t *testing.T) {
 					t.Fatal("outage lost or duplicated assignments", err, len(entries))
 				}
 			}
-			var accepted, receipts []string
+			var accepted, receipts, artifactIDs []string
 			for idx, node := range planning.Nodes {
 				id := taskPlanExecutionID("alpha", "main", node.ID)
 				child := read(id)
@@ -154,6 +156,9 @@ func TestLocalModelTeam(t *testing.T) {
 					}
 					state := fmt.Sprintf("%s\nYour execution is in progress. Your output directory now contains output.txt with %q. No receipt yet.", question, string(content))
 					next := turn("worker", node.AssignedTo, "assignment", id, state)
+					if native && !reflect.DeepEqual(next.Files, []string{"output.txt"}) {
+						t.Fatal("submission did not select the produced file")
+					}
 					if next.Action != "submit" {
 						t.Fatal("missing submission")
 					}
@@ -163,6 +168,11 @@ func TestLocalModelTeam(t *testing.T) {
 				if receipt == "" || read(id)["status"] != "completed" {
 					t.Fatal("missing accepted submission")
 				}
+				if native {
+					for _, file := range publicTaskCandidate(read(id)).Artifacts {
+						artifactIDs = append(artifactIDs, file.ArtifactID)
+					}
+				}
 				accepted = append(accepted, result.Summary)
 				receipts = append(receipts, receipt)
 			}
@@ -170,12 +180,27 @@ func TestLocalModelTeam(t *testing.T) {
 			if ready["recipient"] != "lead-cr" {
 				t.Fatal("missing Leader notification")
 			}
-			report := turn("leader", "lead-cr", "ready", "main", fmt.Sprintf("%sCustomer: %s\nBoth steps are done. Accepted files: worker-cr/output.txt contains %q, second-cr/output.txt contains %q. No delivery yet.", roster, goal, accepted[0], accepted[1]))
+			delivery := fmt.Sprintf("%sCustomer: %s\nBoth steps are done. Accepted files: worker-cr/output.txt contains %q, second-cr/output.txt contains %q. No delivery yet.", roster, goal, accepted[0], accepted[1])
+			if native {
+				if len(artifactIDs) != 2 {
+					t.Fatal("missing artifacts")
+				}
+				delivery += fmt.Sprintf("\nMain task ID: main. Artifact IDs in file order: %s, %s.", artifactIDs[0], artifactIDs[1])
+			}
+			report := turn("leader", "lead-cr", "ready", "main", delivery)
 			if accepted[0] != tc.first || accepted[1] != tc.second || report.Action != "complete" || !strings.Contains(report.Report, tc.first) || !strings.Contains(report.Report, tc.second) {
 				t.Fatal("incorrect deliverable or final action")
 			}
 			calls++
-			w := callTaskCompleteWithOutputs(t, h, leader, report.Report)
+			var w *httptest.ResponseRecorder
+			if native {
+				if len(report.Artifacts) != 2 {
+					t.Fatal("incomplete artifact selection")
+				}
+				w = callTaskComplete(h, leader, report.Report, report.Artifacts...)
+			} else {
+				w = callTaskCompleteWithOutputs(t, h, leader, report.Report)
+			}
 			var final struct {
 				Task         taskResource
 				Notification taskNotificationStatus

@@ -5,6 +5,7 @@ from pathlib import Path
 import runpy
 import sys
 import time
+from types import SimpleNamespace
 
 
 def obj(**fields):
@@ -47,17 +48,54 @@ def main():
     payload = dict(model=os.environ["AT_LOCAL_MODEL"], stream=False, think=False,
                    messages=[dict(role="system", content=system), dict(role="user", content=message)],
                    format=wire, options=dict(num_ctx=20480, num_predict=512, temperature=0, seed=42))
+    mode = os.getenv("AT_EVAL_FUNCTIONS", "")
+    native = bool(mode) and turn["stage"] != "produce"
+    groups = None
+    if native:
+        if mode not in {"single", "grouped"}:
+            raise ValueError("Unknown function surface")
+        payload.pop("format")
+        payload["messages"][0]["content"] = prompt + "\n" + cli["role_instructions"](skill, role)
+        if mode == "grouped" and role == "leader":
+            groups = runpy.run_path(str(root / "mcp/common/task_groups.py"))
+            payload["tools"] = groups["functions"](cli)
+        else:
+            payload["tools"] = [dict(type="function", function=dict(
+                name="task", description=schema["description"], parameters=schema["inputSchema"]))]
     start = time.monotonic()
     from task_model_backend import chat
     result = chat(payload)
     metrics = dict(input_tokens=result["prompt_eval_count"], output_tokens=result["eval_count"],
                    elapsed_ms=round(1000 * (time.monotonic() - start)))
     try:
-        answer = json.loads(result["message"]["content"])
+        if native:
+            calls = result["message"].get("tool_calls") or []
+            if len(calls) != 1:
+                raise ValueError(f"Received {len(calls)} calls")
+            fn = calls[0]["function"]
+            name, answer = fn["name"], fn["arguments"]
+            if isinstance(answer, str):
+                answer = json.loads(answer)
+            if not isinstance(answer, dict):
+                raise ValueError("Invalid arguments")
+            if groups:
+                if name not in groups["GROUPS"] or ("action" in answer and
+                        answer["action"] not in groups["GROUPS"][name][0]):
+                    raise ValueError("Unknown tool or action")
+                answer = groups["canonical"](name, answer)
+            elif name != "task":
+                raise ValueError("Unknown tool")
+            if answer.get("taskId") != turn["taskId"]:
+                raise ValueError("Missing or incorrect task ID")
+            cli["command"].__globals__["shutil"] = SimpleNamespace(which=lambda key: key)
+            cli["command"](answer)
+        else:
+            answer = json.loads(result["message"]["content"])
         output = answer.pop("output", None)
         if output is not None:
             answer.update(summary=output)
-        answer["taskId"] = turn["taskId"]
+        if not native:
+            answer["taskId"] = turn["taskId"]
         if output is None and answer["action"] != "wait":
             if answer["action"] not in props["action"]["enum"]:
                 raise ValueError("unauthorized action")

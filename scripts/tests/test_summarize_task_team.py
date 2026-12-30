@@ -15,6 +15,15 @@ class TeamLogTest(unittest.TestCase):
         self.assertEqual(report["improvements"], ["lookup"])
         self.assertEqual(report["after"]["comparable_totals"]["input"], 120)
 
+        totals = report["after"]["comparable_totals"]
+        self.assertEqual(totals["total_tokens"], 130)
+        self.assertEqual(totals["by_actor"]["lead-cr"], {"input": 120, "output": 10})
+
+    def test_invalid_usage_is_not_a_score(self):
+        with self.assertRaisesRegex(ValueError, "Inconsistent token"):
+            bench["parse"](['actor=lead-cr stage=handoff {"input_tokens":99,"output_tokens":3}',
+                            'TEAM case=parallel success=true input=4 output=3 calls=1 turns=1 elapsed_ms=5'])
+
     def test_missing_evidence_is_not_a_score(self):
         with self.assertRaises(ValueError):
             bench["parse"]([])
@@ -24,6 +33,6 @@ class TeamLogTest(unittest.TestCase):
     def sample(self, passed):
         lines = []
         for name in bench["CASES"]:
-            lines += ['actor=lead-cr stage=handoff {"args":{"action":"plan"}}',
+            lines += ['actor=lead-cr stage=handoff {"input_tokens":120,"output_tokens":10,"args":{"action":"plan"}}',
                       f'TEAM case={name} success={str(name in passed).lower()} input=120 output=10 calls=1 turns=1 elapsed_ms=50']
         return bench["parse"](lines + ["--- FAIL: TestLocalModelTeam (2.30s)"])

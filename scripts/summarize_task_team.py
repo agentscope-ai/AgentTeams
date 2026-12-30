@@ -17,6 +17,7 @@ def parse(lines):
             actor, stage, raw = entry.groups()
             decision = json.loads(raw)
             turns.append({"actor": actor, "stage": stage,
+                          "input": decision["input_tokens"], "output": decision["output_tokens"],
                           "action": decision.get("args", {}).get("action"),
                           "error": decision.get("error")})
         if "TEAM case=" in line:
@@ -25,6 +26,8 @@ def parse(lines):
             if name in cases or len(turns) != int(fields["turns"]):
                 raise ValueError("Duplicate or incomplete trial: " + name)
             cases[name] = {key: int(fields[key]) for key in ("input", "output", "calls", "elapsed_ms")}
+            if any(sum(turn[k] for turn in turns) != cases[name][k] for k in ("input", "output")):
+                raise ValueError("Inconsistent token accounting: " + name)
             cases[name].update(success=fields["success"] == "true", turns=turns)
             turns = []
         if re.match(r"^--- (PASS|FAIL): TestLocalModelTeam ", line):
@@ -46,6 +49,15 @@ def compare(before, after):
                                   for field in ("input", "output", "calls", "elapsed_ms")} if complete else None,
             "cases": cases,
         }
+        if complete:
+            totals = result[version]["comparable_totals"]
+            totals["total_tokens"] = totals["input"] + totals["output"]
+            totals["by_actor"] = {}
+            for name in complete:
+                for turn in cases[name]["turns"]:
+                    usage = totals["by_actor"].setdefault(turn["actor"], {"input": 0, "output": 0})
+                    for key in usage:
+                        usage[key] += turn[key]
     return result
 
 

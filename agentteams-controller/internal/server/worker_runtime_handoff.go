@@ -21,6 +21,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
+func writeHandoffConflict(w http.ResponseWriter, worker string, op *service.WorkerHandoff, reason string) {
+	httputil.WriteJSON(w, http.StatusConflict, map[string]string{
+		"message": fmt.Sprintf("%s (request=%s phase=%s target=%s). Check with agt worker runtime-status --name %s",
+			reason, op.ID, op.Phase, op.TargetRuntime, worker),
+		"request_id": op.ID, "phase": op.Phase, "target_runtime": op.TargetRuntime,
+	})
+}
+
 // RuntimeHandoff records and reads the preflight shared by operator clients.
 // Readback works when the source is offline, including after Controller restart.
 func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Request) {
@@ -160,15 +168,11 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 	if op := current.Handoff; op != nil && (op.Phase != "completed" || op.ID == input.RequestID) {
 		if op.ID != input.RequestID || op.TargetRuntime != input.Target || op.HandoffSelection != selection {
 			if op.ID == input.RequestID || h.handoffTargetFailure(r.Context(), worker.Name, op) == "" {
-				hint := "agt worker runtime-status --name " + worker.Name
 				reason := "another handoff is already in progress"
 				if op.ID == input.RequestID {
 					reason = "handoff request ID already used with different settings"
 				}
-				httputil.WriteJSON(w, http.StatusConflict, map[string]string{
-					"message":    fmt.Sprintf("%s (request=%s phase=%s target=%s). Check with %s", reason, op.ID, op.Phase, op.TargetRuntime, hint),
-					"request_id": op.ID, "phase": op.Phase, "target_runtime": op.TargetRuntime,
-				})
+				writeHandoffConflict(w, worker.Name, op, reason)
 				return
 			}
 		} else {
@@ -210,11 +214,15 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 	instance := actual.InstanceID
 	if op := current.Handoff; op != nil && op.Phase != "completed" {
 		if absent || actual.HandoffLabel != op.TargetLabel() || !actual.MatchesRuntime(op.TargetRuntime) || (actual.Status != backend.StatusStopped && actual.Status != backend.StatusFailed) {
-			writeError(w, 409, "handoff target changed before replacement")
+			writeHandoffConflict(w, worker.Name, op, "handoff target changed before replacement")
 			return
 		}
 		if instance == "" {
 			instance = actual.TerminatedInstanceID
+			if instance == "" {
+				writeHandoffConflict(w, worker.Name, op, "cannot verify the failed target's start or termination")
+				return
+			}
 		}
 	}
 	if !absent && (instance == "" || runtime == "" || !backend.ValidProcessRuntime(runtime)) {

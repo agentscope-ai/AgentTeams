@@ -95,6 +95,43 @@ func TestSwitchRuntimeRetriesFailedTargetWithFreshRequest(t *testing.T) {
 	}
 }
 
+func TestSwitchRuntimePreservesSelectionOnRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name, failure, explicit string
+		sameID, keepSelection   bool
+	}{
+		{"in progress", "", "", true, true},
+		{"failed target", "OOMKilled", "", false, true},
+		{"explicit replay", "OOMKilled", "old", true, true},
+		{"unrelated request", "OOMKilled", "other", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					w.Header().Set("ETag", `"current"`)
+					fmt.Fprintf(w, `{"handoff":{"id":"old","phase":"creating","target_runtime":"antigravity","target_subscription":"google-ai","nativeModel":"gemini-helium","nativeEffort":"low"},"target_failure":%q}`, tc.failure)
+					return
+				}
+				var req map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req["request_id"] == "" || (req["request_id"] == "old") != tc.sameID {
+					t.Errorf("unexpected retry: %v %v", req, err)
+				}
+				if (req["nativeModel"] == "gemini-helium" && req["nativeEffort"] == "low") != tc.keepSelection {
+					t.Errorf("wrong native selection: %v", req)
+				}
+				fmt.Fprint(w, "{}")
+			}))
+			defer s.Close()
+			t.Setenv("AGENTTEAMS_CONTROLLER_URL", s.URL)
+			cmd := workerCmd()
+			cmd.SetArgs([]string{"switch-runtime", "--name", "alice", "--runtime", "antigravity", "--subscription", "google-ai", "--request-id", tc.explicit})
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestWorkerRuntimeStatusOnlyReadsCurrentOperation(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" {

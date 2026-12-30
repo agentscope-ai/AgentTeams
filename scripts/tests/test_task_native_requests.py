@@ -12,6 +12,19 @@ assets = scripts.parent / "plugins/teamharness"
 
 
 class NativeRequestTest(unittest.TestCase):
+    def test_native_preparation_projects_real_role_facts_without_mutating_receipt(self):
+        prepare = runpy.run_path(str(scripts / "task_model_turn.py"))["prepared_worker_context"]
+        task = dict(id="step", mainTaskId="parent", assignmentId="dispatch", status="in_progress",
+                    assignedTo="editor", kind="execution")
+        receipt = dict(task=task, generation=3, inputs=[])
+        result = prepare(assets, "step", receipt)
+        self.assertIn("Your assignment is acknowledged", result)
+        self.assertIn("/work/tasks/step/workspace", result)
+        self.assertNotIn('"generation"', result)
+        self.assertNotIn("outputDirectory", receipt)
+        with self.assertRaises(ValueError):
+            prepare(assets, "other", receipt)
+
     def test_multiple_calls_are_recorded_without_dispatch(self):
         calls = [{"function": {"name": name, "arguments": "{}"}}
                  for name in ("task_status", "task_review")]

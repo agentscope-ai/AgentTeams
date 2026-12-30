@@ -387,6 +387,17 @@ def model_context(value, *, offset=0, limit=NODE_PAGE_SIZE):
             # Its entire preview is not an instruction for the next Worker.
             file.pop("preview", None)
     task = projected.get("task", projected)
+    # Room continuations contain both the pre-begin lookup and the
+    # acknowledged execution. Keep recovery metadata and any changed text.
+    prior = projected.get("currentExecution")
+    identity = ("id", "mainTaskId", "assignmentId", "assignedTo", "roomId", "team")
+    if (isinstance(prior, dict) and task.get("kind") == prior.get("kind") == "execution"
+            and all(task.get(k) and task[k] == prior.get(k) for k in identity)):
+        # deepcopy preserves shared references in in-process adapters.
+        prior = projected["currentExecution"] = dict(prior)
+        for key in ("spec", "title", "summary"):
+            if isinstance(task.get(key), str) and task[key] == prior.get(key):
+                prior.pop(key)
     for main in (task, projected.get("mainTask") or {}):
         if main.get("kind") == "main" and main.get("nodes") and "nodeCount" not in main:
             _node_index(main, offset, limit)

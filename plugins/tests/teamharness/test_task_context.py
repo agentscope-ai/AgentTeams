@@ -380,3 +380,41 @@ def test_input_index_rechecks_only_current_preparation(tmp_path):
     assert context.input_index(data)[0]["path"] == str(source)
     source.unlink()
     assert not context.input_index(data)[0]["available"]
+
+
+def test_continuation_reuses_identical_execution_text_only_in_model_view():
+    _, receipt = assignment()
+    task = receipt["task"]
+    task.update(kind="execution", team="alpha", roomId="!work:test",
+                title="Approved task", spec="Human scope " * 256, summary="progress")
+    receipt["currentExecution"] = dict(task, status="assigned", executionGeneration="2",
+                                       recovery={"reviewToken": "current"})
+    original = copy.deepcopy(receipt)
+    view = context.model_context(receipt)
+    prior = view["currentExecution"]
+    assert "spec" not in prior and "summary" not in prior and "title" not in prior
+    assert prior["status"] == "assigned" and prior["id"] == task["id"]
+    assert prior["recovery"] == {"reviewToken": "current"}
+    assert prior["executionGeneration"] == "2"
+    assert view["task"] == task and original == receipt
+    assert context.model_context(view) == view
+    receipt["currentExecution"] = task
+    assert context.model_context(receipt)["task"] == task
+
+
+@pytest.mark.parametrize("key", ["id", "assignmentId", "assignedTo", "mainTaskId", "kind", "roomId", "team"])
+def test_continuation_keeps_text_when_identity_differs_or_is_incomplete(key):
+    _, receipt = assignment()
+    task = receipt["task"]
+    task.update(kind="execution", team="alpha", roomId="!work:test", spec="Keep this")
+    for prior in (dict(task, **{key: "other"}), {k: v for k, v in task.items() if k != key}):
+        receipt["currentExecution"] = prior
+        assert context.model_context(receipt)["currentExecution"] == prior
+
+
+def test_continuation_keeps_supplements_and_similar_text():
+    _, receipt = assignment()
+    task = receipt["task"]
+    task.update(kind="execution", team="alpha", roomId="!work:test", spec="v1\nv2", title="A", summary="done")
+    receipt["currentExecution"] = dict(task, spec="v1", title="a", summary="done ")
+    assert context.model_context(receipt) == receipt

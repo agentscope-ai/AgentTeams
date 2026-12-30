@@ -660,7 +660,7 @@ def test_task_room_context_reads_current_task_and_owned_execution_without_chat(b
         return {"taskId": "main", "teamId": "alpha", "executionTaskId": "leaf"}
     def call(arguments):
         calls.append(arguments)
-        task = {"id": arguments["taskId"], "roomId": "!task:test", "spec": "current requirement", "status": "in_progress",
+        task = {"id": arguments["taskId"], "roomId": "!task:test", "team": "alpha", "spec": "current requirement", "status": "in_progress",
                 "kind": "execution" if arguments["taskId"] == "leaf" else "main", "mainTaskId": "main",
                 "assignmentId": "dispatch", "assignedTo": "canonical-worker"}
         return {"task": task, **({"taskDirectory": "/shared/tasks/leaf", "outputDirectory": "/shared/tasks/leaf/workspace",
@@ -670,6 +670,11 @@ def test_task_room_context_reads_current_task_and_owned_execution_without_chat(b
     assert result["context"]["mainTask"]["id"] == "main"
     assert result["context"]["task"]["id"] == "leaf"
     assert result["context"]["currentExecution"]["id"] == "leaf"
+    public = bridge.invoke({"operation": "model_context", "context": result["context"]})
+    assert public["currentExecution"]["id"] == "leaf"
+    assert "spec" not in public["currentExecution"]
+    assert public["task"]["spec"] == public["mainTask"]["spec"] == "current requirement"
+    assert result["context"]["currentExecution"]["spec"] == "current requirement"
     assert result["context"]["outputDirectory"] == "/shared/tasks/leaf/workspace"
     assert result["execution"] == "leaf"
     # This public bridge result is passed to native runtimes as JSON, just

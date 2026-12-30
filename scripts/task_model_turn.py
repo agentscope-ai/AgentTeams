@@ -54,6 +54,18 @@ def local_read(call, turn, groups, command, model_get):
     return model_get(args, snapshot) if action == "get" else snapshot(args)
 
 
+def prepared_worker_context(root, task_id, receipt):
+    """Run the revision's native projection with a synthetic workspace mount."""
+    bridge = runpy.run_path(str(root / "mcp/common/task_context.py"))
+    directory = f"/work/tasks/{task_id}"
+    task = receipt["task"]
+    event = dict(task_id=task_id, main_task_id=task["mainTaskId"], delivery_id=task["assignmentId"])
+    context = dict(receipt, taskDirectory=directory, outputDirectory=directory + "/workspace",
+                   scratchDirectory=directory + "/scratch")
+    prepared = bridge["prepare"]("task_assigned", event, context)
+    return prepared["fact"] + "\n" + json.dumps(bridge["model_context"](prepared["context"]), ensure_ascii=False)
+
+
 def main():
     turn = json.load(sys.stdin)
     root = Path(os.environ["AT_MODEL_ASSETS"])
@@ -111,6 +123,10 @@ def main():
         else:
             payload["tools"] = [dict(type="function", function=dict(
                 name="task", description=schema["description"], parameters=schema["inputSchema"]))]
+    if turn.get("preparation"):
+        if role != "worker":
+            raise ValueError("Unexpected Worker receipt")
+        payload["messages"][0]["content"] += "\n" + prepared_worker_context(root, turn["taskId"], turn["preparation"])
     follow = os.getenv("AT_EVAL_FOLLOW_READS")
     if native and follow in {"1", "catalog"}:
         model_get = runpy.run_path(str(root / "mcp/common/task_context.py"))["model_get"]

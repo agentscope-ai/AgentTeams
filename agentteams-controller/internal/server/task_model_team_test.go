@@ -53,6 +53,11 @@ func TestLocalModelTeam(t *testing.T) {
 			if follow && !native {
 				t.Fatal("read follow-ups require native function calls")
 			}
+			nativeReceipts := os.Getenv("AT_EVAL_PUBLIC_CONTEXT") == "native"
+			if nativeReceipts && !native {
+				t.Fatal("native preparation requires native functions")
+			}
+			preparations := map[string]json.RawMessage{}
 			turn := func(role, actor, stage, id, question string) decision {
 				t.Helper()
 				snapshot := func(catalog bool) json.RawMessage {
@@ -85,7 +90,7 @@ func TestLocalModelTeam(t *testing.T) {
 				}
 				var reads []map[string]any
 				for {
-					data, err := json.Marshal(map[string]any{"snapshots": available, "reads": reads, "role": role, "stage": stage, "taskId": id, "request": question})
+					data, err := json.Marshal(map[string]any{"preparation": preparations[id], "snapshots": available, "reads": reads, "role": role, "stage": stage, "taskId": id, "request": question})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -146,7 +151,7 @@ func TestLocalModelTeam(t *testing.T) {
 			putTask(store, root+"main/meta.json", main)
 			handoff := roster + "The team has just received this new request. No steps exist yet. Customer: " + goal
 			receiptContext := os.Getenv("AT_EVAL_PUBLIC_CONTEXT") == "receipt"
-			publicContext := receiptContext || os.Getenv("AT_EVAL_PUBLIC_CONTEXT") == "1"
+			publicContext := nativeReceipts || receiptContext || os.Getenv("AT_EVAL_PUBLIC_CONTEXT") == "1"
 			if publicContext || os.Getenv("AT_EVAL_PUBLIC_HANDOFF") == "1" {
 				snapshot, err := json.Marshal(publicTaskResource("main", "alpha", read("main")))
 				if err != nil {
@@ -213,6 +218,9 @@ func TestLocalModelTeam(t *testing.T) {
 				}
 				var result decision
 				receipt := runWorkerSubmission(t, h, store, id, node.AssignedTo, true, func(prepared json.RawMessage) (string, string, taskSubmitRequest) {
+					if nativeReceipts {
+						preparations[id] = prepared
+					}
 					result = turn("worker", node.AssignedTo, "produce", id, question)
 					if result.Summary == "" {
 						t.Fatal("empty file")
@@ -232,7 +240,7 @@ func TestLocalModelTeam(t *testing.T) {
 							// The Worker already acquired its workspace. Keep the
 							// controller's real receipt separate from local outputs.
 							workspace["preparationReceipt"] = prepared
-						} else {
+						} else if !nativeReceipts {
 							workspace["task"] = publicTaskResource(id, "alpha", read(id))
 						}
 						snapshot, err := json.Marshal(workspace)

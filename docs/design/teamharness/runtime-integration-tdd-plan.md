@@ -64,23 +64,27 @@ TDD 目标：
   - `prompts/manager/AGENTS.md`
   - `prompts/manager/TOOLS.md`
   - `prompts/manager/HEARTBEAT.md`
+- Manager skills：
+  - `resource-management`
+  - `gateway-management`
 - Agent skills：
+  - `task-diagnosis`
   - `mcporter`
   - `find-skills`
 - Team skills：
-  - `organization`
+  - `repository-changes`
   - `communication`
   - `file-sharing`
   - `team-coordination`
-  - `project-management`
-  - `task-delegation`
-  - `task-execution`
+  - `task-management`
+  - `roomflow`
 - MCP tools：
   - `health`
   - `message`
   - `filesync`
-  - `projectflow`
-  - `taskflow`
+  - `roomflow`
+  - `artifact`
+  - `task`
 
 阶段 3 明确不包含：
 
@@ -98,7 +102,7 @@ TDD 目标：
 - Team prompt 能表达稳定团队协作契约，不包含实时成员、room、model、package version 或 secret。
 - Role prompt 能区分 leader、worker、remote member 的职责边界。
 - Team skills 覆盖组织关系、沟通、文件共享、任务推进等团队协作能力，并且按角色暴露。
-- MCP tools 覆盖 message、filesync、taskflow、projectflow 等团队操作，并有参数/权限/错误行为测试。
+- MCP tools 覆盖 message、filesync、artifact、task 等团队操作，并有参数/权限/错误行为测试。
 - `runtimehealth` 不属于 TeamHarness v0.1 plugin。runtime heartbeat diagnostics 留到 worker/runtime 阶段处理。
 - TeamHarness 基础包不声明顶层 hooks；后续 runtime adapter 阶段分别定义 adapter-specific behavior 和测试。
 - TeamHarness 基础包可以通过阶段 2 的 plugin CLI 安装。
@@ -197,7 +201,7 @@ AgentSpec package 更新不是独立于 runtime config polling 的另一套机�
 
 先写测试：
 
-- QwenPaw e2e 覆盖 runtime.yaml、TeamHarness context、filesync/taskflow、AgentSpec package 应用。
+- QwenPaw e2e 覆盖 runtime.yaml、TeamHarness context、filesync/task、AgentSpec package 应用。
 - Claude Code e2e 覆盖 remote adapter 安装和 TeamHarness 协议行为。
 - 现有 OpenClaw、CoPaw、Hermes 和 remote-mode 测试仍然通过。
 - QwenPaw e2e 必须使用 qwenpaw worker 镜像和真实 model，验证真实推理链路、插件注入、runtime.yaml 消费和 AgentSpec package 应用。

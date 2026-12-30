@@ -41,9 +41,9 @@ created by optional components.
 |---|---|---|
 | `agents/<name>/…` | Controller projection and Worker home mirror | `runtime/runtime.yaml` is the member contract (`agentteams-controller/internal/service/runtime_config.go`) |
 | `agents/<name>/credentials/matrix/password` | Controller | Controller-provisioned credential (`agentteams-controller/internal/service/deployer.go`) |
-| `shared/tasks/<id>/…`, `shared/projects/…` | TeamHarness task/project sync | `meta.json`, `spec.md`, `result.md`, workspace, reports (`plugins/teamharness/mcp/common/paths.py`) |
+| `shared/tasks/<id>/…`, `shared/projects/…` | Task storage and read-only project history | `meta.json`, `spec.md`, `result.md`, workspace, reports (`plugins/teamharness/mcp/common/paths.py`) |
 | `shared/knowledge/…` | Shared knowledge writers | TeamHarness resolves the read-only `global-shared/` alias using the configured global prefix (`plugins/teamharness/mcp/artifact/filesync.py`) |
-| `teams/<team>/shared/{tasks,projects,knowledge}/…` | Controller and team members | Team-scoped metadata and files |
+| `teams/<team>/shared/{tasks,projects,knowledge}/…` | Controller and team members | Team-scoped metadata and files. The `projects/` prefix holds historical records. |
 | `manager/…` | Manager | Selected files in Kubernetes and Aliyun modes (§1) |
 | `agentteams-config/{workers,teams,humans}/…`, `agentteams-config/packages/…` | Controller | Resource manifests and package archives (`agentteams-controller/internal/config/config.go`; `agentteams-controller/internal/executor/package.go`) |
 | `humans/<name>/files/…`, `.trash/`, `.uploads/`, `.control/…` | Controller human file API | `.control/` holds quota/trash/presign/lock state (`agentteams-controller/internal/server/human_files_handler.go`) |

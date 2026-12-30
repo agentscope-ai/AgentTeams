@@ -9,6 +9,31 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class ManagerRoomReadinessTests(unittest.TestCase):
+    def test_only_the_configured_joined_manager_is_ready(self):
+        script = """
+            source tests/lib/test-helpers.sh
+            exec_in_agent() { echo '{"ready":true}'; }
+            docker() { printf '%s\\n' "$MEMBERS"; }
+            sleep() { :; }
+            wait_for_manager_agent_ready 1 '!dm:test' test-token
+        """
+        for localpart, member, membership, ready in (
+            ('', '@teami:test', 'join', True),
+            ('manager', '@manager:test', 'join', True),
+            ('manager', '@teami:test', 'join', False),
+            ('', '@teami:test', 'invite', False),
+            ('', '@teami:test-other', 'join', False),
+        ):
+            with self.subTest(localpart=localpart, member=member, membership=membership):
+                members = {'chunk': [{'state_key': member, 'content': {'membership': membership}}]}
+                result = subprocess.run(['bash', '-c', script], cwd=ROOT, capture_output=True,
+                    text=True, env={**os.environ, 'TEST_MANAGER_LOCALPART': localpart,
+                        'TEST_MATRIX_DOMAIN': 'test', 'TEST_CONTROLLER_CONTAINER': 'controller',
+                        'TEST_AGENT_CONTAINER': 'agent', 'MEMBERS': json.dumps(members)})
+                self.assertEqual(result.returncode, 0 if ready else 1, result.stdout + result.stderr)
+
+
 class PublicTaskObservationTests(unittest.TestCase):
     def call(self, function, payload, manager="teami"):
         script = (ROOT / 'tests/test-26-qwenpaw-teamharness-plugin-mode.sh').read_text()

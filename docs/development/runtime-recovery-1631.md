@@ -106,8 +106,8 @@ real-model evidence retains its original exact source pins.
   A new checkpoint must verify that operation before recording more progress.
   Generic task metadata writes cannot forge/drop the execution record; Worker
   writes require the current process fence. Cancellation/reassignment wins.
-- Shared `taskflow.checkpoint_task`, authoritative execution merge, and
-  shared Python recovery client are present in both TeamHarness copies.
+- The runtime records execution checkpoints through the Controller using
+  `POST /api/v1/tasks/{id}/execution` and the shared recovery client.
 - The Controller-written current member role takes precedence over a stale
   container creation environment; legacy environments remain the fallback
   when the member role is absent. Tool payloads cannot override that identity.

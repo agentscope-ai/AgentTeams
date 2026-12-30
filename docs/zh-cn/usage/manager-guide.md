@@ -19,7 +19,7 @@ Manager 通过安装时设置的环境变量进行配置。安装脚本会生成
 | `AGENTTEAMS_DEFAULT_MODEL` | 否 | `qwen3.5-plus` | 默认模型 ID |
 | `AGENTTEAMS_MODEL_CONTEXT_WINDOW` | 否 | (模型默认) | 覆盖自定义模型的上下文窗口大小 |
 | `AGENTTEAMS_MODEL_MAX_TOKENS` | 否 | (模型默认) | 覆盖自定义模型的最大输出 Token 数 |
-| `AGENTTEAMS_MODEL_VISION` | 否 | (模型默认) | 覆盖自定义模型的多模态视觉能力（`true`/`false`）。仅模型不在内置预设表中时需要。 |
+| `AGENTTEAMS_MODEL_VISION` | 否 | `true` | 默认将图片交给运行时处理。纯文本端点可能拒绝图片请求，设为 `false` 可全局关闭图片输入。 |
 | `AGENTTEAMS_MODEL_REASONING` | 否 | (模型默认) | 覆盖自定义模型的推理能力（`true`/`false`）。仅模型不在内置预设表中时需要。 |
 | `AGENTTEAMS_ADMIN_USER` | 否 | `admin` | 人工管理员的 Matrix 用户名 |
 | `AGENTTEAMS_ADMIN_PASSWORD` | 否 | （自动生成） | 管理员密码（最少 8 位，MinIO 要求） |

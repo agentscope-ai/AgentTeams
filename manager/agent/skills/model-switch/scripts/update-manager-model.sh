@@ -111,13 +111,11 @@ if [ -n "${CTX_OVERRIDE:-}" ]; then
     CTX="${CTX_OVERRIDE}"
 fi
 
-# Resolve input modalities: only vision-capable models get "image"
-case "${MODEL_NAME}" in
-    gpt-5.4|gpt-5.3-codex|gpt-5-mini|gpt-5-nano|claude-opus-4-6|claude-sonnet-4-6|claude-haiku-4-5|qwen3.6-plus|qwen3.5-plus|kimi-k2.5)
-        INPUT='["text", "image"]' ;;
-    *)
-        INPUT='["text"]' ;;
-esac
+# Let the native runtime handle images unless explicitly disabled.
+INPUT='["text", "image"]'
+if [ "${AGENTTEAMS_MODEL_VISION:-}" = "false" ]; then
+    INPUT='["text"]'
+fi
 
 log "Updating Manager model: ${MODEL_NAME} (ctx=${CTX}, max=${MAX}, reasoning=${REASONING}, input=${INPUT})"
 

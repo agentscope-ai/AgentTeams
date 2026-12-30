@@ -523,7 +523,7 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 		if model == "" {
 			model = "gpt-6.3-astra"
 		}
-		desired.Model = &memberRuntimeConfigModel{ProviderID: "agentteams-gateway", Model: model, GatewayURL: "http://127.0.0.1:16487/v1", Input: []string{"text"}}
+		desired.Model = &memberRuntimeConfigModel{ProviderID: "agentteams-gateway", Model: model, GatewayURL: "http://127.0.0.1:16487/v1", Input: d.agentConfig.ResolveModelInput(model)}
 	}
 	if !backend.IsSubscription(runtime) && req.Spec.Model != "" && !isNativeConfigModel(req.Spec.Model) {
 		gatewayURL := strings.TrimSpace(req.AIGatewayURL)
@@ -546,6 +546,7 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 		desired.SubagentModel = &memberRuntimeConfigModel{
 			ProviderID: providerIDFromSpec(req.Spec.ModelProvider),
 			Model:      req.SubagentModel,
+			Input:      d.agentConfig.ResolveModelInput(req.SubagentModel),
 		}
 	}
 	if req.Spec.Package != "" {

@@ -430,8 +430,10 @@ func TestMultimodal_BuiltinVisionModel_GetsSupportsFlag(t *testing.T) {
 	}
 }
 
-func TestMultimodal_BuiltinTextOnlyModel_NoFlag(t *testing.T) {
+func TestMultimodal_ExplicitOptOut_NoFlag(t *testing.T) {
+	disabled := false
 	g := NewGenerator(Config{
+		ModelVision:     &disabled,
 		MatrixDomain:    "d",
 		MatrixServerURL: "http://m:8080",
 		AIGatewayURL:    "http://g:8080",
@@ -484,7 +486,7 @@ func TestMultimodal_CustomModelWithVisionOverride_GetsSupportsFlag(t *testing.T)
 	}
 }
 
-func TestMultimodal_CustomModelWithoutOverride_NoFlag(t *testing.T) {
+func TestMultimodal_CustomModelWithoutOverride(t *testing.T) {
 	g := NewGenerator(Config{
 		MatrixDomain:    "d",
 		MatrixServerURL: "http://m:8080",
@@ -502,8 +504,8 @@ func TestMultimodal_CustomModelWithoutOverride_NoFlag(t *testing.T) {
 	var config map[string]interface{}
 	json.Unmarshal(data, &config)
 	defaults := config["agents"].(map[string]interface{})["defaults"].(map[string]interface{})
-	if mm, ok := defaults["supports_multimodal"]; ok && mm == true {
-		t.Errorf("custom model without ModelVision override should not have supports_multimodal=true: got %v", mm)
+	if defaults["supports_multimodal"] != true || defaults["supports_image"] != true {
+		t.Error("custom models should accept images by default")
 	}
 }
 

@@ -496,7 +496,7 @@ func (g *Generator) applyChannelPolicy(matrixCfg map[string]interface{}, policy 
 // to re-derive them from the model name.
 func (g *Generator) ResolveModelInput(modelName string) []string {
 	if g == nil {
-		return nil
+		return defaultModelSpec(modelName).Input
 	}
 	return g.resolveModelSpec(modelName).Input
 }
@@ -530,38 +530,35 @@ func (g *Generator) resolveModelSpec(modelName string) ModelSpec {
 func defaultModelSpec(modelName string) ModelSpec {
 	type preset struct {
 		ctx, max int
-		vision   bool
 		reason   bool
 	}
 
 	presets := map[string]preset{
-		"gpt-5.3-codex":          {400000, 128000, true, true},
-		"gpt-5-mini":             {400000, 128000, true, true},
-		"gpt-5-nano":             {400000, 128000, true, true},
-		"claude-opus-4-6":        {1000000, 128000, true, true},
-		"claude-sonnet-4-6":      {1000000, 64000, true, true},
-		"claude-haiku-4-5":       {200000, 64000, true, true},
-		"qwen3.8-flash":          {1000000, 131072, true, true},
-		"qwen3.6-plus":           {200000, 64000, true, true},
-		"qwen3.5-plus":           {200000, 64000, true, true},
-		"deepseek-chat":          {256000, 128000, false, true},
-		"deepseek-reasoner":      {256000, 128000, false, true},
-		"kimi-k2.5":              {256000, 128000, true, true},
-		"glm-5":                  {200000, 128000, false, true},
-		"MiniMax-M2.7":           {200000, 128000, false, true},
-		"MiniMax-M2.7-highspeed": {200000, 128000, false, true},
-		"MiniMax-M2.5":           {200000, 128000, false, true},
+		"gpt-5.3-codex":          {400000, 128000, true},
+		"gpt-5-mini":             {400000, 128000, true},
+		"gpt-5-nano":             {400000, 128000, true},
+		"claude-opus-4-6":        {1000000, 128000, true},
+		"claude-sonnet-4-6":      {1000000, 64000, true},
+		"claude-haiku-4-5":       {200000, 64000, true},
+		"qwen3.8-flash":          {1000000, 131072, true},
+		"qwen3.6-plus":           {200000, 64000, true},
+		"qwen3.5-plus":           {200000, 64000, true},
+		"deepseek-chat":          {256000, 128000, true},
+		"deepseek-reasoner":      {256000, 128000, true},
+		"kimi-k2.5":              {256000, 128000, true},
+		"glm-5":                  {200000, 128000, true},
+		"MiniMax-M2.7":           {200000, 128000, true},
+		"MiniMax-M2.7-highspeed": {200000, 128000, true},
+		"MiniMax-M2.5":           {200000, 128000, true},
 	}
 
 	p, found := presets[modelName]
 	if !found {
-		p = preset{150000, 128000, false, true}
+		p = preset{150000, 128000, true}
 	}
 
-	input := []string{"text"}
-	if p.vision {
-		input = []string{"text", "image"}
-	}
+	// Forward images by default. Model names cannot predict endpoint capabilities.
+	input := []string{"text", "image"}
 
 	return ModelSpec{
 		ID:            modelName,

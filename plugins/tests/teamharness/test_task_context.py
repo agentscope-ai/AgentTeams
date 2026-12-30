@@ -42,6 +42,21 @@ def test_prepared_assignment_uses_backend_canonical_identity():
     assert "Prefer native file tools for simple reads and writes" in prepared["fact"]
 
 
+def test_worker_reminder_keeps_exception_paths_and_exact_evidence():
+    event, receipt = assignment()
+    receipt["task"]["spec"] = "Check report v2 against v1. Keep both."
+    receipt["inputs"] = [{"taskId": "source", "files": [
+        {"version": version, "name": "report", "artifactId": version}
+        for version in ("v1", "v2")]}]
+    original = copy.deepcopy(receipt)
+    prepared = context.prepare("task_assigned", event, receipt)
+    for cue in ("REVISION_NEEDED", "BLOCKED", "handoff", "nextTaskTitles",
+                "action=get", "Verify the receipt", "scratchDirectory"):
+        assert cue in prepared["fact"]
+    assert context.prepared_text(prepared).endswith(context.model_json(original))
+    assert receipt == original
+
+
 def test_task_without_project_accepts_nullable_storage_metadata():
     event, result = assignment()
     event["project_id"] = None  # Persisted planned-node metadata; no Project was selected.
@@ -281,6 +296,11 @@ def test_closure_requires_all_public_nodes_accepted():
     prepared = context.prepare("main_task_ready", event, result)
     assert prepared["completion"] == "main"
     assert prepared["context"]["acceptedResults"][0]["review"]["id"] == "r1"
+    assert "actual deliverables at their current versions" in prepared["fact"]
+    assert "use rework" in prepared["fact"]
+    assert "independent status and file reads" in prepared["fact"]
+    assert "dependent reads" in prepared["fact"]
+    assert "freshness or missing facts" in prepared["fact"]
     assert "final deliverable set" in prepared["fact"]
     assert "nodes[].artifacts[].artifactId" in prepared["fact"]
     assert "explicitly pass artifacts: [] for report-only delivery" in prepared["fact"]

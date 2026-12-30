@@ -263,27 +263,24 @@ def prepare(kind, event, result):
                 or not output.is_absolute() or not scratch.is_absolute()
                 or not output.resolve().is_relative_to(root.resolve()) or not scratch.resolve().is_relative_to(root.resolve())):
             raise ValueError("task begin receipt does not match this assignment")
-        return {"fact": "Your assignment is acknowledged and inputs are prepared. Do not repeat begin or download supplied inputs. "
-                        "Use the original request for context and produce only the deliverables assigned to your node. Upstream inputs contain summaries and verified file paths; read only the reports or files needed for your node. Do not load the whole history or repeat it in a handoff. Start work directly; do not send separate received, starting, or receipt messages. "
-                        "Use shortPath relative to outputDirectory where available. If a read fails, check the current input index "
-                        "and the exact localPath from this preparation; never reconstruct execution IDs or reuse old paths. "
-                        "Use the native task tool with action=get to recheck a missing input, never an MCP resource lookup. "
-                        "Prefer native file tools for simple reads and writes. Group independent reads and environment checks in one supported call. Reuse verified results for unchanged inputs. "
-                        "For visual checks, use bounded batches or a numbered overview, then inspect details at full resolution as needed. "
-                        "Keep required coverage and independent review. If a tool fails, check its diagnostic before retrying. "
-                        "Keep writes and actions requiring approval separate. "
-                        "Write each deliverable using the exact absolute outputDirectory below plus its filename. "
-                        + TASK_FILE_RULE + "Pass files as a JSON array of paths relative to outputDirectory. "
-                        "A room reply alone leaves this node open. Verify the submission receipt. "
-                        "Preserve partial work. Submit available evidence and limitations even if imperfect. "
-                        "When you cannot proceed safely, submit BLOCKED with the unresolved step and what can continue. "
-                        "Once you have produced and checked your deliverables, use the native Task tool to submit before ending your turn. For failed review or validation, submit REVISION_NEEDED; do not report SUCCESS merely because checking finished. Normal SUCCESS freezes this delivery and directly notifies ready downstream Workers; only exceptions or explicit approval gates go to the Leader. "
-                        "On success include handoff in the same submit: write one natural sentence in the conversation's language, "
-                        "using one concrete finding to invite the next action. If nextTaskTitles names one step, tailor it to that work. "
-                        "For parallel or uncertain steps, share a useful result without assuming who goes next. "
-                        "If this concludes the work, invite the Leader to review the outcome. "
-                        "Do not list past steps, repeat the summary, name or @ recipients, or send another message. "
-                        f"For a text-only result, call task submit with taskId={task_id}, your answer in summary and files=[].",
+        # The Worker skill carries the full submission, review and handoff
+        # protocol. Keep the receipt, workspace and actionable reminders here.
+        return {"fact": "Your assignment is acknowledged and inputs are prepared. Start directly without another ACK, begin, download or announcement. "
+                        "Use the original request as context. Produce only the deliverables assigned to your node. "
+                        "Use relevant upstream summaries and files, not the whole history. Prefer shortPath relative to outputDirectory. "
+                        "On failure inspect diagnostics and the current input index. Use exact localPath, never guessed or stale IDs or paths. "
+                        "Recheck missing inputs via native task action=get, not MCP resource lookup. "
+                        "Prefer native file tools for simple reads and writes. Group independent reads and environment checks in one turn when supported. "
+                        "Reuse unchanged evidence. For visual checks use bounded batches or a numbered overview, then full-resolution details as needed. "
+                        "Preserve coverage and independent review. Keep writes and approvals separate. "
+                        "Use the exact absolute outputDirectory plus filename. "
+                        + TASK_FILE_RULE + "After checking results, use the native Task tool to submit before ending your turn. Verify the receipt. "
+                        "Pass files as a JSON array of output-relative paths. Preserve partial evidence and limitations. "
+                        "Use REVISION_NEEDED for failed validation or review, BLOCKED when you cannot proceed safely, explaining the gap and what can continue. "
+                        "Successful submissions freeze outputs and notify ready successors automatically. Exceptions and approval gates go to your Leader. Include handoff in one natural sentence "
+                        "in the conversation's language. Invite the next action with one finding, tailored to nextTaskTitles if unambiguous "
+                        "or to Leader review if final. Avoid recaps, @ recipients and separate messages. "
+                        f"For text-only results use taskId={task_id}, summary and files=[].",
                 "context": result, "execution": task_id,
                 "ack": (task_id, root.resolve(), task["assignedTo"], task["assignmentId"])}
     if kind == "task_submitted":
@@ -344,7 +341,7 @@ def prepare(kind, event, result):
                     or not (delivered or reviewed)):
                 raise ValueError("accepted result identity or saved review changed")
             remaining.remove(child["id"])
-        return {"fact": persist_guidance(task) + "All execution steps have completed. If a required Human decision is outstanding, ask once and wait for the answer. Never treat silence as authorization. Verify coverage from the node summaries. Follow nextOffset with get on the main task until you have checked every page. A handoff records delivery, not prior Leader acceptance. When supported, group independent evidence reads in one turn. Recheck state for freshness or missing facts. For missing evidence, get the node's taskId for its requirements and detailed result, or use files_read with that taskId, artifactId and version. Do not reread unchanged evidence or rerun checks. When the Human's goal is met, call task complete with your final report, distinguishing recorded tests from your own review. Include the outcome, essential checks, limitations and a link when available. Check the original request before calling complete. For files the Human asked you to deliver in chat, pass the final deliverable set in artifacts using the exact nodes[].artifacts[].artifactId values. When accepted files exist, explicitly pass artifacts: [] for report-only delivery. Never promise attachments without selecting them. Exclude superseded intermediate versions, logs and test evidence unless requested. The task system returns the report and any selected files to the original Human conversation using the first dispatch identity. Do not send another message or poll.",
+        return {"fact": persist_guidance(task) + "All execution steps have completed. If a required Human decision is outstanding, ask once and wait for the answer. Never treat silence as authorization. Use summaries to map coverage. For content-dependent requirements, verify the actual deliverables at their current versions against the request. Status and summaries alone do not show file contents. Follow nextOffset with get on the main task until you have checked every page. A handoff records delivery, not prior Leader acceptance. Recheck state for freshness or missing facts. When you already know the targets, you can request independent status and file reads together as parallel tool calls in one response. Wait for results needed to identify dependent reads. For missing evidence, get the node's taskId for its requirements and detailed result, or use files_read with that taskId, artifactId and version. Reuse verified unchanged evidence without rerunning checks. For a defective accepted result, use rework with its execution taskId, submissionId, correction spec and note. When the Human's goal is met, call task complete with your final report, distinguishing recorded tests from your own review. Include the outcome, essential checks, limitations and a link when available. Check the original request before calling complete. For files the Human asked you to deliver in chat, pass the final deliverable set in artifacts using the exact nodes[].artifacts[].artifactId values. When accepted files exist, explicitly pass artifacts: [] for report-only delivery. Never promise attachments without selecting them. Exclude superseded intermediate versions, logs and test evidence unless requested. The task system returns the report and any selected files to the original Human conversation using the first dispatch identity. Do not send another message or poll.",
                 "context": task, "completion": task_id}
     raise ValueError("unsupported task preparation event")
 

@@ -85,7 +85,7 @@ type taskCheckpoint struct {
 }
 
 type TaskRecoveryHandler struct {
-	tasks  *TaskHandler
+	tasks    *TaskHandler
 	deps     ServerDeps
 	instance func(context.Context, *authpkg.CallerIdentity) (string, string, error)
 }
@@ -293,6 +293,12 @@ func (h *TaskRecoveryHandler) ListRecoverableTasks(w http.ResponseWriter, r *htt
 		httputil.WriteJSON(w, 200, map[string]any{"tasks": []any{}})
 		return
 	}
+	query := r.URL.Query()
+	taskID, team := query.Get("task_id"), query.Get("team")
+	if query.Has("task_id") && (!coordinationSafeID.MatchString(taskID) || !query.Has("team") || query.Get("leaderChecks") == "1") {
+		writeError(w, 400, "expected a task identity and team without leader checks")
+		return
+	}
 	instance, runtime, err := h.resolveInstance(r.Context(), caller, nil)
 	if err != nil {
 		writeError(w, 503, err.Error())
@@ -300,10 +306,10 @@ func (h *TaskRecoveryHandler) ListRecoverableTasks(w http.ResponseWriter, r *htt
 	}
 	var checks []leaderTaskCheck
 	var sink *[]leaderTaskCheck
-	if caller.Role == authpkg.RoleTeamLeader && r.URL.Query().Get("leaderChecks") == "1" {
+	if caller.Role == authpkg.RoleTeamLeader && query.Get("leaderChecks") == "1" {
 		sink = &checks
 	}
-	tasks, err := h.discoverTasks(r.Context(), caller, sink)
+	tasks, err := h.discoverTasks(r.Context(), caller, sink, taskID, team)
 	if err != nil {
 		writeError(w, 503, err.Error())
 		return
@@ -322,7 +328,7 @@ type taskRecoveryItem struct {
 }
 
 func (h *TaskRecoveryHandler) discoverRecoverableTasks(ctx context.Context, caller *authpkg.CallerIdentity) ([]taskRecoveryItem, error) {
-	return h.discoverTasks(ctx, caller, nil)
+	return h.discoverTasks(ctx, caller, nil, "", "")
 }
 
 type leaderTaskCheck struct {
@@ -376,7 +382,7 @@ func (h *TaskRecoveryHandler) leaderCheck(ctx context.Context, key string, task 
 	return nil
 }
 
-func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg.CallerIdentity, checks *[]leaderTaskCheck) ([]taskRecoveryItem, error) {
+func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg.CallerIdentity, checks *[]leaderTaskCheck, targetID, targetTeam string) ([]taskRecoveryItem, error) {
 	prefixes, aliases, err := h.tasks.taskMetaPrefixes(ctx)
 	if err != nil {
 		return nil, errors.New("task scopes unavailable")
@@ -391,9 +397,19 @@ func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg
 		if !callerMatchesStorageTeam(caller, team, aliases) {
 			continue
 		}
-		children, err := h.tasks.oss.ListObjects(ctx, prefix)
-		if err != nil {
-			return nil, errors.New("task discovery unavailable")
+		// A native hook already knows its task. Resolve only inside trusted
+		// prefixes and share all recovery, ownership and plan checks below.
+		var children []string
+		if targetID != "" {
+			if team != targetTeam {
+				continue
+			}
+			children = []string{targetID + "/"}
+		} else {
+			children, err = h.tasks.oss.ListObjects(ctx, prefix)
+			if err != nil {
+				return nil, errors.New("task discovery unavailable")
+			}
 		}
 		for _, child := range children {
 			key, ok := metaKeyFromListResult(prefix, child)

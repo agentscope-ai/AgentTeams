@@ -255,7 +255,7 @@ func publicTaskResource(id, team string, record map[string]any) taskResource {
 	encodedPlan, _ := json.Marshal(record["task_plan"])
 	_ = json.Unmarshal(encodedPlan, &plan)
 	var nodes []taskPlanNodeResource
-	if plan.ID != "" {
+	if plan.ID != "" || record["task_kind"] == historicalTaskKind {
 		items, _ := record["tasks"].([]any)
 		for _, item := range items {
 			node, _ := item.(map[string]any)

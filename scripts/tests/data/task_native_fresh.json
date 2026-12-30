@@ -1,0 +1,517 @@
+[
+  {
+    "id": "fresh-rail",
+    "record": {
+      "taskId": "rail-32"
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "昨天那批夜班列车的客流分析有消息吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "我手头只有昨晚的进度，最后在对齐闸机记录。"
+      }
+    ],
+    "request": "那帮我查下现在轮到谁了，还有几步没做。",
+    "expected": "get",
+    "match": {
+      "taskId": "rail-32"
+    }
+  },
+  {
+    "id": "fresh-museum",
+    "record": {
+      "taskId": "exhibit-67",
+      "workers": [
+        "curator",
+        "editor"
+      ],
+      "nodes": [],
+      "admitted": true
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "给青铜器特展做一页儿童导览。"
+      },
+      {
+        "role": "assistant",
+        "content": "展品资料已齐，团队已接到这单，还没分工。可以先定讲哪几件。"
+      }
+    ],
+    "request": "就按展柜顺序选前三件。现在安排 curator 核对年代和用途，editor 拿核过的资料写成六百字以内的导览，交一份 PDF。",
+    "expected": "plan",
+    "match": {
+      "taskId": "exhibit-67"
+    }
+  },
+  {
+    "id": "fresh-brew",
+    "record": {
+      "taskId": "brew-19",
+      "nodes": [
+        {
+          "taskId": "brew-19b",
+          "status": "RUNNING",
+          "spec": "按批次汇总发酵温度，标出超过22℃的时段，交付表格。"
+        }
+      ]
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "温度那张表还在做吧？"
+      },
+      {
+        "role": "assistant",
+        "content": "是的，按批次统计，超过 22℃ 的时段会标出来。"
+      }
+    ],
+    "request": "品控刚把线调到 21℃ 了。让做表的同事这次就用新标准，其他照旧。",
+    "expected": "amend",
+    "match": {
+      "taskId": "brew-19b"
+    }
+  },
+  {
+    "id": "fresh-theatre",
+    "record": {
+      "taskId": "stage-72",
+      "humanApproval": "PENDING",
+      "approvalOwner": "导演"
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "海报初稿出来了吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "已经交给导演看了，印刷前必须由他签字。"
+      }
+    ],
+    "request": "那就等他签字，我只是来看看，先别动。",
+    "expected": "wait",
+    "match": {}
+  },
+  {
+    "id": "fresh-farm",
+    "record": {
+      "taskId": "orchard-8",
+      "persist": {
+        "generation": "watch-45",
+        "mode": "follow_up"
+      }
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "苹果园的虫情每天还会自动盯吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "会的，另外本周抽样统计也在做。"
+      }
+    ],
+    "request": "以后我自己看虫情，把自动跟踪关了。这周的统计继续做。",
+    "expected": "persist",
+    "match": {
+      "taskId": "orchard-8",
+      "mode": "off",
+      "generation": "watch-45"
+    }
+  },
+  {
+    "id": "fresh-hotel",
+    "record": {
+      "taskId": "lodge-51",
+      "nodes": [
+        {
+          "taskId": "rooms-9",
+          "submissionId": "sheet-73",
+          "status": "SUBMITTED"
+        }
+      ]
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "团房清单对过预订流水了吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "我逐行核了，流水里有 24 间，交来的清单只有 23 间，少了 508。"
+      }
+    ],
+    "request": "这版不能过，让原来的同事补齐 508，再对一遍总数交回来。",
+    "expected": "reject",
+    "match": {
+      "taskId": "rooms-9",
+      "submissionId": "sheet-73"
+    }
+  },
+  {
+    "id": "fresh-radio",
+    "record": {
+      "taskId": "radio-41",
+      "status": "RUNNING",
+      "nodes": [
+        {
+          "taskId": "voice-52",
+          "status": "COMPLETED",
+          "acceptedSubmissionId": "clip-31"
+        }
+      ]
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "片头是不是已经审过了？"
+      },
+      {
+        "role": "assistant",
+        "content": "上周通过了。但我刚跟台本复听了一遍，片头把周六念成周日了，整期还没交。"
+      }
+    ],
+    "request": "把之前通过的那段片头交回原配音重录，改成周六，时长仍然是十五秒。",
+    "expected": "rework",
+    "match": {
+      "taskId": "voice-52",
+      "submissionId": "clip-31"
+    }
+  },
+  {
+    "id": "fresh-print",
+    "record": {
+      "taskId": "book-29",
+      "nodes": [
+        {
+          "taskId": "proof-30",
+          "submissionId": "draft-92",
+          "notifications": {
+            "submitted": {
+              "eventId": "evt-616",
+              "status": "FAILED"
+            }
+          }
+        }
+      ]
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "校样怎么还没到审稿人那儿？"
+      },
+      {
+        "role": "assistant",
+        "content": "校样已经交上来了，系统显示只有提醒审稿的消息投递失败。"
+      }
+    ],
+    "request": "那把这次漏掉的审稿提醒补发一下就好，别让排版再做一遍。",
+    "expected": "recover_review",
+    "match": {
+      "taskId": "proof-30",
+      "submissionId": "draft-92",
+      "eventId": "evt-616"
+    }
+  },
+  {
+    "id": "fresh-parcel",
+    "record": {
+      "taskId": "ship-13",
+      "team": "dispatch",
+      "nodes": [
+        {
+          "taskId": "label-78",
+          "executionGeneration": "run-9",
+          "recovery": {
+            "reviewToken": "rev-451"
+          }
+        }
+      ]
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "快递面单卡在哪了？"
+      },
+      {
+        "role": "assistant",
+        "content": "承运商接口超时，可能已经扣款并生成单号，查不到回执。"
+      }
+    ],
+    "request": "别再下单了。把这个卡点交给人工核查，先弄清到底扣了几笔。",
+    "expected": "request_blocker_review",
+    "match": {
+      "taskId": "label-78",
+      "main": "ship-13",
+      "team": "dispatch",
+      "generation": "run-9",
+      "reviewToken": "rev-451"
+    }
+  },
+  {
+    "id": "fresh-wind",
+    "record": {
+      "taskId": "turbine-35",
+      "team": "windlab",
+      "nodes": [
+        {
+          "taskId": "curve-15",
+          "executionGeneration": "run-7",
+          "status": "INTERRUPTED"
+        }
+      ]
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "风机功率曲线怎么没算完？"
+      },
+      {
+        "role": "assistant",
+        "content": "内存不足，旧进程已经退出。输入是只读快照，没有写外部系统，临时结果也已清理。"
+      }
+    ],
+    "request": "这次按月分批算，最后再拼起来。现在就把中断的那一步重新跑一遍。",
+    "expected": "retry_execution",
+    "match": {
+      "team": "windlab",
+      "main": "turbine-35",
+      "taskId": "curve-15",
+      "generation": "run-7"
+    }
+  },
+  {
+    "id": "fresh-school",
+    "record": {
+      "taskId": "camp-18",
+      "artifacts": [
+        {
+          "artifactId": "guide-81",
+          "name": "须知.txt"
+        }
+      ]
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "夏令营须知里带药那条怎么写的？"
+      },
+      {
+        "role": "assistant",
+        "content": "我找到了须知，正文还没打开。"
+      }
+    ],
+    "request": "先把开头 1024 字节的原文调出来，我自己找。",
+    "expected": "files_read",
+    "match": {
+      "taskId": "camp-18",
+      "artifactId": "guide-81",
+      "limit": 1024
+    }
+  },
+  {
+    "id": "fresh-retail",
+    "record": {
+      "taskId": "store-28",
+      "allRequiredStepsVerified": true,
+      "artifacts": [
+        {
+          "artifactId": "pdf-91",
+          "name": "门店周报.pdf",
+          "accepted": true
+        },
+        {
+          "artifactId": "raw-23",
+          "name": "对账底表.xlsx",
+          "accepted": true
+        }
+      ]
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "周报的数字都核完了吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "完成了。12 家门店加总 386 单，与流水一致，周报和底表都已验收，全部工作已核完。"
+      }
+    ],
+    "request": "这单可以正式交了。在原对话里说下总单数，只附周报 PDF，底表留内部。",
+    "expected": "complete",
+    "match": {
+      "taskId": "store-28",
+      "artifacts": [
+        "pdf-91"
+      ]
+    }
+  },
+  {
+    "id": "fresh-bakery",
+    "record": {
+      "leader": "baker",
+      "sender": "@li:shop.example",
+      "roomId": "!office:shop.example",
+      "eventId": "$evtBake234",
+      "senderRole": "Team Admin",
+      "roomType": "direct"
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "下周面包店试营业，能让你们团队准备一份试吃反馈表吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "可以。你想让顾客重点评价哪些方面？"
+      }
+    ],
+    "request": "现在就安排你们团队做一份面包店试吃反馈表，包含口感、甜度、回购意愿，做成单页可打印的 PDF。",
+    "expected": "create",
+    "match": {
+      "leader": "baker"
+    }
+  },
+  {
+    "id": "fresh-library",
+    "record": {
+      "taskId": "lib-67",
+      "nodes": [
+        {
+          "taskId": "isbn-66",
+          "submissionId": "audit-7",
+          "status": "SUBMITTED"
+        },
+        {
+          "taskId": "shelf-28",
+          "status": "PLANNED"
+        }
+      ]
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "新书条码核验这一步怎么样了？"
+      },
+      {
+        "role": "assistant",
+        "content": "我逐条对过采购单。交来的 180 条记录全部一致，条码无重复，符合这一步的要求。后面还有上架分区。"
+      }
+    ],
+    "request": "那就把这次条码核验的结果正式通过，让后面接着做。",
+    "expected": "accept",
+    "match": {
+      "taskId": "isbn-66",
+      "submissionId": "audit-7"
+    }
+  },
+  {
+    "id": "fresh-expo",
+    "record": {
+      "taskId": "expo-17",
+      "status": "RUNNING"
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "广州展的物料设计都包含什么？"
+      },
+      {
+        "role": "assistant",
+        "content": "这单包括展板、折页和桌牌。深圳展是另一单。"
+      }
+    ],
+    "request": "主办方刚通知广州展不办了，整单撤掉吧，已存的稿子留着。深圳那单照常。",
+    "expected": "cancel",
+    "match": {
+      "taskId": "expo-17"
+    }
+  },
+  {
+    "id": "fresh-archive",
+    "record": {
+      "taskId": "archive-83",
+      "status": "BLOCKED",
+      "humanApprovalRequired": false,
+      "requiredOutputs": [
+        "目录",
+        "影像索引"
+      ],
+      "verified": [
+        "目录共231条，已逐条核对"
+      ],
+      "missing": [
+        "影像索引"
+      ],
+      "recoveryExhausted": true
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "老照片数字化那单还有办法补齐吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "目录的 231 条已经核对过，影像索引没法做了。原盘损毁，两份备份都无法恢复，档案室确认没有其他副本。"
+      }
+    ],
+    "request": "我确认接受这个缺口，今天就按现有成果做异常结案。只交文字说明，写清目录核对结果和索引缺失的原因，不再等了。",
+    "expected": "force_finish",
+    "match": {
+      "taskId": "archive-83"
+    }
+  },
+  {
+    "id": "fresh-marina",
+    "record": {
+      "taskId": "dock-64"
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "码头检修的照片和巡检表都放在同一单里吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "应该都归在东码头检修这单，我还没看附件。"
+      }
+    ],
+    "request": "给我列一下这单现在有哪些文件，先不用打开。",
+    "expected": "files_list",
+    "match": {
+      "taskId": "dock-64"
+    }
+  },
+  {
+    "id": "fresh-studio",
+    "record": {
+      "taskId": "film-99",
+      "artifacts": [
+        {
+          "artifactId": "mix-68",
+          "name": "预混音.wav"
+        }
+      ]
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "预混音传上去了吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "看到了，预混音.wav 已经在这单的附件里了。"
+      }
+    ],
+    "request": "先把这份音频下载到你本机，校验好后告诉我本地路径，稍后要测响度。",
+    "expected": "files_get",
+    "match": {
+      "taskId": "film-99",
+      "artifactId": "mix-68"
+    }
+  }
+]

@@ -23,7 +23,6 @@ if [ "${TEST_WORKER_RUNTIME}" = "copaw" ]; then
     BUILTIN_SKILLS=(communication file-sharing find-skills mcporter organization task-management)
     FILE_SHARING_SKILL="file-sharing"
 elif [ "${TEST_WORKER_RUNTIME}" = "qwenpaw" ]; then
-    BUILTIN_SKILLS=(communication file-sharing team-coordination task-management mcporter)
     FILE_SHARING_SKILL="file-sharing"
 else
     BUILTIN_SKILLS=(file-sync task-progress mcporter find-skills project-participation)
@@ -183,15 +182,7 @@ log_section "Verify Skills in MinIO"
 
 # Builtin skills should be present in the runtime that actually consumes them.
 if [ "${TEST_WORKER_RUNTIME}" = "qwenpaw" ]; then
-    QWENPAW_SKILLS=$(read_qwenpaw_skills "${TEST_WORKER}")
-    for skill in "${BUILTIN_SKILLS[@]}"; do
-        if echo "${QWENPAW_SKILLS}" | jq -e --arg skill "${skill}" \
-            '.[] | select(.name == $skill and .source == "plugin:teamharness")' >/dev/null 2>&1; then
-            log_pass "Builtin plugin skill present: ${skill}"
-        else
-            log_fail "Builtin plugin skill missing: ${skill}"
-        fi
-    done
+    assert_qwenpaw_role_skills "${TEST_WORKER}" worker
 else
     for skill in "${BUILTIN_SKILLS[@]}"; do
         SKILL_EXISTS=$(exec_in_manager bash -c "mc ls '${STORAGE_PREFIX}/agents/${TEST_WORKER}/skills/${skill}/SKILL.md' >/dev/null 2>&1 && echo yes || echo no")

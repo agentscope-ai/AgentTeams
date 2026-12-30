@@ -472,6 +472,29 @@ read_qwenpaw_skills() {
         curl -sf http://127.0.0.1:8088/api/skills 2>/dev/null || printf '[]\n'
 }
 
+# Check the skills exposed by the running plugin against the role split in
+# plugins/teamharness/plugin.yaml. Ignore unrelated user-installed skills.
+assert_qwenpaw_role_skills() {
+    local agent="$1" role="$2" skills actual expected
+    skills=$(read_qwenpaw_skills "${agent}")
+    expected="communication,file-sharing,find-skills,mcporter,repository-changes,task-management"
+    case "${role}" in
+        leader) expected="${expected},roomflow,task-diagnosis,team-coordination" ;;
+        worker) ;;
+        *) log_fail "Unknown QwenPaw test role: ${role}"; return ;;
+    esac
+    actual=$(jq -r '[.[] | select(.source == "plugin:teamharness") | .name] | sort | join(",")' <<<"${skills}")
+    expected=$(jq -nr --arg names "${expected}" '$names | split(",") | sort | join(",")')
+    assert_eq "${expected}" "${actual}" "${agent} exposes TeamHarness skills for ${role}"
+    if [ "${3:-}" = "without-workerflow" ]; then
+        if jq -e 'all(.[]; .source != "plugin:workerflow")' <<<"${skills}" >/dev/null; then
+            log_pass "${agent} excludes optional WorkerFlow skills"
+        else
+            log_fail "${agent} unexpectedly exposes WorkerFlow skills"
+        fi
+    fi
+}
+
 # wait_qwenpaw_api_matches <agent_name> <path> <jq_filter> [timeout_seconds]
 # Waits for the running QwenPaw app to expose reconciled public API state.
 wait_qwenpaw_api_matches() {

@@ -84,7 +84,8 @@ func (h *TaskHandler) listMainTasks(ctx context.Context, prefixes []string, acce
 			}
 		}
 		for id, main := range records {
-			if coordinationString(main, "task_kind") != "main" {
+			history := main["task_kind"] == historicalTaskKind
+			if !history && coordinationString(main, "task_kind") != "main" {
 				continue
 			}
 			add := func(record map[string]any, parent string) {
@@ -114,6 +115,10 @@ func (h *TaskHandler) listMainTasks(ctx context.Context, prefixes []string, acce
 				}
 				if parent == "" {
 					row.Views = taskWorkbenchHints(main)
+					if history {
+						row.LegacyStatus = coordinationString(main, "legacy_status")
+						row.LegacyProjectID = coordinationString(main, "legacy_project_id")
+					}
 				}
 				if watch := persistView(main); parent == "" && watch != nil {
 					row.Status = taskPublicStatus(main)
@@ -133,6 +138,11 @@ func (h *TaskHandler) listMainTasks(ctx context.Context, prefixes []string, acce
 				tasks = append(tasks, row)
 			}
 			add(main, "")
+			// Historic node IDs were project-local. Never join a snapshot
+			// to a live execution that happens to share the same ID.
+			if history {
+				continue
+			}
 			nodes, _ := main["tasks"].([]any)
 			for _, item := range nodes {
 				node, _ := item.(map[string]any)

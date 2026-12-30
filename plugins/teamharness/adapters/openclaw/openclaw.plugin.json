@@ -4,6 +4,6 @@
   "version": "0.1.0",
   "description": "Native binding to the common Task CLI/API and prepared Task inputs.",
   "activation": { "onStartup": true },
-  "contracts": { "tools": ["task"] },
-  "configSchema": { "type": "object", "properties": { "team": { "type": "string" } }, "additionalProperties": false }
+  "contracts": { "tools": ["task", "task_create", "task_status", "task_plan", "task_review", "task_recovery", "task_persist", "task_files", "task_finish"] },
+  "configSchema": { "type": "object", "properties": { "team": { "type": "string" }, "leaderTaskTools": { "type": "string", "enum": ["single", "grouped"] } }, "additionalProperties": false }
 }

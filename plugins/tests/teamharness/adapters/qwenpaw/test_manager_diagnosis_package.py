@@ -82,7 +82,11 @@ if sys.argv[1:2] == ['build'] or sys.argv[1:3] == ['buildx', 'build']:
         assert (skills / 'repository-changes/SKILL.md').read_bytes() == (public / 'skills/team/repository-changes/SKILL.md').read_bytes()
     for template in ['worker-agent', 'hermes-worker-agent', 'openhuman-worker-agent', 'copaw-worker-agent']:
         skills = Path('agentteams-controller/agent') / template / 'skills'
-        assert (skills / 'task-management/SKILL.md').read_bytes() == (public / 'skills/team/task-management/SKILL.md').read_bytes()
+        task = (skills / 'task-management/SKILL.md').read_text()
+        assert '## Execute as Worker' in task and '## Review as Leader' not in task
+        assert '## Manager intake' not in task and '## Read artifacts' in task
+        manager = (root / 'task-management/SKILL.md').read_text()
+        assert '## Manager intake' in manager and '## Execute as Worker' not in manager
         for retired in ['task-progress', 'project-participation', 'task-execution', 'task-delegation']:
             assert not (skills / retired).exists()
     assert (leader / 'AGENTS.md').read_bytes() == (public / 'prompts/agent/leader.md').read_bytes()
@@ -92,6 +96,11 @@ if sys.argv[1:2] == ['build'] or sys.argv[1:3] == ['buildx', 'build']:
         'agent': ['task-diagnosis', 'mcporter', 'find-skills'],
     }.items():
         for name in names:
+            if name == 'task-management':
+                task = (leader / 'skills' / name / 'SKILL.md').read_text()
+                assert '## Review as Leader' in task and '## Execute as Worker' not in task
+                assert '## Leader intake' in task and '### Team routing' not in task
+                continue
             assert (leader / 'skills' / name / 'SKILL.md').read_bytes() == (public / 'skills' / group / name / 'SKILL.md').read_bytes()
     assert b'External work starts as a Project.' not in (leader / 'AGENTS.md').read_bytes()
     for template in ['worker-agent', 'hermes-worker-agent', 'copaw-worker-agent']:

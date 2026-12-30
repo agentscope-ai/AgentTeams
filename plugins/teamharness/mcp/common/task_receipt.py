@@ -210,7 +210,9 @@ def creation_coverage_context(sources: list[dict], registered: set[str]) -> str:
 
 def prepared_submission_id(arguments: dict, review: list | tuple | None) -> str:
     if not isinstance(review, (list, tuple)) or len(review) != 2:
-        raise ValueError("no prepared candidate in the current Task review")
+        raise ValueError("no prepared candidate in the current Task review. Only pending candidates use accept or reject. "
+                         "For a defect in an accepted result, use rework with its execution taskId, submissionId, "
+                         "spec for the correction and note for the reason.")
     task_id, submission_id = review
     if arguments.get("taskId") != task_id:
         raise ValueError(f"review the prepared candidate for Task {task_id}")

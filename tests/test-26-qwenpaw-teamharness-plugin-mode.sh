@@ -1046,41 +1046,6 @@ for container in "${LEADER_CONTAINER}" "${WORKER_CONTAINER}"; do
     fi
 done
 
-_workspace_skill_check() {
-    local container="$1"
-    local required_teamharness="$2"
-    local required_workerflow="$3"
-    docker exec -i \
-        -e TEST_REQUIRED_TEAMHARNESS="${required_teamharness}" \
-        -e TEST_REQUIRED_WORKERFLOW="${required_workerflow}" \
-        "${container}" \
-        /opt/venv/qwenpaw/bin/python - <<'PY' 2>/dev/null | tail -n 1
-import json
-import os
-from urllib.request import urlopen
-
-with urlopen("http://127.0.0.1:8088/api/skills") as response:
-    skills = {item["name"]: item for item in json.load(response)}
-
-required_teamharness = [item for item in os.environ["TEST_REQUIRED_TEAMHARNESS"].split(",") if item]
-required_workerflow = [item for item in os.environ["TEST_REQUIRED_WORKERFLOW"].split(",") if item]
-missing = [
-    name for name in required_teamharness
-    if skills.get(name, {}).get("source") != "plugin:teamharness"
-]
-missing.extend(
-    name for name in required_workerflow
-    if skills.get(name, {}).get("source") != "plugin:workerflow"
-)
-problems = []
-if missing:
-    problems.append("missing:" + ",".join(missing))
-if not required_workerflow and any(item.get("source") == "plugin:workerflow" for item in skills.values()):
-    problems.append("unexpected:workerflow")
-print("ok" if not problems else ";".join(problems))
-PY
-}
-
 _workspace_runtime_projection_check() {
     local container="$1"
     local workspace="$2"
@@ -1153,17 +1118,8 @@ assert_eq "ok" "${LEADER_RUNTIME_PROJECTION_CHECK}" "Leader applies controller m
 WORKER_RUNTIME_PROJECTION_CHECK=$(_workspace_runtime_projection_check "${WORKER_CONTAINER}" "${WORKER_DEFAULT_WS}")
 assert_eq "ok" "${WORKER_RUNTIME_PROJECTION_CHECK}" "Worker applies controller model and MCP config"
 
-LEADER_SKILL_CHECK=$(_workspace_skill_check \
-    "${LEADER_CONTAINER}" \
-    "communication,file-sharing,team-coordination,task-management,mcporter" \
-    "")
-assert_eq "ok" "${LEADER_SKILL_CHECK}" "Leader API exposes TeamHarness skills without optional WorkerFlow"
-
-WORKER_SKILL_CHECK=$(_workspace_skill_check \
-    "${WORKER_CONTAINER}" \
-    "communication,file-sharing,team-coordination,task-management,mcporter" \
-    "")
-assert_eq "ok" "${WORKER_SKILL_CHECK}" "Worker API exposes TeamHarness skills without optional WorkerFlow"
+assert_qwenpaw_role_skills "${TEST_LEADER}" leader without-workerflow
+assert_qwenpaw_role_skills "${TEST_WORKER}" worker without-workerflow
 
 MCP_HEALTH=$(_worker_mcp_call health '{}' 2>/dev/null || echo "{}")
 if echo "${MCP_HEALTH}" | jq -e '.ok == true' >/dev/null 2>&1; then

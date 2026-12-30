@@ -77,6 +77,8 @@ class NativeRequestTest(unittest.TestCase):
         self.assertEqual(reply["live_reads"], calls)
         self.assertEqual(reply["read_rounds"], 1)
         self.assertEqual((reply["prompt_eval_count"], reply["eval_count"]), (30, 5))
+        self.assertEqual(reply["request_usage"], [
+            dict(input=11, output=2, cached=None), dict(input=19, output=3, cached=None)])
         for override in (dict(action="complete"), dict(version="x"), dict(taskId="a"),
                          dict(team="other"), dict(offset=1), dict(limit=2)):
             calls[1]["function"]["arguments"] = dict(

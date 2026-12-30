@@ -41,6 +41,14 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(body["response_format"]["json_schema"]["schema"], payload["format"])
         self.assertEqual(result, dict(message=message, prompt_eval_count=12, eval_count=3))
 
+    def test_provider_cache_is_included_in_reported_input(self):
+        usage = dict(prompt_tokens=120, completion_tokens=5, prompt_tokens_details={"cached_tokens": 100})
+        self.data = json.dumps(dict(choices=[dict(message={})], usage=usage)).encode()
+        with patch.dict(os.environ, AT_EVAL_BACKEND="dashscope", AGENTTEAMS_LLM_API_KEY="test"), patch.dict(
+                chat.__globals__, {"urlopen": self.reply}):
+            result = chat(payload)
+        self.assertEqual((result["prompt_eval_count"], result["cached_input_tokens"]), (120, 100))
+
     def test_independent_requests_do_not_inherit_other_dialogues(self):
         self.data = json.dumps(dict(choices=[dict(message=dict(content="prior reply"))],
                                     usage=dict(prompt_tokens=12, completion_tokens=3))).encode()

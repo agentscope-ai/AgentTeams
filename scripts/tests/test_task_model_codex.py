@@ -97,6 +97,7 @@ class CodexTurnTest(unittest.TestCase):
             fixture["snapshots"]["get"],
         )
         self.assertEqual(result["prompt_eval_count"], 125)
+        self.assertEqual([p["input"] for p in result["usage_events"]], [50, 125])
         self.assertEqual(result["eval_count"], 22)
         self.assertEqual(result["live_reads"], [call("task", action="get", taskId="t")])
         self.assertEqual(

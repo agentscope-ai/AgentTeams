@@ -43,6 +43,33 @@ def read_counts(turns):
     return dict(counts=counts, exact_repeats=repeated)
 
 
+def input_breakdown(decision, resumed):
+    """Keep unmeasured usage unknown. A read count is not an inference count."""
+    total = decision["input_tokens"]
+    first = cached = None
+    if steps := decision.get("request_usage"):
+        if any(sum(s[k] for s in steps) != decision[k + "_tokens"] for k in ("input", "output")):
+            raise ValueError("Inconsistent request usage")
+        first = steps[0]["input"]
+        if all(s.get("cached") is not None for s in steps):
+            cached = sum(s["cached"] for s in steps)
+    elif events := decision.get("usage_events"):
+        if any(events[-1][k] != decision[k + "_tokens"] for k in ("input", "output")):
+            raise ValueError("Inconsistent thread usage")
+        cached = events[-1].get("cached")
+        previous = 0
+        for event in events:
+            if event.get("last_input") is None or event["input"] - previous != event["last_input"]:
+                break
+            previous = event["input"]
+        else:
+            first = events[0]["input"]
+    if resumed:
+        first = 0
+    return dict(initial=first, additional=total - first if first is not None else None,
+                cached=cached, uncached=total - cached if cached is not None else None)
+
+
 def parse(lines, *, require_delivery=False):
     deliveries = 0
     cases = {}
@@ -53,7 +80,9 @@ def parse(lines, *, require_delivery=False):
         if entry:
             actor, stage, raw = entry.groups()
             decision = json.loads(raw)
+            resumed = any(t["actor"] == actor and t["stage"] == stage for t in turns)
             turns.append({"actor": actor, "stage": stage,
+                          "input_breakdown": input_breakdown(decision, resumed),
                           "input": decision["input_tokens"], "output": decision["output_tokens"],
                           "action": decision.get("args", {}).get("action"),
                           "live_reads": decision.get("live_reads", []),
@@ -121,6 +150,11 @@ def compare(before, after):
         if complete:
             totals = result[version]["comparable_totals"]
             totals["total_tokens"] = totals["input"] + totals["output"]
+            measured = [t["input_breakdown"] for k in complete for t in cases[k]["turns"]]
+            totals["input_breakdown"] = {
+                key: sum(t[key] for t in measured) if measured and all(t[key] is not None for t in measured) else None
+                for key in ("initial", "additional", "cached", "uncached")
+            }
             totals["by_actor"] = {}
             totals["by_stage"] = {}
             for name in complete:

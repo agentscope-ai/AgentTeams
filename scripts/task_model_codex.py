@@ -176,16 +176,28 @@ def chat(payload):
             calls = []
             reads = []
             usage = None
+            usage_events = []
+            item_types = []
             status = None
             content = ""
             while True:
                 d = get()
                 method = d.get("method")
                 a = d.get("params", {})
+                if method == "item/completed":
+                    item_types.append(a["item"]["type"])
                 if method == "item/completed" and a["item"]["type"] == "agentMessage":
                     content = a["item"]["text"]
                 if method == "thread/tokenUsage/updated":
                     usage = a["tokenUsage"]["total"]
+                    # Events can trail calls or repeat. Store counters, not
+                    # event payloads. Use the last total for the whole thread.
+                    point = dict(input=usage.get("inputTokens"), output=usage.get("outputTokens"),
+                                 cached=usage.get("cachedInputTokens"),
+                                 last_input=(a["tokenUsage"].get("last") or {}).get("inputTokens"),
+                                 observed_reads=len(reads))
+                    if not usage_events or point != usage_events[-1]:
+                        usage_events.append(point)
                 if method == "item/tool/call":
                     call = dict(function=dict(name=a["tool"], arguments=a["arguments"]))
                     if (not calls and payload.get("read_fixture")
@@ -231,6 +243,8 @@ def chat(payload):
                 raise RuntimeError(f"Missing usage or unexpected turn status {status}")
             return dict(
                 live_reads=reads,
+                usage_events=usage_events,
+                item_types=item_types,
                 message=dict(content=content, tool_calls=calls),
                 prompt_eval_count=usage["inputTokens"],
                 eval_count=usage["outputTokens"],

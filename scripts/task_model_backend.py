@@ -41,6 +41,8 @@ def chat(payload):
             time.sleep(2 ** attempt)
     if backend == "ollama":
         return result
+    cached = (result["usage"].get("prompt_tokens_details") or {}).get("cached_tokens")
     return dict(message=result["choices"][0]["message"],
+                **({"cached_input_tokens": cached} if cached is not None else {}),
                 prompt_eval_count=result["usage"]["prompt_tokens"],
                 eval_count=result["usage"]["completion_tokens"])

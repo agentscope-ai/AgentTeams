@@ -68,6 +68,11 @@ def artifact_read(artifacts, args):
     return view
 
 
+def request_usage(result):
+    return dict(input=result["prompt_eval_count"], output=result["eval_count"],
+                cached=result.get("cached_input_tokens"))
+
+
 def read_batch(payload, result, read, chat, *, prepared=False, budget=None):
     """Follow read-only batches in one decision, retaining the original call IDs."""
     history = list(payload["messages"])
@@ -99,6 +104,8 @@ def read_batch(payload, result, read, chat, *, prepared=False, budget=None):
             dict(id=c["id"], type="function", function=c["function"]) for c in calls])
         history = [*history, assistant, *responses]
         next_result = chat(dict(payload, messages=history))
+        prior = result.get("request_usage") or [request_usage(result)]
+        next_result["request_usage"] = [*prior, request_usage(next_result)]
         for field in ("prompt_eval_count", "eval_count"):
             next_result[field] += result[field]
         reads.extend(calls)
@@ -269,6 +276,11 @@ def main():
                             prepared=verified or bool(turn.get("children")), budget=budget)
     metrics = dict(input_tokens=result["prompt_eval_count"], output_tokens=result["eval_count"],
                    elapsed_ms=round(1000 * (time.monotonic() - start)))
+    if "usage_events" in result:
+        metrics["usage_events"] = result["usage_events"]
+        metrics["item_types"] = result["item_types"]
+    elif os.getenv("AT_EVAL_BACKEND") == "dashscope":
+        metrics["request_usage"] = result.get("request_usage") or [request_usage(result)]
     if "live_reads" in result:
         metrics["live_reads"] = result["live_reads"]
         metrics["read_rounds"] = result.get("read_rounds", len(result["live_reads"]))

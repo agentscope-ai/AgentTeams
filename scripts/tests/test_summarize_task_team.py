@@ -100,3 +100,17 @@ class TeamLogTest(unittest.TestCase):
                         [marker.replace("completed", "pending")], [marker.replace("=2", "=1")]):
             with self.assertRaisesRegex(ValueError, "delivery receipt"):
                 bench["parse"](logs(invalid), require_delivery=True)
+
+    def test_cost_does_not_double_count_cache_or_cumulative_thread_events(self):
+        split = bench["input_breakdown"]
+        raw = dict(input_tokens=300, output_tokens=8)
+        steps = [dict(input=100, output=3, cached=0), dict(input=200, output=5, cached=90)]
+        events = [dict(input=100, output=3, cached=0, last_input=100),
+                  dict(input=300, output=8, cached=90, last_input=200)]
+        for fields in (dict(request_usage=steps), dict(usage_events=events)):
+            self.assertEqual(split(dict(raw, **fields), False), dict(initial=100, additional=200, cached=90, uncached=210))
+            self.assertEqual(split(dict(raw, **fields), True)["additional"], 300)
+        self.assertIsNone(split(raw, False)["cached"])
+        self.assertIsNone(split(dict(raw, usage_events=events[1:]), False)["initial"])
+        with self.assertRaisesRegex(ValueError, "Inconsistent"):
+            split(dict(raw, request_usage=steps[:1]), False)

@@ -183,6 +183,9 @@ higress:
     # For air-gapped deployments mirror the Wasm artifacts separately from
     # container images. Existing WasmPlugins need a URL-only update (README).
     pluginServer:
+      # Used only with higress.global.enablePluginServer. Resolve the bundled
+      # Service in the gateway's namespace, including non-default releases.
+      urlPattern: 'http://higress-plugin-server/plugins/${name}/${version}/plugin.wasm'
       imageRegistry: ""  # Host and optional port, e.g. harbor.example.internal:5443. Omit the URL scheme.
       imageNamespace: "" # e.g. mirror-plugins
     admin:

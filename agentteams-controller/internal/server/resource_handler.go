@@ -25,6 +25,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/secureenv"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -50,6 +51,8 @@ type ResourceHandler struct {
 	// then report the shared half as unavailable instead of failing.
 	oss oss.StorageClient
 
+	taskForgeClient   *taskforge.Client
+	taskForgeAudience string
 	defaultWorkerRuntime  string
 	defaultManagerRuntime string
 	defaultWorkerModel    string
@@ -105,6 +108,15 @@ func (h *ResourceHandler) WithOSS(store oss.StorageClient) *ResourceHandler {
 // for chaining; nil keeps the cached client.
 func (h *ResourceHandler) WithAPIReader(reader client.Reader) *ResourceHandler {
 	h.apiReader = reader
+	return h
+}
+
+// WithTaskForgeClient attaches the signed service client used to tombstone
+// the service-side worker row on delete (T-54). Returns the receiver for
+// chaining; nil keeps the legacy CR-only delete.
+func (h *ResourceHandler) WithTaskForgeClient(c *taskforge.Client, audience string) *ResourceHandler {
+	h.taskForgeClient = c
+	h.taskForgeAudience = audience
 	return h
 }
 
@@ -882,6 +894,23 @@ func (h *ResourceHandler) DeleteWorker(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusConflict,
 			"worker is a member of team "+team+"; remove via PUT/DELETE /api/v1/teams/"+team)
 		return
+	}
+
+	// Tombstone the service-side worker row first (T-54): deleting only the
+	// CR left the DB row live, and the reconciler could rebuild the CR from
+	// it, so a 204 was not effective. A failed service delete aborts the
+	// CR delete instead of reporting success for a half-deleted worker.
+	if h.taskForgeClient != nil {
+		claims := taskforge.Claims{ActorType: taskforge.ActorManager, ActorID: "controller", Audience: h.taskForgeAudience}
+		resp, err := h.taskForgeClient.Do(r.Context(), claims, http.MethodDelete, "/internal/v1/workers/"+name, nil, nil)
+		if err != nil {
+			httputil.WriteError(w, http.StatusServiceUnavailable, "delete worker (service tombstone): "+err.Error())
+			return
+		}
+		if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotFound {
+			httputil.WriteError(w, http.StatusServiceUnavailable, fmt.Sprintf("delete worker (service tombstone): service delete returned %d", resp.StatusCode))
+			return
+		}
 	}
 
 	worker := &v1beta1.Worker{

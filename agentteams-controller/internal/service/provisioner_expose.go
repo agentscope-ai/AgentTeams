@@ -29,6 +29,9 @@ func (p *Provisioner) ReconcileExpose(ctx context.Context, workerName string, de
 
 	desiredSet := make(map[int]v1beta1.ExposePort)
 	for _, ep := range desired {
+		if ep.Port == gateway.WorkerAPIPort {
+			continue
+		}
 		desiredSet[ep.Port] = ep
 	}
 	currentSet := make(map[int]v1beta1.ExposedPortStatus)
@@ -40,6 +43,9 @@ func (p *Provisioner) ReconcileExpose(ctx context.Context, workerName string, de
 	var firstErr error
 
 	for _, ep := range desired {
+		if ep.Port == gateway.WorkerAPIPort {
+			continue
+		}
 		if _, exists := currentSet[ep.Port]; exists {
 			result = append(result, currentSet[ep.Port])
 			continue

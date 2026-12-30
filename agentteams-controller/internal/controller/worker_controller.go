@@ -519,6 +519,13 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 		}
 	}
 	_ = ReconcileMemberExpose(ctx, deps, mctx, state)
+	if w.Annotations[v1beta1.WorkerAPIDomain] != "" && w.Spec.DesiredState() == "Running" {
+		if hg, ok := r.GatewayClient.(*gateway.HigressClient); ok {
+			if err := hg.RefreshWorkerAPI(ctx, r.ContainerPrefix+w.Name, w.Name); err != nil {
+				log.FromContext(ctx).V(1).Info("Worker API source not ready", "worker", w.Name)
+			}
+		}
+	}
 	applyMemberStateToWorker(w, state)
 	// Sleeping retains the old container. Its applied hash must survive a
 	// Harness/image update so waking deletes it instead of starting it again.
@@ -710,6 +717,19 @@ func (r *WorkerReconciler) reconcileDelete(ctx context.Context, w *v1beta1.Worke
 
 	if result, err := r.finishDeletingHandoffSource(ctx, w); err != nil || result.RequeueAfter > 0 {
 		return result, err
+	}
+	if domain := w.Annotations[v1beta1.WorkerAPIDomain]; domain != "" {
+		if hg, ok := r.GatewayClient.(*gateway.HigressClient); ok {
+			state, err := hg.WorkerAPIStatus(ctx, w.Name, domain)
+			if err != nil {
+				return reconcile.Result{}, err
+			}
+			if state.Enabled {
+				if _, err = hg.PublishWorkerAPI(ctx, w.Name, domain, "", "disable", state.Revision); err != nil {
+					return reconcile.Result{}, err
+				}
+			}
+		}
 	}
 	deps := MemberDeps{
 		ObservabilityReader:         r.ObservabilityReader,

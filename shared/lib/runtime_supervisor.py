@@ -74,6 +74,14 @@ def main():
         from worker_handoff import SupervisorHandoff
         handoff = SupervisorHandoff(runtime, child, ready_path)
         threading.Thread(target=handoff.monitor, daemon=True).start()
+    if args.role in ("leader", "worker") and os.getenv("AGENTTEAMS_WORKER_CR_NAME"):
+        try:
+            from worker_api import listener
+            api = listener(runtime)
+            if api:
+                threading.Thread(target=api.serve_forever, daemon=True).start()
+        except (ImportError, OSError, ValueError) as exc:
+            event("worker_api.unavailable", error_type=type(exc).__name__)
     def monitor():
         runtime = os.environ['AGENTTEAMS_LOG_RUNTIME']
         from harness_health import readiness

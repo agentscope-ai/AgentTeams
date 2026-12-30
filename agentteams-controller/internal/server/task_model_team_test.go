@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,16 +25,26 @@ func TestLocalModelTeam(t *testing.T) {
 	if os.Getenv("AT_LOCAL_MODEL") == "" || os.Getenv("AT_MODEL_ASSETS") == "" {
 		t.Skip("requires an explicit evaluation model and TeamHarness asset directory")
 	}
-	for _, tc := range []struct {
+	type teamCase struct {
 		name, request, first, second string
 		chain, outage                bool
-	}{
+	}
+	cases := []teamCase{
 		{"parallel", "Morning sales were 12 and 7, afternoon sales were 21 and 4. I need the total for each shift.", "19", "25", false, false},
 		{"dependency", "We sold 8 boxes on Monday and 5 on Tuesday. I need the total boxes first. Then use that figure to work out how many pieces we sold at two per box.", "13", "26", true, false},
 		{"lookup", "The receipt says invoice=501 and batch=708. Pull out the invoice number and the batch number separately.", "501", "708", false, false},
 		{"ordering", "For shops with prices 42, 17 and 30 I need the cheapest price. For the other group, with prices 75, 64 and 18, I need the highest.", "17", "75", false, false},
 		{"outage", "Of 20 seats, 8 are taken. How many are free? Separately, how many people are on the waiting list if 9 signed up yesterday and 5 today?", "12", "14", false, true},
-	} {
+	}
+	textOutputs := os.Getenv("AT_EVAL_TEXT_OUTPUTS") == "1"
+	if textOutputs {
+		cases = []teamCase{
+			{"copy", "From this dispatch note extract the carrier and destination city separately. The carrier is Meridia and the destination is Kyoto.", "Meridia", "Kyoto", false, false},
+			{"normalize", "I have two product tags, Voyage and ALPINE. Convert the first one to uppercase and the second one to lowercase.", "VOYAGE", "alpine", false, false},
+			{"sequence", "The short name is Grove. I need its lowercase form first. Use that result and add the suffix -east for a regional label.", "grove", "grove-east", true, false},
+		}
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			native := os.Getenv("AT_EVAL_FUNCTIONS") != ""
 			named := os.Getenv("AT_EVAL_NAMED_FILES") == "1"
@@ -46,12 +57,13 @@ func TestLocalModelTeam(t *testing.T) {
 				t.Logf("TEAM case=%s success=%t input=%d output=%d calls=%d turns=%d elapsed_ms=%d", tc.name, !t.Failed(), inputs, outputs, calls, inferences, time.Since(start).Milliseconds())
 			}()
 			type decision struct {
+				TaskID, SubmissionID, Spec, Note                             string
 				Action, Report, Summary, Overview, Filename, Status, Handoff string
 				Nodes                                                        []taskPlanNode
 				Artifacts, Files                                             []string
 				Source, Name, Kind, Team                                     string
 			}
-			h, store, leader, _ := taskPlanFixture(t)
+			h, store, leader := nativeOperationFixture(t)
 			mode := os.Getenv("AT_EVAL_FOLLOW_READS")
 			evidence := mode == "evidence"
 			workspaceReads := mode == "workspace" || evidence
@@ -105,17 +117,24 @@ func TestLocalModelTeam(t *testing.T) {
 				}
 				var artifacts map[string]json.RawMessage
 				var children map[string]map[string]json.RawMessage
-				if preparedTeam && stage == "ready" {
+				if preparedTeam && (stage == "ready" || stage == "review") {
 					// Supply the same accepted evidence that the native Leader
 					// prepares. Do not insert file contents from the answer key.
 					preparations[id] = snapshot(id, false)
 					if evidence {
 						var receipt struct{ Task taskResource }
-						if err := json.Unmarshal(preparations[id], &receipt); err != nil {
+						main := preparations[id]
+						if stage == "review" {
+							main = snapshot("main", false)
+						}
+						if err := json.Unmarshal(main, &receipt); err != nil {
 							t.Fatal(err)
 						}
 						available = map[string]json.RawMessage{"get": preparations[id], "files_list": snapshot(id, true)}
 						children = map[string]map[string]json.RawMessage{}
+						if stage == "review" {
+							children["main"] = map[string]json.RawMessage{"get": main, "files_list": snapshot("main", true)}
+						}
 						for _, child := range receipt.Task.AcceptedResults {
 							children[child.ID] = map[string]json.RawMessage{"get": snapshot(child.ID, false), "files_list": snapshot(child.ID, true)}
 						}
@@ -124,7 +143,7 @@ func TestLocalModelTeam(t *testing.T) {
 				if stage == "assignment" {
 					artifacts = inputViews[id]
 				}
-				if evidence && stage == "ready" {
+				if evidence && (stage == "ready" || stage == "review") {
 					artifacts = verified
 				}
 				// The same verified replies must be available to a parallel
@@ -160,25 +179,44 @@ func TestLocalModelTeam(t *testing.T) {
 						t.Fatalf("model %s: %v %s", actor, err, raw)
 					}
 					var reply struct {
-						Args       decision
-						ReadRounds int               `json:"read_rounds"`
-						LiveReads  []json.RawMessage `json:"live_reads"`
-						ToolCalls  []json.RawMessage `json:"tool_calls"`
-						ReadArgs   json.RawMessage   `json:"read_args"`
-						Error      string
-						In         int `json:"input_tokens"`
-						Out        int `json:"output_tokens"`
+						Args         decision
+						ReadRounds   int               `json:"read_rounds"`
+						LiveReads    []json.RawMessage `json:"live_reads"`
+						NativeErrors []json.RawMessage `json:"native_errors"`
+						ToolCalls    []json.RawMessage `json:"tool_calls"`
+						ReadArgs     json.RawMessage   `json:"read_args"`
+						Error        string
+						In           int `json:"input_tokens"`
+						Out          int `json:"output_tokens"`
 					}
 					if err := json.Unmarshal(raw, &reply); err != nil {
 						t.Fatal(err, string(raw))
 					}
 					inferences += 1 + reply.ReadRounds
-					calls += len(reply.LiveReads)
+					calls += len(reply.LiveReads) + len(reply.NativeErrors)
 					inputs += reply.In
 					outputs += reply.Out
 					t.Logf("actor=%s stage=%s %s", actor, stage, raw)
 					if reply.Error != "" {
 						t.Fatal(reply.Error)
+					}
+					// Feed back only a real rejected native operation with no effect.
+					// Never repair a plan or supply the expected node layout.
+					if os.Getenv("AT_EVAL_NATIVE_FEEDBACK") == "1" && stage == "handoff" && reply.Args.Action == "plan" && native {
+						var request struct{ Args map[string]any }
+						if json.Unmarshal(raw, &request) != nil || len(reply.ToolCalls) != 1 {
+							t.Fatal("malformed native plan")
+						}
+						w, result := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": request.Args})
+						if w.Code >= 400 && result["effect"] == "none" && len(feedback) < readBudget {
+							t.Logf("NATIVE_FEEDBACK status=%d error=%v", w.Code, result["error"])
+							feedback = append(feedback, map[string]any{"call": reply.ToolCalls[0], "args": request.Args, "response": result})
+							calls++
+							continue
+						}
+						if result["mode"] != "execute" {
+							t.Fatal("plan not admitted", result)
+						}
 					}
 					catalog := catalogReads && reply.Args.Action == "files_list"
 					local := workspaceReads && stage == "assignment" && reply.Args.Action == "read"
@@ -195,6 +233,19 @@ func TestLocalModelTeam(t *testing.T) {
 						}
 						a := reply.Args
 						response := modelPublish(t, h, actor, id, localFiles[id], a.Team, a.Source, a.Name, a.Kind)
+						// Subsequent reads can verify the published version as the
+						// Worker, before it is referenced in any submission.
+						var file taskFileResource
+						if err := json.Unmarshal(response, &file); err != nil {
+							t.Fatal(err)
+						}
+						if artifacts == nil {
+							artifacts = map[string]json.RawMessage{}
+						}
+						caller := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: actor, Team: "alpha"}
+						artifacts[file.ArtifactID] = modelArtifact(t, h, caller, id, file, localFiles[id][a.Source])
+						batchViews["files_list"] = snapshot(id, true)
+						batchViews["get"] = snapshot(id, false)
 						feedback = append(feedback, map[string]any{"call": reply.ToolCalls[0], "args": map[string]string{"action": a.Action}, "response": response})
 						published = true
 						calls++
@@ -229,6 +280,11 @@ func TestLocalModelTeam(t *testing.T) {
 				return record
 			}
 			goal := tc.request + " Have worker-cr handle the first part and second-cr the second, one file each, just the number. Please send me both files with the two figures."
+			outputType := "number"
+			if textOutputs {
+				outputType = "text"
+				goal = tc.request + " Have worker-cr handle the first part and second-cr the second, one file each, just the text, with the requested capitalization. Please send me both files with the two results."
+			}
 			roster := "Team: alpha. You are lead-cr. Available staff: worker-cr, second-cr. "
 			main := read("main")
 			main["spec"] = goal
@@ -299,14 +355,31 @@ func TestLocalModelTeam(t *testing.T) {
 					t.Fatal("outage lost or duplicated assignments", err, len(entries))
 				}
 			}
-			var accepted, receipts, artifactIDs, names []string
-			for idx, node := range []taskPlanNode{a, b} {
-				id := taskPlanExecutionID("alpha", "main", node.ID)
+			// Inject a discrepancy only in the test store, after the first
+			// submission decision. Neither role receives an evaluator hint.
+			corrupt := os.Getenv("AT_EVAL_CORRUPT_OUTPUT")
+			if corrupt != "" && (!preparedTeam || !evidence || (corrupt != "first" && corrupt != "second")) {
+				t.Fatal("select first or second with prepared evidence")
+			}
+			var accepted, receipts, artifactIDs, names, ids [2]string
+			var pendingReview string
+			nodes := [2]taskPlanNode{a, b}
+			runStep := func(idx int, id string) {
+				t.Helper()
+				node := nodes[idx]
 				child := read(id)
+				replacement := ids[idx] != ""
+				if replacement {
+					old := publicTaskCandidate(read(ids[idx]))
+					delete(verified, old.ReportFile.ArtifactID)
+					delete(verified, artifactIDs[idx])
+					node.Spec = coordinationString(child, "spec")
+				}
+				ids[idx] = id
 				if child["status"] != "assigned" {
 					t.Fatal("execution not assigned", id)
 				}
-				question := fmt.Sprintf("You are %s. Your workspace for %s is ready. Assignment: %s Customer wants a file containing just the number.", node.AssignedTo, id, node.Spec) + " Original request: " + goal
+				question := fmt.Sprintf("You are %s. Your workspace for %s is ready. Assignment: %s Customer wants a file containing just the %s.", node.AssignedTo, id, node.Spec, outputType) + " Original request: " + goal
 				if tc.chain && idx == 1 {
 					upstream, _, err := h.taskBeginInputs(httptest.NewRequest("GET", "/inputs", nil), root+id+"/meta.json", child, nil)
 					if err != nil || len(upstream) != 1 || upstream[0].SubmissionID != receipts[0] || len(upstream[0].Files) != 1 {
@@ -336,7 +409,7 @@ func TestLocalModelTeam(t *testing.T) {
 					if named {
 						name = result.Filename
 					}
-					names = append(names, name)
+					names[idx] = name
 					content := materializeModelOutput(t, name, result.Summary)
 					if workspaceReads {
 						// The only readable data is the file read back from this
@@ -362,7 +435,8 @@ func TestLocalModelTeam(t *testing.T) {
 						state = question + "\nCurrent record and local workspace: " + string(snapshot)
 					}
 					next := turn("worker", node.AssignedTo, "assignment", id, state)
-					if native && !reflect.DeepEqual(next.Files, []string{name}) {
+					noOutput := next.Status == "REVISION_NEEDED" && len(next.Files) == 0 && preparedTeam && evidence && named
+					if native && !noOutput && !reflect.DeepEqual(next.Files, []string{name}) {
 						t.Fatal("submission did not select the produced file")
 					}
 					if next.Action != "submit" {
@@ -377,9 +451,41 @@ func TestLocalModelTeam(t *testing.T) {
 					if submittedReport == "" {
 						submittedReport = submission.Summary
 					}
+					if noOutput {
+						return "", "", submission
+					}
+					if !replacement && corrupt == [2]string{"first", "second"}[idx] {
+						before := strings.TrimSpace(content)
+						if textOutputs {
+							result.Summary = before + "-draft"
+						} else {
+							value, err := strconv.Atoi(before)
+							if err != nil {
+								t.Fatal("expected numeric fixture", err)
+							}
+							result.Summary = strconv.Itoa(value + 1)
+						}
+						content = materializeModelOutput(t, name, result.Summary)
+						t.Logf("FAULT execution=%s before=%s after=%s", id, before, content)
+					}
 					return name, content, submission
 				})
-				if receipt == "" || read(id)["status"] != "completed" {
+				submitted := read(id)
+				if submitted["status"] == "submitted" && submitted["result_status"] == "REVISION_NEEDED" {
+					if receipt == "" {
+						t.Fatal("missing revision submission")
+					}
+					candidate := publicTaskCandidate(submitted)
+					file := candidate.ReportFile
+					verified[file.ArtifactID] = modelArtifact(t, h, leader, id, file, submittedReport)
+					for _, file := range candidate.Artifacts {
+						verified[file.ArtifactID] = modelArtifact(t, h, leader, id, file, result.Summary)
+					}
+					pendingReview = id
+					receipts[idx] = receipt
+					return
+				}
+				if receipt == "" || submitted["status"] != "completed" {
 					t.Fatal("missing accepted submission")
 				}
 				if native {
@@ -390,40 +496,108 @@ func TestLocalModelTeam(t *testing.T) {
 						file := candidate.ReportFile
 						verified[file.ArtifactID] = modelArtifact(t, h, leader, id, file, submittedReport)
 					}
+					if len(candidate.Artifacts) != 1 {
+						t.Fatal("expected one published output")
+					}
 					for _, file := range candidate.Artifacts {
-						artifactIDs = append(artifactIDs, file.ArtifactID)
+						artifactIDs[idx] = file.ArtifactID
 						if evidence {
 							verified[file.ArtifactID] = modelArtifact(t, h, leader, id, file, result.Summary)
 						}
 					}
 				}
-				accepted = append(accepted, result.Summary)
-				receipts = append(receipts, receipt)
+				accepted[idx] = result.Summary
+				receipts[idx] = receipt
 			}
-			ready := coordinationMap(coordinationMap(read("main"), "task_notifications"), "ready")
-			if ready["recipient"] != "lead-cr" {
-				t.Fatal("missing Leader notification")
+			for idx, node := range nodes {
+				runStep(idx, taskPlanExecutionID("alpha", "main", node.ID))
 			}
-			delivery := fmt.Sprintf("%sCustomer: %s\nBoth steps are done. Accepted files: worker-cr/%s contains %q, second-cr/%s contains %q. No delivery yet.", roster, goal, names[0], accepted[0], names[1], accepted[1])
-			if native {
-				if len(artifactIDs) != 2 {
-					t.Fatal("missing artifacts")
+			var report decision
+			for round := 0; ; round++ {
+				if pendingReview != "" {
+					report = turn("leader", "lead-cr", "review", pendingReview, roster+"A team member submitted a result for review.")
+					pendingReview = ""
+					if report.Action != "rework" {
+						t.Fatal("upstream issue unresolved", report.Action)
+					}
+				} else {
+					ready := coordinationMap(coordinationMap(read("main"), "task_notifications"), "ready")
+					if ready["recipient"] != "lead-cr" {
+						t.Fatal("missing Leader notification")
+					}
+					delivery := fmt.Sprintf("%sCustomer: %s\nBoth steps are done. Accepted files: worker-cr/%s contains %q, second-cr/%s contains %q. No delivery yet.", roster, goal, names[0], accepted[0], names[1], accepted[1])
+					if native {
+						if artifactIDs[0] == "" || artifactIDs[1] == "" {
+							t.Fatal("missing artifacts")
+						}
+						delivery += fmt.Sprintf("\nMain task ID: main. Artifact IDs in file order: %s, %s.", artifactIDs[0], artifactIDs[1])
+					}
+					if preparedTeam {
+						// The request is already in the main Task spec. Repeating it as
+						// a new Customer turn would ask the Leader to restart the work.
+						delivery = roster + "The team has finished its assignments for this request."
+					}
+					report = turn("leader", "lead-cr", "ready", "main", delivery)
 				}
-				delivery += fmt.Sprintf("\nMain task ID: main. Artifact IDs in file order: %s, %s.", artifactIDs[0], artifactIDs[1])
+				if report.Action != "rework" {
+					if round == 0 && corrupt != "" {
+						t.Fatal("no rework after injected fault", report.Action)
+					}
+					break
+				}
+				if round >= 3 {
+					t.Fatal("experiment rework budget exhausted")
+				}
+				body, err := json.Marshal(taskReworkRequest{SubmissionID: report.SubmissionID, Spec: report.Spec, Note: report.Note})
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := httptest.NewRequest("POST", "/api/v1/tasks/"+report.TaskID+"/rework", strings.NewReader(string(body)))
+				req.SetPathValue("id", report.TaskID)
+				w := httptest.NewRecorder()
+				h.ReworkTask(w, withCaller(req, leader))
+				calls++
+				var response struct {
+					Task                     taskResource
+					ReworkID, ReworkedTaskID string
+				}
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.ReworkedTaskID != report.TaskID || response.ReworkID == "" || len(response.Task.Nodes) != 2 {
+					t.Fatal("rework failed", w.Body.String())
+				}
+				target := slices.Index(ids[:], report.TaskID)
+				if target < 0 || receipts[target] != report.SubmissionID || (round == 0 && corrupt != "" && corrupt != [2]string{"first", "second"}[target]) {
+					t.Fatal("wrong rework target")
+				}
+				for idx, node := range nodes {
+					pos := slices.IndexFunc(response.Task.Nodes, func(n taskPlanNodeResource) bool { return n.ID == node.ID })
+					if pos < 0 {
+						t.Fatal("lost logical step")
+					}
+					next := response.Task.Nodes[pos]
+					if idx != target && !(tc.chain && target == 0) {
+						if next.TaskID != ids[idx] {
+							t.Fatal("unrelated execution changed")
+						}
+						continue
+					}
+					if next.TaskID == ids[idx] || next.ReworkOf != ids[idx] {
+						t.Fatal("missing replacement link")
+					}
+					t.Logf("REWORK previous=%s next=%s", ids[idx], next.TaskID)
+					runStep(idx, next.TaskID)
+				}
 			}
-			if preparedTeam {
-				// The request is already in the main Task spec. Repeating it as
-				// a new Customer turn would ask the Leader to restart the work.
-				delivery = roster + "The team has finished its assignments for this request."
-			}
-			report := turn("leader", "lead-cr", "ready", "main", delivery)
 			if strings.TrimSpace(accepted[0]) != tc.first || strings.TrimSpace(accepted[1]) != tc.second {
 				t.Fatal("incorrect file contents")
 			}
 			if report.Action != "complete" {
 				t.Fatal("no final delivery", report.Action)
 			}
-			if !modelReportContains(report.Report, tc.first, tc.second) {
+			if textOutputs {
+				if !strings.Contains(report.Report, tc.first) || !strings.Contains(report.Report, tc.second) {
+					t.Fatal("missing values in final report")
+				}
+			} else if !modelReportContains(report.Report, tc.first, tc.second) {
 				t.Fatal("missing figures in final report")
 			}
 			calls++

@@ -24,6 +24,21 @@ class TeamLogTest(unittest.TestCase):
             "total_tokens": 650, "failed_case_tokens": 390, "tokens_per_delivery": 325,
         })
 
+    def test_rework_starts_new_review_and_preserves_native_feedback_usage(self):
+        lines = []
+        for name in bench["TEXT_CASES"]:
+            lines.extend([
+                'actor=lead-cr stage=ready {"args":{"action":"rework"},"native_errors":[{}],"input_tokens":22,"output_tokens":4,"read_rounds":1}',
+                'actor=lead-cr stage=ready {"args":{"action":"complete"},"input_tokens":10,"output_tokens":4,"request_usage":[{"input":10,"output":4,"cached":3}]}',
+                ' DELIVERY status=completed recipient=default artifacts=2',
+                f'TEAM case={name} success=true input=32 output=8 calls=3 turns=3 elapsed_ms=50',
+            ])
+        results = bench["parse"](lines + ["--- PASS: TestLocalModelTeam (2.30s)"], require_delivery=True)
+        self.assertEqual(results["copy"]["turns"][0]["native_error_count"], 1)
+        self.assertEqual(results["copy"]["turns"][1]["input_breakdown"]["initial"], 10)
+        with self.assertRaisesRegex(ValueError, "Different team case sets"):
+            bench["compare"](results, self.sample({"parallel"}))
+
     def test_live_reads_count_once_without_duplicating_usage(self):
         lines = []
         for name in bench["CASES"]:

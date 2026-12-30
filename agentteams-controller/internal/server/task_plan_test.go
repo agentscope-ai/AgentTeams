@@ -362,19 +362,22 @@ func runWorkerSubmission(t *testing.T, h *TaskHandler, store *ossfake.Memory, id
 		t.Fatalf("begin %s: %d %s", id, w.Code, w.Body.String())
 	}
 	name, content, submission := produce(w.Body.Bytes())
-	r = httptest.NewRequest(http.MethodPost, "/files?name="+url.QueryEscape(name)+"&kind=output", strings.NewReader(content))
-	r.SetPathValue("id", id)
-	r.Header.Set("X-AgentTeams-Process-ID", "process-1")
-	w = httptest.NewRecorder()
-	h.PublishTaskFile(w, withCaller(r, caller))
-	if w.Code != 200 {
-		t.Fatalf("publish: %d %s", w.Code, w.Body.String())
+	// A Worker can report a defect without attaching a deliverable.
+	if name != "" {
+		r = httptest.NewRequest(http.MethodPost, "/files?name="+url.QueryEscape(name)+"&kind=output", strings.NewReader(content))
+		r.SetPathValue("id", id)
+		r.Header.Set("X-AgentTeams-Process-ID", "process-1")
+		w = httptest.NewRecorder()
+		h.PublishTaskFile(w, withCaller(r, caller))
+		if w.Code != 200 {
+			t.Fatalf("publish: %d %s", w.Code, w.Body.String())
+		}
+		var file publishedTaskFile
+		if err := json.Unmarshal(w.Body.Bytes(), &file); err != nil || file.Name != name || file.ArtifactID == "" {
+			t.Fatalf("published file mismatch: %v %s", err, w.Body.String())
+		}
+		submission.Artifacts = []string{file.ArtifactID}
 	}
-	var file publishedTaskFile
-	if err := json.Unmarshal(w.Body.Bytes(), &file); err != nil || file.Name != name || file.ArtifactID == "" {
-		t.Fatalf("published file mismatch: %v %s", err, w.Body.String())
-	}
-	submission.Artifacts = []string{file.ArtifactID}
 	body, _ := json.Marshal(submission)
 	r = httptest.NewRequest(http.MethodPost, "/submit", strings.NewReader(string(body)))
 	r.SetPathValue("id", id)

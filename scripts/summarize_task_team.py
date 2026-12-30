@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 CASES = {"parallel", "dependency", "lookup", "ordering", "outage"}
+TEXT_CASES = {"copy", "normalize", "sequence"}
 
 
 def read_counts(turns):
@@ -37,7 +38,7 @@ def read_counts(turns):
             }:
                 continue
             counts[action] += 1
-            key = (turn["actor"], turn["stage"], name, json.dumps(args, sort_keys=True))
+            key = (turn["actor"], turn["stage"], turn.get("round", 0), name, json.dumps(args, sort_keys=True))
             repeated += key in seen
             seen.add(key)
     return dict(counts=counts, exact_repeats=repeated)
@@ -72,6 +73,7 @@ def input_breakdown(decision, resumed):
 
 def parse(lines, *, require_delivery=False):
     deliveries = 0
+    rework_round = 0
     cases = {}
     turns = []
     status = None
@@ -80,7 +82,8 @@ def parse(lines, *, require_delivery=False):
         if entry:
             actor, stage, raw = entry.groups()
             decision = json.loads(raw)
-            resumed = any(t["actor"] == actor and t["stage"] == stage for t in turns)
+            resumed = any(t["actor"] == actor and t["stage"] == stage and t.get("round", 0) == rework_round
+                          for t in turns)
             turns.append({"actor": actor, "stage": stage,
                           "input_breakdown": input_breakdown(decision, resumed),
                           "input": decision["input_tokens"], "output": decision["output_tokens"],
@@ -89,6 +92,12 @@ def parse(lines, *, require_delivery=False):
                           "requested_calls": [*decision.get("live_reads", []), *decision.get("tool_calls", [])],
                           "read_rounds": decision.get("read_rounds", len(decision.get("live_reads", []))),
                           "error": decision.get("error")})
+            if rework_round:
+                turns[-1]["round"] = rework_round
+            if decision.get("native_errors"):
+                turns[-1]["native_error_count"] = len(decision["native_errors"])
+            if turns[-1]["action"] == "rework":
+                rework_round += 1
         if re.search(r" DELIVERY status=completed recipient=default artifacts=2$", line):
             deliveries += 1
         if "TEAM case=" in line:
@@ -105,6 +114,7 @@ def parse(lines, *, require_delivery=False):
             if require_delivery and deliveries != int(fields["success"] == "true"):
                 raise ValueError("Inconsistent delivery receipt: " + name)
             deliveries = 0
+            rework_round = 0
             reads = read_counts(turns)
             for turn in turns:
                 turn.pop("requested_calls")
@@ -112,8 +122,8 @@ def parse(lines, *, require_delivery=False):
             turns = []
         if re.match(r"^--- (PASS|FAIL): TestLocalModelTeam ", line):
             status = line.split()[1]
-    if set(cases) != CASES or turns or status is None or (require_delivery and deliveries):
-        raise ValueError("Expected all five team cases and a final test status")
+    if set(cases) not in (CASES, TEXT_CASES) or turns or status is None or (require_delivery and deliveries):
+        raise ValueError("Expected all five team cases or all three text cases and a final test status")
     return cases
 
 
@@ -131,6 +141,8 @@ def aggregate_inputs(trials):
 
 
 def compare(before, after):
+    if before.keys() != after.keys():
+        raise ValueError("Different team case sets")
     complete = [name for name in before if before[name]["success"] and after[name]["success"]]
     result = {"both_passed": complete,
               "regressions": [k for k in before if before[k]["success"] and not after[k]["success"]],

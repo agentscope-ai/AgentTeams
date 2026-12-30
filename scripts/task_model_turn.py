@@ -93,7 +93,7 @@ def request_usage(result):
 def read_batch(payload, result, read, chat, *, prepared=False, budget=None):
     """Follow read-only batches in one decision, retaining the original call IDs."""
     history = list(payload["messages"])
-    reads = []
+    reads, errors = [], []
     # With verified views, count actual reads across rounds. Grouping
     # independent reads in a single response must not consume extra budget.
     rounds = budget if budget is not None else (3 if prepared else 1)
@@ -102,7 +102,7 @@ def read_batch(payload, result, read, chat, *, prepared=False, budget=None):
         available = 2 if budget is None else budget - len(reads)
         if not calls or len(calls) > available:
             return result
-        responses = []
+        responses, rejected = [], []
         for call in calls:
             try:
                 fn = call["function"]
@@ -114,6 +114,8 @@ def read_batch(payload, result, read, chat, *, prepared=False, budget=None):
                 response = read(dict(function=dict(fn, arguments=args)))
                 if response is None:
                     return result
+                if isinstance(response, dict) and response.get("ok") is False and response.get("effect") == "none":
+                    rejected.append(dict(call=call, response=response))
                 encode = payload.get("task_json", json.dumps) if fn["name"] != "read" else json.dumps
                 responses.append(dict(role="tool", tool_call_id=call["id"], content=encode(response)))
             except (KeyError, ValueError, TypeError):
@@ -126,7 +128,10 @@ def read_batch(payload, result, read, chat, *, prepared=False, budget=None):
         next_result["request_usage"] = [*prior, request_usage(next_result)]
         for field in ("prompt_eval_count", "eval_count"):
             next_result[field] += result[field]
-        reads.extend(calls)
+        errors.extend(rejected)
+        if errors:
+            next_result["native_errors"] = list(errors)
+        reads.extend(c for c in calls if not any(e["call"] == c for e in rejected))
         next_result["live_reads"] = list(reads)
         next_result["read_rounds"] = index + 1
         result = next_result
@@ -150,6 +155,10 @@ def local_read(call, turn, groups, command, model_get):
     elif name != "task":
         return None
     action = args.get("action")
+    if os.getenv("AT_EVAL_NATIVE_FEEDBACK") == "1":
+        failure = native_feedback(Path(os.environ["AT_MODEL_ASSETS"]), turn, args, command)
+        if failure:
+            return failure
     if action in {"files_read", "files_get"} and turn.get("artifacts") and args.get("team", "alpha") == "alpha":
         command(args)
         view = artifact_read(turn["artifacts"], args)
@@ -196,13 +205,54 @@ def prepared_worker_context(root, task_id, receipt):
     return prepared["fact"] + "\n" + json.dumps(bridge["model_context"](prepared["context"]), ensure_ascii=False)
 
 
-def prepared_leader_context(root, task_id, receipt):
+def prepared_leader_context(root, task_id, receipt, artifacts=None, ready=None):
     """Verify the Controller's ready snapshot with the selected revision's actual bridge."""
     bridge = runpy.run_path(str(root / "mcp/common/task_context.py"))
     prepared = bridge["prepare"]("main_task_ready", {"main_task_id": task_id}, receipt)
+    if artifacts and "with_ready_evidence" in bridge:
+        prepared = bridge["with_ready_evidence"](prepared, lambda args: artifact_read(artifacts, args))
+    if ready is not None:
+        ready.update(prepared["context"])
     if "prepared_text" in bridge:
         return bridge["prepared_text"](prepared)
     return prepared["fact"] + "\n" + json.dumps(bridge["model_context"](prepared["context"]), ensure_ascii=False)
+
+
+def native_feedback(root, turn, args, command):
+    """Replay real, side-effect-free native errors. Never issue a CLI or network operation."""
+    if turn["stage"] not in {"ready", "assignment"} or not turn.get("preparation"):
+        return None
+    action = args.get("action")
+    if action not in {"get", "files_read", "files_list", "files_get", "accept", "reject", "rework", "complete", "submit"}:
+        return None
+    common = str(root / "mcp/common")
+    context = dict(role=turn["role"])
+    if turn["stage"] == "ready":
+        context.update(completion=turn["taskId"], context=turn["preparation"]["task"])
+    else:
+        context.update(execution=turn["taskId"], context=turn["preparation"])
+
+    class Dispatched(Exception):
+        pass
+
+    def dispatch(arguments):
+        command(arguments)
+        raise Dispatched()
+
+    sys.path.insert(0, common)
+    try:
+        from unittest.mock import patch
+        import task_native
+        # Isolate the evaluator even if its host has a live Controller configured.
+        with patch.dict(os.environ, {"AGENTTEAMS_CONTROLLER_URL": ""}):
+            task_native.invoke(dict(operation="task", arguments=args, context=context), call=dispatch)
+    except Dispatched:
+        return None
+    except ValueError as exc:
+        return dict(ok=False, effect="none", message=str(exc))
+    finally:
+        sys.path.pop(0)
+    return None
 
 
 def main():
@@ -270,14 +320,21 @@ def main():
         payload["tools"].append(dict(type="function", function=dict(
             name="read", description="Read a local workspace file by absolute path or relative to outputDirectory.",
             parameters=obj(path=string))))
+    ready = {}
     if turn.get("preparation"):
         if role == "leader" and turn["stage"] == "ready":
-            prepare = prepared_leader_context
+            context = prepared_leader_context(root, turn["taskId"], turn["preparation"], turn.get("artifacts"), ready)
+        elif role == "leader" and turn["stage"] == "review":
+            common = runpy.run_path(str(root / "mcp/common/task_context.py"))
+            child = turn["preparation"]["task"]
+            review = common["prepare"]("task_submitted", dict(task_id=turn["taskId"],
+                                       main_task_id=child["mainTaskId"], submission_id=child["submissionId"]),
+                                       turn["preparation"])
+            context = common["prepared_text"](review)
         elif role == "worker":
-            prepare = prepared_worker_context
+            context = prepared_worker_context(root, turn["taskId"], turn["preparation"])
         else:
             raise ValueError("Unexpected task receipt")
-        context = prepare(root, turn["taskId"], turn["preparation"])
         if native and os.getenv("AT_EVAL_PREPARED_ORDER") == "context-first":
             # Reproduce hosts that inject the prepared record before the role skill.
             payload["messages"][0]["content"] = "\n".join((prompt, context, instructions))
@@ -286,7 +343,11 @@ def main():
     follow = os.getenv("AT_EVAL_FOLLOW_READS")
     if native and follow in {"1", "catalog", "workspace", "evidence"}:
         bridge = runpy.run_path(str(root / "mcp/common/task_context.py"))
-        model_get = bridge["model_get"]
+        def model_get(args, read):
+            result = bridge["model_get"](args, read)
+            if ready and "reuse_ready_evidence" in bridge:
+                return bridge["reuse_ready_evidence"](result, ready)
+            return result
         if "model_json" in bridge and os.getenv("AT_EVAL_BACKEND") in {"dashscope", "codex"}:
             payload["task_json"] = bridge["model_json"]
         append_reads(payload["messages"], turn.get("reads") or [], model_get, turn, bridge.get("model_json"))
@@ -315,6 +376,8 @@ def main():
         metrics["item_types"] = result["item_types"]
     elif os.getenv("AT_EVAL_BACKEND") == "dashscope":
         metrics["request_usage"] = result.get("request_usage") or [request_usage(result)]
+    if "native_errors" in result:
+        metrics["native_errors"] = result["native_errors"]
     if "live_reads" in result:
         metrics["live_reads"] = result["live_reads"]
         metrics["read_rounds"] = result.get("read_rounds", len(result["live_reads"]))
@@ -348,7 +411,15 @@ def main():
             elif name != "task":
                 raise ValueError("Unknown tool")
             answer = task_defaults(answer)
-            if answer.get("taskId") != turn["taskId"]:
+            if answer.get("action") == "rework" and turn["stage"] in {"ready", "review"}:
+                main = (turn.get("preparation") or {}).get("task", {})
+                if turn["stage"] == "review":
+                    main = turn["children"][main["mainTaskId"]]["get"]["task"]
+                children = main.get("acceptedResults", [])
+                if not any(c.get("id") == answer.get("taskId") and c.get("submissionId") == answer.get("submissionId")
+                           and c.get("mainTaskId") == main["id"] for c in children):
+                    raise ValueError("Rework does not identify an accepted submission")
+            elif answer.get("taskId") != turn["taskId"]:
                 raise ValueError("Missing or incorrect task ID")
             cli["command"].__globals__["shutil"] = SimpleNamespace(which=lambda key: key)
             if follow in {"catalog", "workspace", "evidence"} and answer.get("action") == "files_list":

@@ -306,6 +306,34 @@ class NativeRequestTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare(assets, "parent", receipt)
 
+    def test_real_validation_feedback_preserves_choice_and_accounts_for_retry(self):
+        tools = runpy.run_path(str(scripts / "task_model_turn.py"))
+        turn = dict(stage="ready", role="leader", taskId="main", preparation=dict(task=dict(
+            acceptedResults=[dict(id="step", status="completed", mainTaskId="main", submissionId="s")])))
+        wrong = dict(action="reject", taskId="step", submissionId="s", note="old release")
+        right = dict(action="rework", taskId="step", submissionId="s", spec="publish the current build",
+                     note="old release")
+
+        def reply(identity, args):
+            call = dict(id=identity, function=dict(name="task", arguments=json.dumps(args)))
+            return dict(message=dict(tool_calls=[call]), prompt_eval_count=12, eval_count=4)
+
+        def validate(call):
+            return tools["native_feedback"](assets, turn, call["function"]["arguments"], lambda args: None)
+
+        def chat(payload):
+            failure = json.loads(payload["messages"][-1]["content"])
+            self.assertEqual(failure["effect"], "none")
+            self.assertIn("no prepared candidate", failure["message"])
+            return reply("second", right)
+
+        result = tools["read_batch"](dict(messages=[]), reply("first", wrong), validate, chat, prepared=True)
+        self.assertEqual(result["native_errors"][0]["call"]["id"], "first")
+        self.assertEqual(result["live_reads"], [])
+        self.assertEqual(result["prompt_eval_count"], 24)
+        self.assertEqual(result["eval_count"], 8)
+        self.assertEqual(json.loads(result["message"]["tool_calls"][0]["function"]["arguments"]), right)
+
     def test_parallel_worker_reads_keep_local_file_and_dependency_separate(self):
         tools = runpy.run_path(str(scripts / "task_model_turn.py"))
         view = dict(taskId="source", name="units.txt", version="v", text="13", truncated=False)

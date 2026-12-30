@@ -77,6 +77,38 @@ change registries. Its configuration contains provider state. Verify that
 the provider list, gateway listeners and a model request still work after
 the change and again after restarting Console.
 
+## Scheduling and file mounts for in-cluster agents
+
+Set `agent.podTemplate` to configure newly created Manager and Worker Pods.
+For example, a cluster with ARM-only agent images can select ARM nodes and
+mount a pre-existing ConfigMap from the Pod namespace. Both roles use the
+container name `worker`.
+
+```yaml
+agent:
+  podTemplate:
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      volumes:
+        - name: settings
+          configMap:
+            name: agent-settings
+      containers:
+        - name: worker
+          volumeMounts:
+            - name: settings
+              mountPath: /etc/agent-settings
+              readOnly: true
+```
+
+Helm renders the controller's existing `pod-template.yaml` ConfigMap entry.
+Leave the value empty if you already manage that ConfigMap, including a
+remote template, to avoid an ownership conflict. Existing Pods keep their
+current spec. Remote agents use the separate `pod-template-remote.yaml` key.
+Use Secret references for credentials because the template is stored in
+a ConfigMap.
+
 ## Native clients without a web deployment
 
 Upgrade Controller before the native clients. Set `dashboard.enabled=false`

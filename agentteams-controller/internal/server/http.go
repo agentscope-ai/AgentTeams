@@ -741,6 +741,9 @@ func (s *HTTPServer) Start() error {
 	if s.coordination != nil && s.coordinationCtx != nil {
 		defer s.coordinationCancel()
 		go s.coordination.Run(s.coordinationCtx)
+		if tasks := s.coordination.taskNotifications; tasks != nil && tasks.oss != nil {
+			go tasks.importTaskHistory(s.coordinationCtx)
+		}
 	}
 	logger := log.Log.WithName("http-server")
 	if s.entry != nil {

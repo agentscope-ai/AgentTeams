@@ -203,7 +203,7 @@ func (h *TaskHandler) writeTaskPage(w http.ResponseWriter, r *http.Request, task
 				return
 			}
 			for i, t := range tasks {
-				if t.Archived && t.MainTaskID == t.TaskID && t.RoomID == "" {
+				if t.TaskKind != historicalTaskKind && t.Archived && t.MainTaskID == t.TaskID && t.RoomID == "" {
 					_, tasks[i].CanArchive, tasks[i].CanDelete = taskRoomRights(authpkg.CallerFromContext(r.Context()), map[string]any{"roomKind": "task_room", "teamName": t.TeamID}, teams)
 				}
 			}

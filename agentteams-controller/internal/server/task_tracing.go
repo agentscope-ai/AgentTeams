@@ -19,6 +19,9 @@ import (
 )
 
 type teamTask struct {
+	LegacyStatus    string `json:"legacy_status,omitempty"`
+	LegacyProjectID string `json:"legacy_project_id,omitempty"`
+
 	Views      *[]string       `json:"workbenches,omitempty"`
 	Issue      *executionIssue `json:"execution_issue,omitempty"`
 	Persist    map[string]any  `json:"persist,omitempty"`

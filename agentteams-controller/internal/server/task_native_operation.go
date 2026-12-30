@@ -261,6 +261,9 @@ func (h *TaskHandler) nativeOperationScope(w http.ResponseWriter, r *http.Reques
 				if !h.ownsMainTask(w, r, main) {
 					return "", scope, false
 				}
+				if rejectSupersededChange(w, main, scope.CorrectionID) {
+					return "", scope, false
+				}
 				// A committed correction remains recoverable even after its inputs change.
 				if coordinationMap(main, "task_plan_amendments")[scope.CorrectionID] == nil {
 					if _, valid := correctionInputs(main, plan.Nodes); !valid {
@@ -337,6 +340,9 @@ func (h *TaskHandler) nativeOperationScope(w http.ResponseWriter, r *http.Reques
 					return "", scope, false
 				}
 				if !h.ownsMainTask(w, r, main) {
+					return "", scope, false
+				}
+				if rejectSupersededChange(w, main, scope.ReworkID) {
 					return "", scope, false
 				}
 				archived := coordinationMap(coordinationMap(main, "task_attempts"), id)
@@ -636,7 +642,11 @@ func (h *TaskHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Request
 					return
 				}
 			}
-			if !retryForceFinish && !retryPlan && !rejectedAmend && !rejectedAccept && !retryGatedReview && !retryBegin && !retrySubmit {
+			retryCorrection := input.Mode == "begin" && saved.State == "unknown" && saved.Action == scope.Action &&
+				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID && saved.Team == scope.Team &&
+				authpkg.CallerFromContext(r.Context()).Role == authpkg.RoleTeamLeader &&
+				h.retireUncommittedChange(r, store, saved, scope, authoritativeTask.ID, input.Arguments)
+			if !retryCorrection && !retryForceFinish && !retryPlan && !rejectedAmend && !rejectedAccept && !retryGatedReview && !retryBegin && !retrySubmit {
 				httputil.WriteJSON(w, 200, map[string]any{"mode": "verify", "operationId": saved.ID, "authority": authority})
 				return
 			}
@@ -824,5 +834,79 @@ func (h *TaskHandler) nativeInputRefreshReceipt(w http.ResponseWriter, r *http.R
 		writeError(w, 409, "input refresh source content changed")
 		return false
 	}
+	return true
+}
+
+// Use the plan's own conditional write to order a replacement against a
+// delayed CLI call. Either its receipt wins, or its change ID is retired
+// before we replace the ledger entry. A failed ledger CAS is safe to retry.
+func (h *ProjectHandler) retireUncommittedChange(r *http.Request, store conditionalWriter, saved, next canonicalNativeOperation, mainID string, args map[string]any) bool {
+	if !isSafeTaskID(mainID) || strings.TrimSpace(coordinationString(args, "spec")) == "" || strings.TrimSpace(coordinationString(args, "note")) == "" {
+		return false
+	}
+	oldID, newID := saved.CorrectionID, next.CorrectionID
+	key := saved.TaskKey
+	switch saved.Action {
+	case "amend":
+		if mainID != saved.TaskID {
+			return false
+		}
+	case "rework":
+		oldID, newID = saved.ReworkID, next.ReworkID
+		key = path.Join(path.Dir(path.Dir(key)), mainID, "meta.json")
+	default:
+		return false
+	}
+	if !validArtifactDigest(oldID) || !validArtifactDigest(newID) || oldID == newID {
+		return false
+	}
+	main, _, body, err := h.readTaskPlan(r.Context(), key, "")
+	if err != nil || main["task_id"] != mainID || main["team_id"] != saved.Team || main["task_deleting"] == true || main["status"] != "in_progress" {
+		return false
+	}
+	if saved.Action == "amend" {
+		if _, exists := main["task_plan_amendments"]; exists && coordinationMap(main, "task_plan_amendments") == nil {
+			return false
+		}
+		if coordinationMap(main, "task_plan_amendments")[oldID] != nil || main["task_correction_id"] == oldID {
+			return false
+		}
+	} else {
+		if _, exists := main["task_attempts"]; exists && coordinationMap(main, "task_attempts") == nil {
+			return false
+		}
+		if coordinationMap(main, "task_attempts")[saved.TaskID] != nil || main["task_rework_id"] == oldID {
+			return false
+		}
+	}
+	// Keep all unrelated fields, including large numeric values, intact.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		return false
+	}
+	retired := map[string]string{}
+	if raw, exists := fields["task_superseded_changes"]; exists && (json.Unmarshal(raw, &retired) != nil || retired == nil) {
+		return false
+	}
+	if retired[newID] != "" {
+		return false
+	}
+	if retired[oldID] != "" {
+		return true
+	}
+	retired[oldID] = newID
+	fields["task_superseded_changes"], err = json.Marshal(retired)
+	if err != nil {
+		return false
+	}
+	data, err := json.Marshal(fields)
+	return err == nil && len(data) <= taskMetaCommitMaxBytes && store.PutObjectIfMatchStrict(r.Context(), key, data, contentETag(body)) == nil
+}
+
+func rejectSupersededChange(w http.ResponseWriter, main map[string]any, id string) bool {
+	if coordinationMap(main, "task_superseded_changes")[id] == nil {
+		return false
+	}
+	httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "message": "This request was superseded. Read the current plan instead of replaying it."})
 	return true
 }

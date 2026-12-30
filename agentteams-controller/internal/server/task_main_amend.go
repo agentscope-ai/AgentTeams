@@ -34,6 +34,9 @@ func (h *TaskHandler) amendMainTask(w http.ResponseWriter, r *http.Request, key,
 		if !h.ownsMainTask(w, r, main) {
 			return
 		}
+		if rejectSupersededChange(w, main, correctionID) {
+			return
+		}
 		amendments := coordinationMap(main, "task_plan_amendments")
 		if main["task_deleting"] == true {
 			writeError(w, 409, "task deletion is in progress")

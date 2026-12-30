@@ -179,6 +179,104 @@ func TestWorkerMatrixNativeContextCanRetireWithoutCompletingMessageWork(t *testi
 	}
 }
 
+func TestPendingDigestRecoversWithoutAnotherNativeCallback(t *testing.T) {
+	f := newMatrixExecutionFixture(t, nil)
+	ctx := t.Context()
+	const name = "runtime-alice"
+	event := coordinationEvent{Kind: "assistant_digest", ID: "digest1", RoomID: "!room:test", Actor: "@alice:test", Recipient: "@alice:test"}
+	row, err := f.h.store.Input(ctx, name, f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.Intent = "control"
+	row.Input.Content = map[string]any{"org.agentteams.coordination": matrixCoordinationPayload(event)}
+	row.InputState = "native_committed"
+	row.NativeCommit = &service.WorkerMatrixNativeCommit{Start: f.start, Runtime: f.start.Runtime, NativeRef: "coordination-assistant:digest1"}
+	put := func(worker string, input *service.WorkerMatrixInput) {
+		t.Helper()
+		input.MemberPrefix = "agents/" + worker
+		body, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.storage.PutObject(ctx, input.MemberPrefix+"/runtime/matrix/events/"+f.key+".json", body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(name, row)
+	_, etag, err := f.h.store.Load(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := service.WorkerMatrixInput{RoomID: event.RoomID, EventID: "$later", Intent: "message",
+		Input: service.WorkerMatrixContent{Sender: "@human:test", Type: "m.room.message", Content: map[string]any{"body": "continue"}}}
+	_, etag, err = f.h.store.Ingest(ctx, name, f.start, etag, service.WorkerMatrixConsumer{}, []service.WorkerMatrixInput{later}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := withCaller(httptest.NewRequest("GET", "/api/v1/runtime/matrix", nil), &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alice"})
+	w := httptest.NewRecorder()
+	f.h.Get(w, r)
+	var view struct {
+		State service.WorkerMatrixState `json:"state"`
+	}
+	laterKey := service.WorkerMatrixEventKey(event.RoomID, later.EventID)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &view) != nil || len(view.State.Pending) != 1 || view.State.Pending[0] != laterKey {
+		t.Errorf("stale digest blocked active Worker: %s", w.Body)
+	}
+	// The same Matrix event has independent receipts for each Worker.
+	row.NativeCommit.NativeRef = "coordination-assistant:other"
+	put("bob", row)
+	other := service.WorkerMatrixState{Pending: []string{f.key}}
+	f.h.filterPending(ctx, "bob", &other)
+	if len(other.Pending) != 1 {
+		t.Fatal("another Worker's receipt hid an unmatched event")
+	}
+	f.replace()
+	state, next, err := f.h.store.Load(ctx, name)
+	if err != nil || next == etag || len(state.Pending) != 1 || state.Pending[0] != laterKey {
+		t.Fatalf("restart did not repair the durable queue: %+v %v", state, err)
+	}
+}
+
+func TestPendingDigestKeepsBackfillAnchorAfterReceipt(t *testing.T) {
+	f := newMatrixExecutionFixture(t, nil)
+	ctx := t.Context()
+	const name = "runtime-alice"
+	event := coordinationEvent{Kind: "assistant_digest", ID: "digest1", RoomID: "!room:test", Actor: "@alice:test", Recipient: "@alice:test"}
+	input := service.WorkerMatrixInput{RoomID: event.RoomID, EventID: "$digest", Intent: "control",
+		Input: service.WorkerMatrixContent{Sender: event.Actor, Type: "m.room.message", Content: map[string]any{"org.agentteams.coordination": matrixCoordinationPayload(event)}}}
+	f.expect("claim", nil, 200)
+	f.expect("cancel", nil, 200)
+	_, etag, err := f.h.store.Load(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, _, err := f.h.store.Ingest(ctx, name, f.start, etag, service.WorkerMatrixConsumer{}, []service.WorkerMatrixInput{input},
+		map[string]service.WorkerMatrixRoom{event.RoomID: {Through: input.EventID, Gaps: []string{"gap"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.key = service.WorkerMatrixEventKey(input.RoomID, input.EventID)
+	f.h.filterPending(ctx, name, state)
+	if len(state.Pending) != 1 || state.Rooms[event.RoomID].Backfill["gap"].Before != f.key {
+		t.Fatalf("missing pending anchor: %+v", state)
+	}
+	view := sessionBody(t, f.native("GET", nil, "", ""))
+	body := map[string]any{"instance_id": f.start.InstanceID, "process_id": f.start.ProcessID,
+		"native_ref": "coordination-assistant:digest1", "native_digest": strings.Repeat("a", 64)}
+	sessionBody(t, f.native("POST", body, view["etag"].(string), f.start.ProcessID))
+	f.replace()
+	state, _, err = f.h.store.Load(ctx, name)
+	if err != nil || len(state.Pending) != 1 || state.Pending[0] != f.key {
+		t.Fatalf("restart removed active backfill anchor: %+v %v", state, err)
+	}
+	f.h.filterPending(ctx, name, state)
+	if len(state.Pending) != 0 {
+		t.Fatal("cached verdict dispatched an acknowledged digest")
+	}
+}
+
 func TestNativeAssistantDigestRetiresOnlyMatchingInboxReceipt(t *testing.T) {
 	f := newMatrixExecutionFixture(t, nil)
 	messageKey := f.key

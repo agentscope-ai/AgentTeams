@@ -18,7 +18,7 @@ func boundReplyDevice(attempt *matrixReplyAttempt) bool {
 
 // Tasks and ordinary Matrix messages use the same checkpoint invariants.
 // The caller supplies the authoritative object's permitted artifact namespace.
-func validateWorkCheckpoint(ctx context.Context, store oss.StorageClient, key, artifactPrefix string, old, cp *taskCheckpoint) error {
+func validateWorkCheckpoint(ctx context.Context, store oss.StorageClient, key, artifactPrefix, receiptPrefix string, old, cp *taskCheckpoint) error {
 	version := uint64(1)
 	if old != nil {
 		version = old.Version + 1
@@ -67,7 +67,7 @@ func validateWorkCheckpoint(ctx context.Context, store oss.StorageClient, key, a
 		for _, artifact := range old.Artifacts {
 			// Only content-addressed tool receipts are reusable. Mutable
 			// output paths must still be read even if metadata is unchanged.
-			if artifact.Key == artifactPrefix+"checkpoints/tools-"+artifact.SHA256+".txt" {
+			if receiptPrefix != "" && artifact.Key == receiptPrefix+artifact.SHA256+".txt" {
 				previous[artifact] = true
 			}
 			if !retained[artifact] {

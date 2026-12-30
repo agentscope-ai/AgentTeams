@@ -115,6 +115,42 @@ func (f *matrixExecutionFixture) artifact(name, content string) taskArtifact {
 	return artifact
 }
 
+func TestMessageToolCheckpointIO(t *testing.T) {
+	f := newMatrixExecutionFixture(t, nil)
+	counts := &hookReads{mcLikeOSS: &mcLikeOSS{Memory: f.storage}}
+	f.h.deps.OSS = counts
+	f.expect("claim", nil, 200)
+	cp := &taskCheckpoint{}
+	for i := 0; i < 8; i++ {
+		id := "tools:" + strconv.Itoa(i)
+		cp.Version++
+		cp.Operation = &taskOperation{ID: id, State: "started", Evidence: "[]"}
+		f.expect("checkpoint", cp, 200)
+		data := "tool return " + id
+		digest := sha256.Sum256([]byte(data))
+		a := f.artifact(f.key+"/"+hex.EncodeToString(digest[:])+".txt", data)
+		cp.Version++
+		cp.Artifacts = append(cp.Artifacts, a)
+		cp.CompletedSteps = append(cp.CompletedSteps, id)
+		cp.Operation = &taskOperation{ID: id, State: "verified", Evidence: a.Key}
+		f.expect("checkpoint", cp, 200)
+	}
+	if n := counts.receipts.Load(); n != 8 {
+		t.Fatalf("8 message tools read %d receipts, want 8", n)
+	}
+	// A delivery can include output attachments in the same namespace.
+	// Revalidate them and never use the history shortcut for a missing file.
+	reply := f.artifact(f.key+"/reply.txt", "final result")
+	cp.Version++
+	cp.Result, cp.Delivery, cp.ReplyTxn = &reply, "pending", "stable"
+	if err := f.storage.DeleteObject(t.Context(), cp.Artifacts[0].Key); err != nil {
+		t.Fatal(err)
+	}
+	f.expect("checkpoint", cp, 409)
+	f.artifact(f.key+"/"+cp.Artifacts[0].SHA256+".txt", "tool return tools:0")
+	f.expect("checkpoint", cp, 200)
+}
+
 func TestMatrixMessageSavedResultResumesDeliveryInsteadOfInference(t *testing.T) {
 	f := newMatrixExecutionFixture(t, nil)
 	f.expect("claim", nil, 200)

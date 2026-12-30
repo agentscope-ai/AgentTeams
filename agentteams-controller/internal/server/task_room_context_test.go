@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,6 +28,69 @@ func TestTaskRoomContextUsesScopedTaskRecords(t *testing.T) {
 		if w.Code != 200 || !strings.Contains(w.Body.String(), tc.want) {
 			t.Fatalf("room context %s: %d %s", tc.room, w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestRoomToolCheckSkipsOnlyUnchangedUnrelatedTasks(t *testing.T) {
+	store := ossfake.NewMemory()
+	p := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
+	counts := &getCountingOSS{Memory: store}
+	p.oss = counts
+	h := NewTaskRecoveryHandler(p, ServerDeps{})
+	ctx := withCaller(httptest.NewRequest(http.MethodGet, "/", nil),
+		&authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "dev", Team: "alpha-team"}).Context()
+	setRoom := func(room string) {
+		putTask(store, taskMetaKey, taskMeta(map[string]any{"task_id": "t1", "task_kind": "main", "room_id": room}))
+	}
+	setRoom("!other:test")
+	for i := 0; i < 8; i++ {
+		if b, err := h.roomTaskBinding(ctx, "!target:test"); err != nil || b != nil {
+			t.Fatalf("unexpected binding %v, %v", b, err)
+		}
+	}
+	if reads := counts.gets.Load(); reads != 1 {
+		t.Errorf("repeatedly read unchanged metadata %d times", reads)
+	}
+	for _, etag := range []string{"", "unverified"} {
+		p.oss = &recoveryVersionOverride{getCountingOSS: counts, etag: etag}
+		counts.gets.Store(0)
+		if _, err := h.roomTaskBinding(ctx, "!target:test"); err != nil || counts.gets.Load() != 1 {
+			t.Fatalf("unverified listing skipped metadata for %q: %v", etag, err)
+		}
+	}
+	p.oss = counts
+	setRoom("!target:test")
+	if b, err := h.roomTaskBinding(ctx, "!target:test"); err != nil || b == nil || b.TaskID != "t1" {
+		t.Fatalf("missed new binding %v, %v", b, err)
+	}
+	setRoom("!other:test")
+	if b, err := h.roomTaskBinding(ctx, "!target:test"); err != nil || b != nil {
+		t.Fatalf("used stale room binding %v, %v", b, err)
+	}
+	for n := 0; n < 1000; n++ {
+		key := fmt.Sprintf("teams/alpha-team/shared/tasks/t1/checkpoints/%04d/meta.json", n)
+		if err := store.PutObject(ctx, key, []byte("not a task")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putTask(store, "teams/alpha-team/shared/tasks/t2/meta.json", taskMeta(map[string]any{"task_id": "t2", "task_kind": "main", "room_id": "!target:test"}))
+	if b, err := h.roomTaskBinding(ctx, "!target:test"); err != nil || b == nil || b.TaskID != "t2" {
+		t.Fatalf("missed a new task on a later page %v, %v", b, err)
+	}
+	for n := 1000; n < 2000; n++ {
+		key := fmt.Sprintf("teams/alpha-team/shared/tasks/t1/checkpoints/%04d/meta.json", n)
+		if err := store.PutObject(ctx, key, []byte("not a task")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fallback := &mcLikeOSS{Memory: store}
+	p.oss = fallback
+	if b, err := h.roomTaskBinding(ctx, "!target:test"); err != nil || b == nil || b.TaskID != "t2" || fallback.listCalls == 0 {
+		t.Fatalf("directory fallback lost the room binding %v, %v", b, err)
+	}
+	fallback.failList = true
+	if _, err := h.roomTaskBinding(ctx, "!target:test"); err == nil {
+		t.Fatal("admission proceeded without a complete room lookup")
 	}
 }
 

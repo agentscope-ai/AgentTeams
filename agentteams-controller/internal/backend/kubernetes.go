@@ -556,7 +556,7 @@ func (k *K8sBackend) Status(ctx context.Context, name string) (*WorkerResult, er
 		}
 	}
 
-	return &WorkerResult{
+	result := &WorkerResult{
 		Name:            name,
 		Backend:         "k8s",
 		DeploymentMode:  DeployCloud,
@@ -568,7 +568,11 @@ func (k *K8sBackend) Status(ctx context.Context, name string) (*WorkerResult, er
 		HandoffSpecHash: pod.Labels[RuntimeHandoffSpecLabel],
 		Message:         message,
 		RawStatus:       rawStatus,
-	}, nil
+	}
+	if pod.DeletionTimestamp == nil && result.HandoffLabel != "" {
+		result.TerminatedInstanceID = terminatedPodInstanceID(pod)
+	}
+	return result, nil
 }
 
 func podInstanceID(pod *corev1.Pod) string {

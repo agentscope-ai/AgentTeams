@@ -46,7 +46,9 @@ func workerRuntimeCmd(switchRuntime bool) *cobra.Command {
 		if switchRuntime {
 			requestID := id
 			if requestID == "" {
-				if op := state.Handoff; op != nil && op.TargetRuntime == target && op.TargetSubscription == subscription {
+				// Replaying a failed target's ID only reads the old operation.
+				// A fresh ID asks the Controller to recheck it under If-Match.
+				if op := state.Handoff; op != nil && state.TargetFailure == "" && op.TargetRuntime == target && op.TargetSubscription == subscription {
 					requestID = op.ID
 				} else {
 					requestID = uuid.NewString()

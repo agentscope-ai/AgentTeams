@@ -220,6 +220,9 @@ func TestMatrixMessageStopsAfterThreeRetriesAndDeliversFailureOnce(t *testing.T)
 	if string(response["recovery"]) != `"deliver"` || !strings.Contains(string(response["saved_result"]), "处理失败") {
 		t.Fatalf("fifth claim resumed inference after three retries: %s", response)
 	}
+	if !strings.Contains(string(response["saved_result"]), "$input") || !strings.Contains(string(response["saved_result"]), "MESSAGE_REPLAY") {
+		t.Fatalf("failure reply omitted the source event or reason: %s", response["saved_result"])
+	}
 	again := f.expect("claim", nil, 200)
 	if string(again["execution"]) != string(response["execution"]) {
 		t.Fatalf("delivery retry replaced the failure receipt: %s", again)
@@ -230,6 +233,8 @@ func TestMatrixMessageStopsAfterThreeRetriesAndDeliversFailureOnce(t *testing.T)
 	f.expect("checkpoint", cp, 200)
 	if response := f.expect("claim", nil, 200); string(response["recovery"]) != `"done"` {
 		t.Fatalf("terminal failure was requeued: %s", response)
+	} else if !strings.Contains(string(response["execution"]), `"failure_reason":"MESSAGE_REPLAY"`) {
+		t.Fatalf("failure diagnosis lost after delivery: %s", response["execution"])
 	}
 }
 
@@ -296,6 +301,13 @@ func TestMatrixMessageCancellationCannotBeOverwrittenByLateReply(t *testing.T) {
 	f.expect("checkpoint", &taskCheckpoint{Version: 1, Result: &result, Delivery: "pending", ReplyTxn: "late"}, 409)
 	if response := f.expect("claim", nil, 200); string(response["recovery"]) != `"done"` {
 		t.Fatalf("cancelled message resumed: %s", response)
+	}
+	if err := f.h.store.ReclaimHistory(t.Context(), "runtime-alice", f.start); err != nil {
+		t.Fatal(err)
+	}
+	row, err := f.h.store.Input(t.Context(), "runtime-alice", f.key)
+	if err != nil || row.Input.Content["body"] != "complete the remaining work" || row.EventID != "$input" {
+		t.Fatalf("cancellation before native persistence lost its input: %+v %v", row, err)
 	}
 }
 
@@ -574,6 +586,8 @@ func TestMatrixRecoveryErrorBudget(t *testing.T) {
 			}
 			if got := f.expect("claim", nil, 200); string(got["recovery"]) != `"done"` {
 				t.Fatalf("failed message reopened: %s", got)
+			} else if !strings.Contains(string(got["execution"]), `"failure_reason":"DISPATCH_FAILED"`) {
+				t.Fatalf("dispatch failure reason lost: %s", got["execution"])
 			}
 			state, _, err := f.h.store.Load(t.Context(), "runtime-alice")
 			if err != nil || len(state.Pending) != 0 {

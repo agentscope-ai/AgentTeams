@@ -141,7 +141,8 @@ func TestMatrixStopsRepeatedPendingToolWithoutClearingTask(t *testing.T) {
 		f.expect("checkpoint", &taskCheckpoint{Version: 1, Operation: op}, 409)
 	}
 	after, _ := f.storage.GetObject(t.Context(), key)
-	if string(before) != string(after) || string(f.expect("claim", nil, 200)["recovery"]) != `"deliver"` {
+	saved := f.expect("claim", nil, 200)
+	if string(before) != string(after) || string(saved["recovery"]) != `"deliver"` || !strings.Contains(string(saved["saved_result"]), verificationRequired) {
 		t.Fatal("replayed or cleared an unknown effect")
 	}
 }
@@ -196,7 +197,8 @@ func TestMatrixGuardStopsOnlyOneMessage(t *testing.T) {
 	}, func(key string, data []byte) taskArtifact { return f.artifact(key, string(data)) })
 	f.replace()
 	saved := f.expect("claim", nil, 200)
-	if string(saved["recovery"]) != `"deliver"` || !strings.Contains(string(saved["saved_result"]), matrixMessageFailure) {
+	if string(saved["recovery"]) != `"deliver"` || !strings.Contains(string(saved["saved_result"]), matrixMessageFailure) ||
+		!strings.Contains(string(saved["saved_result"]), retryExhausted) {
 		t.Fatal("failed input replayed")
 	}
 	var run taskExecution

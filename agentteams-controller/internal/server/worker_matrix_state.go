@@ -120,7 +120,7 @@ func (h *WorkerMatrixHandler) Get(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err)
 		return
 	}
-	h.settleAbsentTaskPending(r.Context(), name, state)
+	h.filterPending(r.Context(), name, state)
 	w.Header().Set("ETag", etag)
 	httputil.WriteJSON(w, 200, map[string]any{"state": state, "etag": etag, "instance_id": instance, "runtime": runtime, "group_control_version": 1, "group_control_recovery": true, "intake_quarantine": 1, "input_batch": true, "task_supplements": true})
 }
@@ -256,12 +256,12 @@ func (h *WorkerMatrixHandler) Update(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err)
 		return
 	}
-	h.settleAbsentTaskPending(r.Context(), name, state)
+	h.filterPending(r.Context(), name, state)
 	w.Header().Set("ETag", etag)
 	httputil.WriteJSON(w, 200, map[string]any{"state": state, "etag": etag})
 }
 
-// settleAbsentTaskPending hides pending task work whose Task no longer exists.
+// filterPending hides settled digest notifications and deleted Task work.
 // A task notification stays pending until its Task is settled; when the Task is
 // deleted first, the Worker runtime keeps re-reading work it can never
 // acknowledge. Only a definitive absence (task state backend and object store
@@ -269,17 +269,19 @@ func (h *WorkerMatrixHandler) Update(w http.ResponseWriter, r *http.Request) {
 // transient storage errors keep it pending so a later sync can still succeed.
 // The persisted index is left untouched: this is a read-side view, matching
 // how a missing Task already surfaces as "definitively absent" in coordination.
-func (h *WorkerMatrixHandler) settleAbsentTaskPending(ctx context.Context, name string, state *service.WorkerMatrixState) {
+func (h *WorkerMatrixHandler) filterPending(ctx context.Context, name string, state *service.WorkerMatrixState) {
 	if state == nil || len(state.Pending) == 0 {
 		return
 	}
 	kept := make([]string, 0, len(state.Pending))
 	for _, key := range state.Pending {
-		verdict, cached := h.probes.Get(key)
+		// One room event can have different work and receipts per Worker.
+		probeKey := name + "/" + key
+		verdict, cached := h.probes.Get(probeKey)
 		if !cached {
-			absent, ttl := h.probePendingTask(ctx, name, key)
-			h.probes.Add(key, absent, ttl)
-			verdict = absent
+			hide, ttl := h.probePending(ctx, name, key)
+			h.probes.Add(probeKey, hide, ttl)
+			verdict = hide
 		}
 		if !verdict.(bool) {
 			kept = append(kept, key)
@@ -290,13 +292,16 @@ func (h *WorkerMatrixHandler) settleAbsentTaskPending(ctx context.Context, name 
 	}
 }
 
-// probePendingTask classifies one pending entry for the Worker-visible view:
-// task work whose Task is definitively gone is hidden, everything else stays
-// visible. Input bytes are immutable, so the classification is cached; only
-// Task existence is re-verified while the entry remains pending.
-func (h *WorkerMatrixHandler) probePendingTask(ctx context.Context, name, key string) (bool, time.Duration) {
+func (h *WorkerMatrixHandler) probePending(ctx context.Context, name, key string) (bool, time.Duration) {
 	input, err := h.store.Input(ctx, name, key)
-	if err != nil || input == nil || input.Work == nil || input.Work.Kind != "task" {
+	if err != nil || input == nil {
+		return false, pendingTaskRecheck
+	}
+	if input.Intent == "control" && input.Work == nil {
+		// Native evidence can change independently of the queue ETag.
+		return input.DigestReceiptID() != "", pendingTaskRecheck
+	}
+	if input.Work == nil || input.Work.Kind != "task" {
 		return false, pendingProbeTTL
 	}
 	absent, err := h.taskAbsent(ctx, input.Work)

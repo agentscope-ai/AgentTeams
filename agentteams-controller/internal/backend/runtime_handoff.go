@@ -150,6 +150,11 @@ func (k *K8sBackend) StopRuntimeInstance(ctx context.Context, name, instance str
 		}
 		return handoffPodTerminated(pod, instance), nil
 	}
+	if handoffPodTerminated(pod, instance) {
+		// Already stopped before this request. Persist the observation
+		// before RemoveStoppedRuntime issues the UID-conditional delete.
+		return true, nil
+	}
 	if podInstanceID(pod) != instance {
 		return false, errors.New("source Pod container start changed")
 	}
@@ -167,36 +172,43 @@ func (k *K8sBackend) StopRuntimeInstance(ctx context.Context, name, instance str
 }
 
 func handoffPodTerminated(pod *corev1.Pod, instance string) bool {
-	if pod.Status.Phase != corev1.PodFailed && pod.Status.Phase != corev1.PodSucceeded {
-		return false
+	return instance != "" && terminatedPodInstanceID(pod) == instance
+}
+
+func terminatedPodInstanceID(pod *corev1.Pod) string {
+	if pod.UID == "" || (pod.Status.Phase != corev1.PodFailed && pod.Status.Phase != corev1.PodSucceeded) {
+		return ""
 	}
-	workerExited := false
+	var instance string
 	reported := make(map[string]bool)
 	for _, statuses := range [][]corev1.ContainerStatus{pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses, pod.Status.EphemeralContainerStatuses} {
 		for _, container := range statuses {
 			terminated := container.State.Terminated
 			if terminated == nil || terminated.FinishedAt.IsZero() || terminated.Reason == "ContainerStatusUnknown" {
-				return false
+				return ""
 			}
 			reported[container.Name] = true
 			if container.Name == "worker" {
-				workerExited = string(pod.UID)+"/"+container.ContainerID+"/"+terminated.StartedAt.UTC().Format(time.RFC3339Nano) == instance
+				if container.ContainerID == "" || terminated.StartedAt.IsZero() || (terminated.ContainerID != "" && terminated.ContainerID != container.ContainerID) {
+					return ""
+				}
+				instance = string(pod.UID) + "/" + container.ContainerID + "/" + terminated.StartedAt.UTC().Format(time.RFC3339Nano)
 			}
 		}
 	}
 	for _, group := range [][]corev1.Container{pod.Spec.Containers, pod.Spec.InitContainers} {
 		for _, container := range group {
 			if !reported[container.Name] {
-				return false
+				return ""
 			}
 		}
 	}
 	for _, container := range pod.Spec.EphemeralContainers {
 		if !reported[container.Name] {
-			return false
+			return ""
 		}
 	}
-	return workerExited
+	return instance
 }
 
 func (k *K8sBackend) RemoveStoppedRuntime(ctx context.Context, name, instance string) (bool, error) {

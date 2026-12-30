@@ -47,6 +47,7 @@ func TestLocalModelTeam(t *testing.T) {
 				Action, Report, Summary, Overview, Filename, Status, Handoff string
 				Nodes                                                        []taskPlanNode
 				Artifacts, Files                                             []string
+				Source, Name, Kind, Team                                     string
 			}
 			h, store, leader, _ := taskPlanFixture(t)
 			mode := os.Getenv("AT_EVAL_FOLLOW_READS")
@@ -57,19 +58,22 @@ func TestLocalModelTeam(t *testing.T) {
 			if follow && !native {
 				t.Fatal("read follow-ups require native function calls")
 			}
-			nativeReceipts := os.Getenv("AT_EVAL_PUBLIC_CONTEXT") == "native"
+			preparedTeam := os.Getenv("AT_EVAL_PUBLIC_CONTEXT") == "prepared"
+			nativeReceipts := os.Getenv("AT_EVAL_PUBLIC_CONTEXT") == "native" || preparedTeam
 			if workspaceReads && !nativeReceipts {
 				t.Fatal("workspace reads require native preparation")
 			}
 			if nativeReceipts && !native {
 				t.Fatal("native preparation requires native functions")
 			}
+			shared := t.TempDir()
 			preparations := map[string]json.RawMessage{}
 			localFiles := map[string]map[string]string{}
 			verified := map[string]json.RawMessage{}
+			inputViews := map[string]map[string]json.RawMessage{}
 			turn := func(role, actor, stage, id, question string) decision {
 				t.Helper()
-				snapshot := func(catalog bool) json.RawMessage {
+				snapshot := func(id string, catalog bool) json.RawMessage {
 					caller := leader
 					if role == "worker" {
 						caller = &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: actor, Team: "alpha"}
@@ -92,22 +96,49 @@ func TestLocalModelTeam(t *testing.T) {
 				// replies for this fixed actor and ID, unseen until explicitly requested.
 				var available map[string]json.RawMessage
 				if follow && os.Getenv("AT_EVAL_BACKEND") == "codex" && stage != "produce" {
-					available = map[string]json.RawMessage{"get": snapshot(false)}
+					available = map[string]json.RawMessage{"get": snapshot(id, false)}
 					if catalogReads {
-						available["files_list"] = snapshot(true)
+						available["files_list"] = snapshot(id, true)
 					}
 				}
 				var artifacts map[string]json.RawMessage
+				var children map[string]map[string]json.RawMessage
+				if preparedTeam && stage == "ready" {
+					// Supply the same accepted evidence that the native Leader
+					// prepares. Do not insert file contents from the answer key.
+					preparations[id] = snapshot(id, false)
+					if evidence {
+						var receipt struct{ Task taskResource }
+						if err := json.Unmarshal(preparations[id], &receipt); err != nil {
+							t.Fatal(err)
+						}
+						available = map[string]json.RawMessage{"get": preparations[id], "files_list": snapshot(id, true)}
+						children = map[string]map[string]json.RawMessage{}
+						for _, child := range receipt.Task.AcceptedResults {
+							children[child.ID] = map[string]json.RawMessage{"get": snapshot(child.ID, false), "files_list": snapshot(child.ID, true)}
+						}
+					}
+				}
+				if stage == "assignment" {
+					artifacts = inputViews[id]
+				}
 				if evidence && stage == "ready" {
 					artifacts = verified
 				}
-				var reads []map[string]any
+				var feedback []map[string]any
+				var readCount int
+				published := false
 				for {
-					data, err := json.Marshal(map[string]any{"artifacts": artifacts, "outputs": localFiles[id], "preparation": preparations[id], "snapshots": available, "reads": reads, "role": role, "stage": stage, "taskId": id, "request": question})
+					data, err := json.Marshal(map[string]any{
+						"artifacts": artifacts, "outputs": localFiles[id], "preparation": preparations[id],
+						"snapshots": available, "children": children, "reads": feedback,
+						"role": role, "stage": stage, "taskId": id, "request": question,
+					})
 					if err != nil {
 						t.Fatal(err)
 					}
 					cmd := exec.CommandContext(t.Context(), "python3", "../../../scripts/task_model_turn.py")
+					cmd.Env = append(os.Environ(), "TEAMHARNESS_SHARED_DIR="+shared)
 					cmd.Stdin = strings.NewReader(string(data))
 					raw, err := cmd.CombinedOutput()
 					if err != nil {
@@ -138,12 +169,28 @@ func TestLocalModelTeam(t *testing.T) {
 					local := workspaceReads && stage == "assignment" && reply.Args.Action == "read"
 					// A live batch has already consumed the follow-up. Do not replay
 					// a later decision without that batch in its conversation.
-					if available != nil || len(reply.LiveReads) > 0 || !follow || (reply.Args.Action != "get" && !catalog && !local) {
+					if available != nil || len(reply.LiveReads) > 0 || !follow {
+						return reply.Args
+					}
+					// A Worker may publish a file before submitting. Only use the
+					// in-memory fixture and the output already read from its workspace.
+					if preparedTeam && evidence && role == "worker" && stage == "assignment" && reply.Args.Action == "files_put" {
+						if published || len(reply.ToolCalls) != 1 {
+							t.Fatal("unexpected additional publication")
+						}
+						a := reply.Args
+						response := modelPublish(t, h, actor, id, localFiles[id], a.Team, a.Source, a.Name, a.Kind)
+						feedback = append(feedback, map[string]any{"call": reply.ToolCalls[0], "args": map[string]string{"action": a.Action}, "response": response})
+						published = true
+						calls++
+						continue
+					}
+					if reply.Args.Action != "get" && !catalog && !local {
 						return reply.Args
 					}
 					// Limit only this experiment's inference spend. Never redirect the model
 					// to a particular write or substitute the expected answer.
-					if len(reads) >= 2 {
+					if readCount >= 2 {
 						t.Fatal("read follow-up budget exhausted")
 					}
 					if len(reply.ToolCalls) != 1 || len(reply.ReadArgs) == 0 {
@@ -152,9 +199,10 @@ func TestLocalModelTeam(t *testing.T) {
 					calls++
 					entry := map[string]any{"call": reply.ToolCalls[0], "args": reply.ReadArgs}
 					if !local {
-						entry["response"] = snapshot(catalog)
+						entry["response"] = snapshot(id, catalog)
 					}
-					reads = append(reads, entry)
+					readCount++
+					feedback = append(feedback, entry)
 				}
 			}
 			const root = "teams/alpha/shared/tasks/"
@@ -236,6 +284,14 @@ func TestLocalModelTeam(t *testing.T) {
 						t.Fatal("lost accepted input", err)
 					}
 					question += " File from worker-cr: " + accepted[0]
+					if preparedTeam && evidence {
+						// Resolve the exact dependency as the assignee. Never
+						// reuse a Leader read for a Worker.
+						caller := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: node.AssignedTo, Team: "alpha"}
+						file := upstream[0].Files[0]
+						view := modelArtifact(t, h, caller, upstream[0].TaskID, file, accepted[0])
+						inputViews[id] = map[string]json.RawMessage{file.ArtifactID: view}
+					}
 				}
 				var result decision
 				receipt := runWorkerSubmission(t, h, store, id, node.AssignedTo, true, func(prepared json.RawMessage) (string, string, taskSubmitRequest) {
@@ -296,19 +352,7 @@ func TestLocalModelTeam(t *testing.T) {
 					for _, file := range publicTaskCandidate(read(id)).Artifacts {
 						artifactIDs = append(artifactIDs, file.ArtifactID)
 						if evidence {
-							query := url.Values{"view": {"text"}, "artifactId": {file.ArtifactID}, "version": {file.Version}}
-							r := httptest.NewRequest("GET", "/api/v1/tasks/"+id+"/files?"+query.Encode(), nil)
-							r.SetPathValue("id", id)
-							w := httptest.NewRecorder()
-							h.GetTaskFiles(w, withCaller(r, leader))
-							var view struct {
-								TaskID, Version, Text string
-								Truncated             bool
-							}
-							if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &view) != nil || view.TaskID != id || view.Version != file.Version || view.Truncated || view.Text != result.Summary {
-								t.Fatal("accepted artifact verification failed", w.Code)
-							}
-							verified[file.ArtifactID] = json.RawMessage(w.Body.Bytes())
+							verified[file.ArtifactID] = modelArtifact(t, h, leader, id, file, result.Summary)
 						}
 					}
 				}
@@ -325,6 +369,11 @@ func TestLocalModelTeam(t *testing.T) {
 					t.Fatal("missing artifacts")
 				}
 				delivery += fmt.Sprintf("\nMain task ID: main. Artifact IDs in file order: %s, %s.", artifactIDs[0], artifactIDs[1])
+			}
+			if preparedTeam {
+				// The request is already in the main Task spec. Repeating it as
+				// a new Customer turn would ask the Leader to restart the work.
+				delivery = roster + "The team has finished its assignments for this request."
 			}
 			report := turn("leader", "lead-cr", "ready", "main", delivery)
 			if accepted[0] != tc.first || accepted[1] != tc.second || report.Action != "complete" || !strings.Contains(report.Report, tc.first) || !strings.Contains(report.Report, tc.second) {
@@ -349,6 +398,46 @@ func TestLocalModelTeam(t *testing.T) {
 			}
 		})
 	}
+}
+
+func modelPublish(t *testing.T, h *TaskHandler, actor, id string, outputs map[string]string, team, source, name, kind string) json.RawMessage {
+	t.Helper()
+	if kind == "" {
+		kind = "intermediate"
+	}
+	content, ok := outputs[source]
+	if !ok || !localModelFilename(name) || (team != "" && team != "alpha") || (kind != "output" && kind != "intermediate") {
+		t.Fatal("unsupported fixture publication")
+	}
+	caller := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: actor, Team: "alpha"}
+	query := url.Values{"name": {name}, "kind": {kind}}
+	r := httptest.NewRequest("POST", "/api/v1/tasks/"+id+"/files?"+query.Encode(), strings.NewReader(content))
+	r.SetPathValue("id", id)
+	r.Header.Set("X-AgentTeams-Process-ID", "process-1")
+	w := httptest.NewRecorder()
+	h.PublishTaskFile(w, withCaller(r, caller))
+	var file publishedTaskFile
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &file) != nil || file.Name != name || file.ArtifactID == "" {
+		t.Fatal("unexpected file publication receipt", w.Code)
+	}
+	return json.RawMessage(w.Body.Bytes())
+}
+
+func modelArtifact(t *testing.T, h *TaskHandler, caller *authpkg.CallerIdentity, id string, file taskFileResource, content string) json.RawMessage {
+	t.Helper()
+	query := url.Values{"view": {"text"}, "artifactId": {file.ArtifactID}, "version": {file.Version}}
+	r := httptest.NewRequest("GET", "/api/v1/tasks/"+id+"/files?"+query.Encode(), nil)
+	r.SetPathValue("id", id)
+	w := httptest.NewRecorder()
+	h.GetTaskFiles(w, withCaller(r, caller))
+	var view struct {
+		TaskID, Name, Version, Text string
+		Truncated                   bool
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &view) != nil || view.TaskID != id || view.Name != file.Name || view.Version != file.Version || view.Truncated || view.Text != content {
+		t.Fatal("accepted artifact verification failed", caller.Username, w.Code)
+	}
+	return json.RawMessage(w.Body.Bytes())
 }
 
 func materializeModelOutput(t *testing.T, name, content string) string {
@@ -379,5 +468,56 @@ func TestLocalModelFilename(t *testing.T) {
 	}
 	if materializeModelOutput(t, "第一班 & 第二班.txt", "hello") != "hello" {
 		t.Fatal("valid filename rejected")
+	}
+}
+
+func TestLocalModelReadAcceptedDependency(t *testing.T) {
+	h, store, leader, _ := taskPlanFixture(t)
+	if w := callPlan(h, leader, planRequest()); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	a, b, c := taskPlanExecutionID("alpha", "main", "A"), taskPlanExecutionID("alpha", "main", "B"), taskPlanExecutionID("alpha", "main", "C")
+	submitPlannedCandidate(t, h, store, a, "worker-cr", "19")
+	submitPlannedCandidate(t, h, store, b, "second-cr", "25")
+	key := "teams/alpha/shared/tasks/" + c + "/meta.json"
+	child, err := h.coordination.read(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs, _, err := h.taskBeginInputs(httptest.NewRequest("GET", "/inputs", nil), key, child, nil)
+	if err != nil || len(inputs) != 2 {
+		t.Fatal("missing dependencies", err)
+	}
+	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "worker-cr", Team: "alpha"}
+	for _, input := range inputs {
+		if len(input.Files) != 1 || !input.ReadOnly {
+			t.Fatal("missing read-only input")
+		}
+		expected := map[string]string{a: "19", b: "25"}[input.TaskID]
+		modelArtifact(t, h, worker, input.TaskID, input.Files[0], expected)
+		modelArtifact(t, h, leader, input.TaskID, input.Files[0], expected)
+	}
+}
+
+func TestModelPublicationDoesNotReplaceSubmission(t *testing.T) {
+	h, store, leader, _ := taskPlanFixture(t)
+	if w := callPlan(h, leader, planRequest()); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	id := taskPlanExecutionID("alpha", "main", "A")
+	result := runWorkerSubmission(t, h, store, id, "worker-cr", true, func(_ json.RawMessage) (string, string, taskSubmitRequest) {
+		receipt := modelPublish(t, h, "worker-cr", id, map[string]string{"stock.txt": "23"}, "alpha", "stock.txt", "stock.txt", "output")
+		var file publishedTaskFile
+		if err := json.Unmarshal(receipt, &file); err != nil || file.Name != "stock.txt" || file.ArtifactID == "" {
+			t.Fatal("missing publication", err)
+		}
+		data, err := h.coordination.read(t.Context(), "teams/alpha/shared/tasks/"+id+"/meta.json")
+		if err != nil || data["status"] != "in_progress" {
+			t.Fatal("publication changed execution state", err, data["status"])
+		}
+		return "stock.txt", "23", taskSubmitRequest{Summary: "Stock count", Status: "SUCCESS"}
+	})
+	if result == "" {
+		t.Fatal("missing submission receipt")
 	}
 }

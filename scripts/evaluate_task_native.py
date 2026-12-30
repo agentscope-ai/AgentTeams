@@ -1,4 +1,4 @@
-"""Natural requests with native tool calling. Never dispatch a generated command."""
+"""Measure first decisions only. Never dispatch a generated command or infer delivery."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -153,14 +153,14 @@ def main():
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--cases", type=Path, default=SUITE)
-    parser.add_argument("--strict", action="store_true", help="Exit nonzero if any previously valid call regresses")
+    parser.add_argument("--strict", action="store_true", help="Flag every lost first decision, including status lookups. Does not grade delivery.")
     parser.add_argument("--grouped", action="store_true", help="Evaluate grouped candidate functions before deployment")
     parser.add_argument("--baseline-grouped", action="store_true", help="Use grouped functions for the baseline too")
     parser.add_argument("--mcp", action="store_true", help="Use the namespaced Leader MCP catalog and team prompt")
     args = parser.parse_args()
     raw = args.cases.read_bytes()
     cases = json.loads(raw)
-    report = dict(model=args.model, backend=os.getenv("AT_EVAL_BACKEND", "ollama"),
+    report = dict(scope="first_decision_only", model=args.model, backend=os.getenv("AT_EVAL_BACKEND", "ollama"),
                   seed=args.seed, mcp=args.mcp, grouped=args.grouped, baseline_grouped=args.baseline_grouped,
                   suite=hashlib.sha256(raw).hexdigest())
     prepared = {}
@@ -199,6 +199,12 @@ def main():
                             valid=sum(r["valid"] for r in rows),
                             total_tokens=sum(r["input_tokens"] + r["output_tokens"] for r in rows))
     report["first_decision_changes"] = decision_changes(report["before"]["rows"], report["after"]["rows"])
+    # Preserve the legacy strict series for comparison. Annotate all
+    # status-first rows, including those already present in both versions.
+    for side, _, _ in revisions:
+        report[side]["status_first_pending_followup"] = [
+            r["id"] for r in report[side]["rows"] if first_decision(r) == "status_first"
+        ]
     report["regressions"] = [a["id"] for a, b in zip(report["before"]["rows"], report["after"]["rows"], strict=True)
                              if a["valid"] and not b["valid"]]
     print(json.dumps(report, indent=2, ensure_ascii=False))

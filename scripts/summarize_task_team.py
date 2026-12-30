@@ -1,10 +1,46 @@
 """Compare the verbose logs from two opt-in TestLocalModelTeam runs."""
+from collections import Counter
 import argparse
 import json
 from pathlib import Path
 import re
 
 CASES = {"parallel", "dependency", "lookup", "ordering", "outage"}
+
+
+def read_counts(turns):
+    """Count observed requests, not internal controller prefetches or model inferences."""
+    counts = Counter()
+    seen = set()
+    repeated = 0
+    for turn in turns:
+        for call in turn["requested_calls"]:
+            if not isinstance(call, dict) or not isinstance(call.get("function"), dict):
+                continue
+            fn = call["function"]
+            args = fn.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    continue
+            if not isinstance(args, dict):
+                continue
+            name = fn.get("name")
+            if not isinstance(name, str):
+                continue
+            action = {"task_status": "get", "read": "read"}.get(name, args.get("action"))
+            if not isinstance(action, str):
+                continue
+            if name not in {"task", "task_files", "task_status", "read"} or action not in {
+                "get", "read", "files_list", "files_read"
+            }:
+                continue
+            counts[action] += 1
+            key = (turn["actor"], turn["stage"], name, json.dumps(args, sort_keys=True))
+            repeated += key in seen
+            seen.add(key)
+    return dict(counts=counts, exact_repeats=repeated)
 
 
 def parse(lines):
@@ -20,6 +56,7 @@ def parse(lines):
                           "input": decision["input_tokens"], "output": decision["output_tokens"],
                           "action": decision.get("args", {}).get("action"),
                           "live_reads": decision.get("live_reads", []),
+                          "requested_calls": [*decision.get("live_reads", []), *decision.get("tool_calls", [])],
                           "read_rounds": decision.get("read_rounds", len(decision.get("live_reads", []))),
                           "error": decision.get("error")})
         if "TEAM case=" in line:
@@ -33,7 +70,10 @@ def parse(lines):
             cases[name] = {key: int(fields[key]) for key in ("input", "output", "calls", "elapsed_ms")}
             if any(sum(turn[k] for turn in turns) != cases[name][k] for k in ("input", "output")):
                 raise ValueError("Inconsistent token accounting: " + name)
-            cases[name].update(success=fields["success"] == "true", turns=turns)
+            reads = read_counts(turns)
+            for turn in turns:
+                turn.pop("requested_calls")
+            cases[name].update(success=fields["success"] == "true", turns=turns, reads=reads)
             turns = []
         if re.match(r"^--- (PASS|FAIL): TestLocalModelTeam ", line):
             status = line.split()[1]
@@ -48,7 +88,15 @@ def compare(before, after):
               "regressions": [k for k in before if before[k]["success"] and not after[k]["success"]],
               "improvements": [k for k in before if not before[k]["success"] and after[k]["success"]]}
     for version, cases in (("before", before), ("after", after)):
+        # A status query is neither a failed task nor proof of delivery.
+        # Keep final acceptance independent from the number of reads.
+        queried = [k for k, c in cases.items() if c["reads"]["counts"].get("get")]
         result[version] = {
+            "status_paths": {
+                "delivered_after_lookup": [k for k in queried if cases[k]["success"]],
+                "unverified_after_lookup": [k for k in queried if not cases[k]["success"]],
+                "delivered_without_lookup": [k for k, c in cases.items() if c["success"] and k not in queried],
+            },
             "passed": sum(c["success"] for c in cases.values()),
             "comparable_totals": {field: sum(cases[k][field] for k in complete)
                                   for field in ("input", "output", "calls", "elapsed_ms")} if complete else None,

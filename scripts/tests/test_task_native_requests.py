@@ -235,3 +235,106 @@ class NativeRequestTest(unittest.TestCase):
         self.assertEqual(bench["first_decision"](dict(reads, error="unknown tool")), "other")
         with self.assertRaises(ValueError):
             bench["decision_changes"](before, after[::-1])
+
+    def test_leader_receives_validated_ready_evidence_without_raw_file_contents(self):
+        prepare = runpy.run_path(str(scripts / "task_model_turn.py"))["prepared_leader_context"]
+        node = dict(taskId="step", status="completed")
+        child = dict(id="step", kind="execution", mainTaskId="parent", status="completed",
+                     submissionId="dispatch", resultStatus="SUCCESS",
+                     handoff=dict(actorRole="worker", actorName="editor", submissionId="dispatch"),
+                     candidate=dict(id="dispatch", summary="Verified result", report="Private body",
+                                    artifacts=[dict(name="out.txt", artifactId="artifact", version="v1")]))
+        receipt = dict(task=dict(id="parent", kind="main", status="in_progress", nodes=[node],
+                                 acceptedResults=[child]))
+        before = json.dumps(receipt)
+        result = prepare(assets, "parent", receipt)
+        self.assertNotIn("Private body", result)
+        self.assertIn("Verified result", result)
+        self.assertIn('"artifactId": "artifact"', result)
+        self.assertNotIn("acceptedResults", result)
+        self.assertEqual(json.dumps(receipt), before)
+        with self.assertRaises(ValueError):
+            prepare(assets, "foreign", receipt)
+        child["submissionId"] = "newer"
+        with self.assertRaises(ValueError):
+            prepare(assets, "parent", receipt)
+
+    def test_parallel_worker_reads_keep_local_file_and_dependency_separate(self):
+        tools = runpy.run_path(str(scripts / "task_model_turn.py"))
+        view = dict(taskId="source", name="units.txt", version="v", text="13", truncated=False)
+        turn = dict(taskId="next", outputs={"units.txt": "26"}, artifacts={"proof": view})
+        calls = [dict(id="local", function=dict(name="read", arguments=dict(path="units.txt"))),
+                 dict(id="input", function=dict(name="task", arguments=dict(
+                     action="files_read", taskId="source", artifactId="proof", version="v")))]
+        result = dict(message=dict(tool_calls=calls), prompt_eval_count=1, eval_count=1)
+
+        def chat(body):
+            local, source = body["messages"][-2:]
+            self.assertEqual(json.loads(local["content"]), {"content": "26"})
+            self.assertEqual(json.loads(source["content"]), view)
+            return dict(message={}, prompt_eval_count=2, eval_count=1)
+
+        def read(call):
+            return tools["local_read"](call, turn, None, lambda _: None, self.fail)
+
+        reply = tools["read_batch"](dict(messages=[]), result, read, chat)
+        self.assertEqual(reply["live_reads"], calls)
+        calls[1]["function"]["arguments"]["taskId"] = "next"
+        self.assertIs(tools["read_batch"](dict(messages=[]), result, read, self.fail), result)
+
+    def test_prepared_leader_follows_read_batches_without_dropping_earlier_results(self):
+        tools = runpy.run_path(str(scripts / "task_model_turn.py"))
+        turn = dict(taskId="parent", snapshots={"get": {"task": {"id": "parent"}}},
+                    children={k: {"get": {"task": {"id": k}}} for k in ("a", "b")})
+
+        def read(call):
+            return tools["local_read"](call, turn, None, lambda _: None, lambda args, f: f(args))
+
+        def reply(*ids):
+            calls = [dict(id="call-" + k, function=dict(name="task", arguments=dict(action="get", taskId=k)))
+                     for k in ids]
+            return dict(message=dict(tool_calls=calls), prompt_eval_count=4, eval_count=3)
+
+        replies = iter([reply("parent"), reply("foreign")])
+        histories = []
+
+        def chat(body):
+            histories.append([json.loads(item["content"])["task"]["id"] for item in body["messages"]
+                              if item["role"] == "tool"])
+            return next(replies)
+
+        result = tools["read_batch"](dict(messages=[]), reply("a", "b"), read, chat, prepared=True)
+        self.assertEqual(histories, [["a", "b"], ["a", "b", "parent"]])
+        self.assertEqual((result["prompt_eval_count"], result["eval_count"]), (12, 9))
+        self.assertEqual(result["read_rounds"], 2)
+        self.assertEqual(len(result["live_reads"]), 3)
+        self.assertEqual(result["message"]["tool_calls"][0]["id"], "call-foreign")
+        self.assertIsNone(read(dict(function=dict(name="task", arguments=dict(action="cancel", taskId="a")))))
+
+    def test_prepared_model_cannot_loop_on_same_read_indefinitely(self):
+        tools = runpy.run_path(str(scripts / "task_model_turn.py"))
+
+        def repeat(_):
+            call = dict(id="r", function=dict(name="task", arguments=dict(action="get", taskId="main")))
+            return dict(message=dict(tool_calls=[call]), prompt_eval_count=5, eval_count=1)
+
+        result = tools["read_batch"](dict(messages=[]), repeat(None), lambda _: {}, repeat, prepared=True)
+        self.assertEqual(result["read_rounds"], 3)
+        self.assertEqual(result["prompt_eval_count"], 20)
+        self.assertEqual(result["eval_count"], 4)
+
+    def test_publication_defaults_match_native_bridge_without_mutating_model_call(self):
+        tools = runpy.run_path(str(scripts / "task_model_turn.py"))
+        cli = runpy.run_path(str(assets / "mcp/common/task_cli.py"))
+        upload = dict(action="files_put", taskId="x", source="data.csv", kind="output")
+        with patch.dict(cli["run"].__globals__, {"_run": lambda args: args}), patch.dict(
+                "os.environ", {"AGENTTEAMS_CONTROLLER_URL": "", "TEAMHARNESS_SHARED_DIR": "/work"}):
+            for args in (upload, dict(upload, name="renamed.csv"), dict(upload, source="sub/file.txt")):
+                self.assertEqual(tools["task_defaults"](args), cli["run"](args))
+            self.assertNotIn("name", upload)
+            command, _, _ = bench["contract"](assets)
+            command(tools["task_defaults"](upload))
+            with self.assertRaisesRegex(ValueError, "relative"):
+                command(tools["task_defaults"](dict(upload, source="../data.csv")))
+            with self.assertRaisesRegex(ValueError, "name required"):
+                command(tools["task_defaults"](dict(upload, name="")))

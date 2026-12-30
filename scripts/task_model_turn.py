@@ -12,6 +12,13 @@ def obj(**fields):
     return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
 
+def task_defaults(args):
+    # command() checks argv after task_cli.run has filled this default.
+    if args.get("action") == "files_put" and "name" not in args and isinstance(args.get("source"), str):
+        return dict(args, name=Path(args["source"]).name)
+    return args
+
+
 def workspace_read(outputs, task_id, args):
     """Resolve only the current fixture's output, never access host paths."""
     if not outputs or not isinstance(args, dict) or set(args) != {"path"} or not isinstance(args["path"], str):
@@ -60,32 +67,43 @@ def artifact_read(artifacts, args):
     return view
 
 
-def read_batch(payload, result, read, chat):
-    """Follow one batch of independent artifact reads, never a mixed batch of writes."""
-    calls = result["message"].get("tool_calls") or []
-    if not calls or len(calls) > 2:
-        return result
-    responses = []
-    for call in calls:
-        try:
-            fn = call["function"]
-            args = json.loads(fn["arguments"]) if isinstance(fn["arguments"], str) else fn["arguments"]
-            if not isinstance(args, dict) or args.get("action") != "files_read":
-                return result
-            response = read(dict(function=dict(fn, arguments=args)))
-            if response is None:
-                return result
-            responses.append(dict(role="tool", tool_call_id=call["id"], content=json.dumps(response)))
-        except (KeyError, ValueError, TypeError):
+def read_batch(payload, result, read, chat, *, prepared=False):
+    """Follow read-only batches in one decision, retaining the original call IDs."""
+    history = list(payload["messages"])
+    reads = []
+    # Older probes replayed get and files_list in Go. In the prepared Leader
+    # probe the same budget covers two status rounds and an artifact round,
+    # in any order. Stop on mixed batches or a missing authorized response.
+    for index in range(3 if prepared else 1):
+        calls = result["message"].get("tool_calls") or []
+        if not calls or len(calls) > 2:
             return result
-    assistant = dict(role="assistant", content="", tool_calls=[
-        dict(id=c["id"], type="function", function=c["function"]) for c in calls])
-    next_result = chat(dict(payload, messages=[*payload["messages"], assistant, *responses]))
-    for field in ("prompt_eval_count", "eval_count"):
-        next_result[field] += result[field]
-    next_result["live_reads"] = calls
-    next_result["read_rounds"] = 1
-    return next_result
+        responses = []
+        for call in calls:
+            try:
+                fn = call["function"]
+                args = json.loads(fn["arguments"]) if isinstance(fn["arguments"], str) else fn["arguments"]
+                if not isinstance(args, dict):
+                    return result
+                if not prepared and not (len(calls) > 1 and fn["name"] == "read") and args.get("action") != "files_read":
+                    return result
+                response = read(dict(function=dict(fn, arguments=args)))
+                if response is None:
+                    return result
+                responses.append(dict(role="tool", tool_call_id=call["id"], content=json.dumps(response)))
+            except (KeyError, ValueError, TypeError):
+                return result
+        assistant = dict(role="assistant", content="", tool_calls=[
+            dict(id=c["id"], type="function", function=c["function"]) for c in calls])
+        history = [*history, assistant, *responses]
+        next_result = chat(dict(payload, messages=history))
+        for field in ("prompt_eval_count", "eval_count"):
+            next_result[field] += result[field]
+        reads.extend(calls)
+        next_result["live_reads"] = list(reads)
+        next_result["read_rounds"] = index + 1
+        result = next_result
+    return result
 
 
 def local_read(call, turn, groups, command, model_get):
@@ -106,13 +124,15 @@ def local_read(call, turn, groups, command, model_get):
     if action == "files_read" and turn.get("artifacts") and args.get("team", "alpha") == "alpha":
         command(args)
         return artifact_read(turn["artifacts"], args)
-    if (action not in turn["snapshots"] or args.get("taskId") != turn["taskId"]
+    target = args.get("taskId")
+    views = turn.get("snapshots") if target == turn["taskId"] else (turn.get("children") or {}).get(target)
+    if (action not in {"get", "files_list"} or not views or action not in views
             or args.get("team", "alpha") != "alpha"):
         return None
 
     def snapshot(arguments):
         command(arguments)
-        return turn["snapshots"][action]
+        return views[action]
 
     return model_get(args, snapshot) if action == "get" else snapshot(args)
 
@@ -126,6 +146,13 @@ def prepared_worker_context(root, task_id, receipt):
     context = dict(receipt, taskDirectory=directory, outputDirectory=directory + "/workspace",
                    scratchDirectory=directory + "/scratch")
     prepared = bridge["prepare"]("task_assigned", event, context)
+    return prepared["fact"] + "\n" + json.dumps(bridge["model_context"](prepared["context"]), ensure_ascii=False)
+
+
+def prepared_leader_context(root, task_id, receipt):
+    """Verify the Controller's ready snapshot with the selected revision's actual bridge."""
+    bridge = runpy.run_path(str(root / "mcp/common/task_context.py"))
+    prepared = bridge["prepare"]("main_task_ready", {"main_task_id": task_id}, receipt)
     return prepared["fact"] + "\n" + json.dumps(bridge["model_context"](prepared["context"]), ensure_ascii=False)
 
 
@@ -191,9 +218,13 @@ def main():
             name="read", description="Read a local workspace file by absolute path or relative to outputDirectory.",
             parameters=obj(path=string))))
     if turn.get("preparation"):
-        if role != "worker":
-            raise ValueError("Unexpected Worker receipt")
-        payload["messages"][0]["content"] += "\n" + prepared_worker_context(root, turn["taskId"], turn["preparation"])
+        if role == "leader" and turn["stage"] == "ready":
+            prepare = prepared_leader_context
+        elif role == "worker":
+            prepare = prepared_worker_context
+        else:
+            raise ValueError("Unexpected task receipt")
+        payload["messages"][0]["content"] += "\n" + prepare(root, turn["taskId"], turn["preparation"])
     follow = os.getenv("AT_EVAL_FOLLOW_READS")
     if native and follow in {"1", "catalog", "workspace", "evidence"}:
         model_get = runpy.run_path(str(root / "mcp/common/task_context.py"))["model_get"]
@@ -209,7 +240,8 @@ def main():
     if native and turn.get("artifacts") and os.getenv("AT_EVAL_BACKEND") == "dashscope":
         cli["command"].__globals__["shutil"] = SimpleNamespace(which=lambda key: key)
         result = read_batch(payload, result,
-                            lambda c: local_read(c, turn, groups, cli["command"], model_get), chat)
+                            lambda c: local_read(c, turn, groups, cli["command"], model_get), chat,
+                            prepared=bool(turn.get("children")))
     metrics = dict(input_tokens=result["prompt_eval_count"], output_tokens=result["eval_count"],
                    elapsed_ms=round(1000 * (time.monotonic() - start)))
     if "live_reads" in result:
@@ -244,6 +276,7 @@ def main():
                 answer = groups["canonical"](name, answer)
             elif name != "task":
                 raise ValueError("Unknown tool")
+            answer = task_defaults(answer)
             if answer.get("taskId") != turn["taskId"]:
                 raise ValueError("Missing or incorrect task ID")
             cli["command"].__globals__["shutil"] = SimpleNamespace(which=lambda key: key)

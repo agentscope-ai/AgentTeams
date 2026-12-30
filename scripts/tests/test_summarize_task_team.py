@@ -60,3 +60,28 @@ class TeamLogTest(unittest.TestCase):
             lines += ['actor=lead-cr stage=handoff {"input_tokens":120,"output_tokens":10,"args":{"action":"plan"}}',
                       f'TEAM case={name} success={str(name in passed).lower()} input=120 output=10 calls=1 turns=1 elapsed_ms=50']
         return bench["parse"](lines + ["--- FAIL: TestLocalModelTeam (2.30s)"])
+
+    def test_same_read_is_only_repeated_in_the_same_actor_decision(self):
+        status = dict(function=dict(name="task_status", arguments='{"taskId":"root"}'))
+        same = dict(function=dict(name="task_status", arguments={"taskId": "root"}))
+        child = dict(function=dict(name="task_status", arguments={"taskId": "child"}))
+        finish = dict(function=dict(name="task_finish", arguments={"action": "complete"}))
+        reads = bench["read_counts"]([
+            dict(actor="lead", stage="handoff", requested_calls=[status]),
+            dict(actor="lead", stage="ready", requested_calls=[status, child, same, finish]),
+            dict(actor="other", stage="ready", requested_calls=[same]),
+        ])
+        self.assertEqual(reads, {"counts": {"get": 5}, "exact_repeats": 1})
+
+    def test_status_lookup_keeps_verified_delivery_and_unverified_run_separate(self):
+        cases = self.sample({"parallel", "dependency"})
+        for case in ("parallel", "lookup"):
+            cases[case]["reads"]["counts"]["get"] = 1
+        report = bench["compare"](cases, cases)
+        self.assertEqual(report["after"]["passed"], 2)
+        self.assertEqual(report["regressions"], [])
+        self.assertEqual(report["after"]["status_paths"], {
+            "delivered_after_lookup": ["parallel"],
+            "unverified_after_lookup": ["lookup"],
+            "delivered_without_lookup": ["dependency"],
+        })

@@ -38,7 +38,7 @@ func sourceFilesPrefix(id, digest string) string {
 func (h *TaskHandler) prepareSourceFiles(ctx context.Context, kind, actor, id string, files []taskSourceFile) (string, int) {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	policy, err := filePolicy()
+	policy, err := filePolicy(ctx, h.oss)
 	if err != nil {
 		return "", http.StatusServiceUnavailable
 	}

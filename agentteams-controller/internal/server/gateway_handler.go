@@ -53,7 +53,7 @@ func (h *GatewayHandler) CreateConsumer(w http.ResponseWriter, r *http.Request) 
 		httputil.WriteError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
-	if req.Name == "" {
+	if req.Name == "" || gateway.IsInvocationConsumer(req.Name) {
 		httputil.WriteError(w, http.StatusBadRequest, "name is required")
 		return
 	}
@@ -113,7 +113,7 @@ func (h *GatewayHandler) BindConsumer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	consumerName := r.PathValue("id")
-	if consumerName == "" {
+	if consumerName == "" || gateway.IsInvocationConsumer(consumerName) {
 		httputil.WriteError(w, http.StatusBadRequest, "consumer name is required")
 		return
 	}
@@ -134,7 +134,7 @@ func (h *GatewayHandler) DeleteConsumer(w http.ResponseWriter, r *http.Request) 
 	}
 
 	consumerName := r.PathValue("id")
-	if consumerName == "" {
+	if consumerName == "" || gateway.IsInvocationConsumer(consumerName) {
 		httputil.WriteError(w, http.StatusBadRequest, "consumer name is required")
 		return
 	}

@@ -82,6 +82,9 @@ func (c *AutoSleepController) defaultTimeout(ctx context.Context) (string, error
 }
 
 func (c *AutoSleepController) canSleep(w *v1beta1.Worker, fallback string) bool {
+	if w.Annotations[v1beta1.WorkerAPIDomain] != "" {
+		return false
+	}
 	if !w.DeletionTimestamp.IsZero() || !w.Spec.DesiredContainerMan() || isEdgeWorker(w) {
 		return false
 	}

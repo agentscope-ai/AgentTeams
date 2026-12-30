@@ -61,3 +61,16 @@ def test_unknown_role_cannot_invoke_operations_from_supplied_role(monkeypatch):
     monkeypatch.setattr(server, "_task", lambda _: (_ for _ in ()).throw(AssertionError("unexpected call")))
     result = server.call_tool("task", {"action": "plan", "role": "leader", "taskId": "existing"})
     assert json.loads(result["content"][0]["text"])["error"] == "forbidden_action"
+
+
+def test_team_guidance_tracks_cli_requirements_by_role():
+    from common import task_cli
+    for role in ("leader", "worker", "manager", "remote-member"):
+        props = task_cli.schema(role)["inputSchema"]["properties"]
+        guidance = props["team"]["description"]
+        for action in task_cli.role_actions(role):
+            mandatory = task_cli._ACTIONS[action][0]
+            if "team" in mandatory:
+                assert action in guidance
+        if role != "leader":
+            assert guidance == task_cli.TASK_SCHEMA["inputSchema"]["properties"]["team"]["description"]

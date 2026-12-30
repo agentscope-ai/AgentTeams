@@ -195,6 +195,10 @@ def schema(role: str) -> dict:
         )
     properties = result["inputSchema"]["properties"]
     if role == "leader":
+        team_required = [action for action in allowed if "team" in _ACTIONS[action][0]]
+        properties["team"]["description"] = (
+            "Required for " + ", ".join(team_required) + ". Otherwise supply only to disambiguate a task ID."
+        )
         properties["action"]["description"] = (
             "First graph only: plan. Existing plan changes (add, replace or revise steps): amend. "
             "Ongoing follow-up, monitoring or turning it off: persist. Unknown state: get. "

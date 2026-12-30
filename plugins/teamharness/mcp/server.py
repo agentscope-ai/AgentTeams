@@ -59,7 +59,7 @@ refs.bind(globals())
 from mcp.common.config import _load_runtime_config, _section
 from mcp.common.constants import TOOL_NAMES
 from mcp.common.tool_schemas import TOOL_SCHEMAS
-from mcp.common.task_context import model_get
+from mcp.common.task_context import model_get, model_json
 from mcp.common.task_cli import run as _task, schema as _task_schema, role_actions
 from mcp.artifact.publish import _artifact
 from mcp.lifecycle.review_context import build_review_context
@@ -156,7 +156,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
         "content": [
             {
                 "type": "text",
-                "text": json.dumps(payload, ensure_ascii=False),
+                "text": model_json(payload) if name == "task" else json.dumps(payload, ensure_ascii=False),
             }
         ]
     }

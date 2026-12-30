@@ -77,7 +77,8 @@ TASK_SCHEMA = {
             "nodes": {"type": "array", "description": "For plan: complete execution DAG; no source routes or execution Task IDs.",
                       "items": {"type": "object", "additionalProperties": False, "required": ["id", "assignedTo", "spec", "dependsOn"],
                                 "properties": {"id": {"type": "string", "description": "Use a short ASCII ID like compute. Put localized names in title."}, "title": {"type": "string"},
-                                               "assignedTo": {"type": "string"}, "spec": {"type": "string", "description": "Only this node responsibility, inputs, outputs and acceptance checks. The original Human request is attached automatically; do not copy it or other nodes into each spec."},
+                                               "assignedTo": {"type": "string", "description": "Registered Worker name. Your own coordination, acceptance and delivery happen outside the execution graph."},
+                                               "spec": {"type": "string", "description": "Only this node responsibility, inputs, outputs and acceptance checks. The original Human request is attached automatically; do not copy it or other nodes into each spec."},
                                                "requireHumanApproval": {"type": "boolean", "description": "Set true on the step producing a candidate for Human approval. Make later work that needs this approval depend on that step. Rework retains existing approval requirements."},
                                                "dependsOn": {"type": "array", "items": {"type": "string"}, "description": "Required on every node. List all upstream local node IDs whose completed outputs this node needs; use [] only for independent work."}}}},
             "summary": {"type": "string", "description": "For submit: actual result and validation summary."},
@@ -181,7 +182,7 @@ def schema(role: str) -> dict:
         )
     elif role == "leader":
         result["description"] = (
-            "Create for your Team Admin outside Task rooms as yourself. Wait for admitted handoff. "
+            "Create for your Team Admin outside Task rooms as yourself. Wait for admitted handoff. An existing main Task is already registered. "
             "Use get to check state, plan once with overview and nodes, amend to rename, revise or append "
             "replacementNodes (acceptedInputIds selects historical inputs). Review exact submissionId: "
             "accept verified work, reject with corrections, rework defective accepted results. "
@@ -209,9 +210,13 @@ def schema(role: str) -> dict:
             "Use the prepared begin receipt or begin your assigned execution once. "
             "Keep inputs read-only. Write outputs under outputDirectory and temporary files under scratchDirectory. "
             "Submit verified results and relative filenames. Report failed checks as REVISION_NEEDED. "
-            "Use files_read for bounded text and files_get for a verified local path."
+            "Use files_read for bounded text and files_get for a verified local path. "
+            "These read published artifacts. Verify local work directly in outputDirectory before submission."
         )
-        properties["taskId"]["description"] = "Public Task ID for this operation."
+        properties["taskId"]["description"] = (
+            "Public Task ID for this operation. Submit under your execution ID. For an upstream file, "
+            "pair its producer's inputs[].taskId with the artifactId or name from that same input's files."
+        )
         properties["report"]["description"] = "Optional detailed submission report."
     fields = {"action", "taskId"}
     for action in allowed:

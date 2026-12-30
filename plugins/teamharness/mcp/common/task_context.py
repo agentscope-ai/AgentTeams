@@ -274,7 +274,6 @@ def prepare(kind, event, result):
                         "Keep writes and actions requiring approval separate. "
                         "Write each deliverable using the exact absolute outputDirectory below plus its filename. "
                         + TASK_FILE_RULE + "Pass files as a JSON array of paths relative to outputDirectory. "
-                        f"For a text-only result, call task submit with taskId={task_id}, your answer in summary and files=[]. "
                         "A room reply alone leaves this node open. Verify the submission receipt. "
                         "Preserve partial work. Submit available evidence and limitations even if imperfect. "
                         "When you cannot proceed safely, submit BLOCKED with the unresolved step and what can continue. "
@@ -283,7 +282,8 @@ def prepare(kind, event, result):
                         "using one concrete finding to invite the next action. If nextTaskTitles names one step, tailor it to that work. "
                         "For parallel or uncertain steps, share a useful result without assuming who goes next. "
                         "If this concludes the work, invite the Leader to review the outcome. "
-                        "Do not list past steps, repeat the summary, name or @ recipients, or send another message.",
+                        "Do not list past steps, repeat the summary, name or @ recipients, or send another message. "
+                        f"For a text-only result, call task submit with taskId={task_id}, your answer in summary and files=[].",
                 "context": result, "execution": task_id,
                 "ack": (task_id, root.resolve(), task["assignedTo"], task["assignmentId"])}
     if kind == "task_submitted":
@@ -344,7 +344,7 @@ def prepare(kind, event, result):
                     or not (delivered or reviewed)):
                 raise ValueError("accepted result identity or saved review changed")
             remaining.remove(child["id"])
-        return {"fact": persist_guidance(task) + "All execution steps have completed. If a required Human decision is outstanding, ask once and wait for the answer. Never treat silence as authorization. Verify coverage from the node summaries. Follow nextOffset with get on the main task until you have checked every page. A handoff records delivery, not prior Leader acceptance. For missing evidence, get the node's taskId for its requirements and detailed result, or use files_read with that taskId, artifactId and version. Do not reread unchanged evidence or rerun checks. When the Human's goal is met, call task complete with your final report, distinguishing recorded tests from your own review. Include the outcome, essential checks, limitations and a link when available. Check the original request before calling complete. For files the Human asked you to deliver in chat, pass the final deliverable set in artifacts using the exact nodes[].artifacts[].artifactId values. When accepted files exist, explicitly pass artifacts: [] for report-only delivery. Never promise attachments without selecting them. Exclude superseded intermediate versions, logs and test evidence unless requested. The task system returns the report and any selected files to the original Human conversation using the first dispatch identity. Do not send another message or poll.",
+        return {"fact": persist_guidance(task) + "All execution steps have completed. If a required Human decision is outstanding, ask once and wait for the answer. Never treat silence as authorization. Verify coverage from the node summaries. Follow nextOffset with get on the main task until you have checked every page. A handoff records delivery, not prior Leader acceptance. When supported, group independent evidence reads in one turn. Recheck state for freshness or missing facts. For missing evidence, get the node's taskId for its requirements and detailed result, or use files_read with that taskId, artifactId and version. Do not reread unchanged evidence or rerun checks. When the Human's goal is met, call task complete with your final report, distinguishing recorded tests from your own review. Include the outcome, essential checks, limitations and a link when available. Check the original request before calling complete. For files the Human asked you to deliver in chat, pass the final deliverable set in artifacts using the exact nodes[].artifacts[].artifactId values. When accepted files exist, explicitly pass artifacts: [] for report-only delivery. Never promise attachments without selecting them. Exclude superseded intermediate versions, logs and test evidence unless requested. The task system returns the report and any selected files to the original Human conversation using the first dispatch identity. Do not send another message or poll.",
                 "context": task, "completion": task_id}
     raise ValueError("unsupported task preparation event")
 
@@ -387,6 +387,16 @@ def _node_index(task, offset, limit):
         if candidate.get("artifacts"):
             node["artifacts"] = [{k: f[k] for k in ("name", "artifactId", "version") if k in f}
                                  for f in candidate["artifacts"]]
+
+
+def model_json(value, *, default=None):
+    """Encode public model data without changing strings, identifiers or field order."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=default)
+
+
+def prepared_text(prepared):
+    """Keep reusable role guidance before assignment-specific facts and data."""
+    return prepared["fact"] + "\n" + model_json(model_context(prepared.get("context") or {}), default=str)
 
 
 def model_context(value, *, offset=0, limit=NODE_PAGE_SIZE):

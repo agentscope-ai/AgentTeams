@@ -482,3 +482,32 @@ def test_first_read_alone_eventually_visits_every_stalled_target(size):
         assert 1 <= len(targets) <= 3 and len(targets) == len(set(targets))
         first.add(targets[0])
     assert first == {node["taskId"] for node in nodes}
+
+
+def test_compact_preparation_preserves_unicode_whitespace_and_identity():
+    import json
+
+    event, result = assignment()
+    result['task']['spec'] = '核对  表格，保留 "原文"\n下一行'
+    baseline = copy.deepcopy(result)
+    first = context.prepared_text(context.prepare("task_assigned", event, result))
+    fact, raw = first.split('\n', 1)
+    assert json.loads(raw) == context.model_context(result)
+    assert '核对  表格' in raw and len(raw) < len(json.dumps(result, ensure_ascii=False))
+    assert result == baseline
+    event['task_id'] = result['task']['id'] = "second"
+    for key in ('taskDirectory', 'outputDirectory', 'scratchDirectory'):
+        result[key] = result[key].replace('/t1', '/second')
+    second = context.prepared_text(context.prepare("task_assigned", event, result))
+    assert second.startswith(fact.replace('taskId=t1', 'taskId=second'))
+    assert 'taskId=t1' not in second
+
+
+def test_compact_get_fetches_every_time_and_preserves_changed_evidence():
+    import json
+
+    views = iter([{"version": version, "task": {"id": "t1", "status": state}}
+                  for version, state in (("v1", "submitted"), ("v2", "completed"))])
+    results = [json.loads(context.model_json(context.model_get({"taskId": "t1"}, lambda _: next(views))))
+               for _ in range(2)]
+    assert [(v["version"], v["task"]["status"]) for v in results] == [("v1", "submitted"), ("v2", "completed")]

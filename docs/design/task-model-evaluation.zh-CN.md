@@ -153,3 +153,36 @@ Qwen3.6-Plus，使用已有任务记录。每个版本 5 个案例都成功，�
 单独回放 Qwen3 8B 先前通过的两道题，保持 Leader 的原始作业说明和执行 ID 一致。第一名 Worker 只换 Skill 时两题分别输出 19、3，只换 Prompt 时输出 19、12。随后仅保留精简的 Worker Prompt，恢复原版 Skill 和 Leader。重跑全部场景，8B 保住并行与队列恢复两题，其余三题仍失败。Qwen3.6-Plus 带任务记录通过全部五题，输入 155838，输出 1598，合计 157436，较第一轮减少 3.0%，累计 76.1 秒。分支同时保留先前的 Persist 观察增强。此结果不代表部署。
 
 保留原版 Skill 并单独试验 Leader 分组说明时，最好一次在已有回归集达到 39/72，仍将停止持续跟进误选为等待。增加一句对停止跟进的解释后为 38/72，仍然误选。后续应分辨「停止监控」「取消工作」「等审批」并在新样本检验，不能用当前 72 题的最高分证明泛化能力。
+
+## 如何判断能否迁移到实际使用
+
+在评测前固定基线、候选、题库和评分规则。先看每个原来通过的场景，有退化时单列。在看过失败的题上继续调优后，该题集只能用于回归。重复试验保留全部结果，不挑一次最高分。任何一个脚本的得分都不是线上成功率。
+
+| 证据 | 能说明什么 | 尚未覆盖 |
+|---|---|---|
+| 72 道自然请求 | 给定完整动作枚举，单次意图选择是否吻合 | 参数、实际调用、查询后的行为 |
+| 原生函数调用 | 可不调用，能否选对工具、动作、确定参数并通过 CLI 命令构建 | 开放文本质量、完整审批和执行结果 |
+| 三 Agent 协作 | 独立推理、产物内容、实际 Controller 处理和故障恢复 | 长对话、实际 Matrix 和对象存储、所有 Harness 的差异 |
+| Controller 和 Harness 回归 | 既有角色、审批、计划、交付、恢复等确定性契约 | 模型在真实业务分布下的准确率 |
+
+原生评测使用合成记录。带 `--mcp` 时向各自版本的 MCP stdio 服务读取 Leader 的 7 个工具，使用带命名空间的工具名，加入团队与角色说明。保留任务 Skill。模型可选择任意工具或不调用。创建时使用真实的输入引用生成和来源匹配函数，原始事件号不进入模型。只在内存构建命令，不启动 agt，不写入真实任务。评测中不将缺少的任务 ID 或候选提交 ID 回填成正确答案。没有调用工具只反映未执行动作，不说明自然语言回答正确。
+
+模型上下文仍为合成的状态快照，没有加载客户端本身的所有通用工具。各端的运行时提示、工具过滤、交接消息、会话历史和输入截断可能不同。若只拿 Task 单工具做诊断，可能漏掉其他工具的竞争。即使登记的动作正确，也可能误填无关字段或遗漏 ID。每项只抽样一次，需结合失败原因判断，不能仅凭总分上升放行。
+
+复跑时在仓库根目录使用上文的 `out` 和解包方法，将候选设为需要验证的提交。两边只加载可信代码。各次记录分别保存，避免覆盖原始证据。
+
+```bash
+out=$(mktemp -d)
+candidate=32c4fbe15
+for revision in 846554b15 "$candidate"; do
+  mkdir -p "$out/$revision"
+  git archive "$revision" plugins/teamharness | tar -xf - -C "$out/$revision"
+done
+for suite in requests blind; do
+  AT_EVAL_BACKEND=dashscope python3 scripts/evaluate_task_native.py \
+    --model qwen3.6-plus --jobs 3 --mcp --strict \
+    --baseline "$out/846554b15/plugins/teamharness" \
+    --candidate "$out/$candidate/plugins/teamharness" \
+    --cases "scripts/tests/data/task_native_$suite.json" > "$out/$candidate-$suite.json"
+done
+```

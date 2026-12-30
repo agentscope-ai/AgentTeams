@@ -100,6 +100,7 @@ def main():
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--cases", type=Path, default=SUITE)
+    parser.add_argument("--strict", action="store_true", help="Exit nonzero if any previously valid call regresses")
     parser.add_argument("--mcp", action="store_true", help="Use the namespaced Leader MCP catalog and team prompt")
     args = parser.parse_args()
     raw = args.cases.read_bytes()
@@ -135,7 +136,8 @@ def main():
     report["regressions"] = [a["id"] for a, b in zip(report["before"]["rows"], report["after"]["rows"], strict=True)
                              if a["valid"] and not b["valid"]]
     print(json.dumps(report, indent=2, ensure_ascii=False))
+    return int(args.strict and bool(report["regressions"]))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

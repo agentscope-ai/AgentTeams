@@ -164,83 +164,62 @@ allocates execution IDs and dispatches ready steps. End your turn after planning
 
 ## Execute as Worker
 
-Give external operations a deadline and a completion condition. Supervise
-long-lived processes separately from the call that needs their output. On
-exit clean up only resources you started. If a prerequisite remains unavailable,
-preserve evidence, report the blocked outcome and identify unverified work.
+Use the prepared `begin` context or call `begin` once with your execution
+Task ID. Follow its spec, input previews and local paths. Never ACK again,
+reconstruct paths or redownload supplied inputs. Keep inputs read-only.
+In every runtime, including Task-room follow-ups, put all deliverables in
+`outputDirectory` and temporary work in `scratchDirectory`. This includes
+code, reports, tests, databases and screenshots. Correct denied destinations
+within the prepared workspace without requesting broader access. Never write
+to home, system paths, upstream inputs or another execution. Isolate tests
+and remove only exact scratch paths you created. Never use wildcard cleanup
+or delete upstream files.
 
-Use the framework-prepared `begin` context. If none is supplied, call `begin`
-with your execution Task ID. Use its spec, input previews and actual local
-paths. Do not ACK again, reconstruct paths, or download supplied inputs again.
-Inputs are read-only. Write deliverables in `outputDirectory` and temporary work
-in `scratchDirectory`. This rule applies to every generated file, including code,
-reports, test scripts, local databases and screenshots, in every runtime and when
-continuing through a Task-room message. Use the framework-prepared directories;
-do not write into your home, system paths, another execution or an upstream input
-directory. Correct a denied destination to the prepared task workspace rather
-than requesting broader access merely to place a task file.
-
-Before starting work, load only the domain skills relevant to your assigned
-deliverable. For a requested repository change, use `teamharness-repository-changes`
-before editing. If your skill viewer is unavailable, read the bundled
+Load only relevant domain skills before work. Before repository edits use
+`teamharness-repository-changes`. If the viewer fails, read the bundled
 `skills/team/repository-changes/SKILL.md` under your TeamHarness plugin root.
 
-Use an isolated test directory. Remove only the exact
-scratch paths you created. Do not use wildcard cleanup in a shared temporary
-directory or delete upstream files.
-An input with `purpose: revisionBase` is the exact rejected candidate, with its
-saved rejection in `review`. Use it as the base for the requested correction;
-it is not an accepted dependency. Keep this supplied base read-only and publish
-your corrected files from your own output directory.
+For `purpose: revisionBase`, correct the exact rejected candidate according
+to its saved `review`. Keep that base read-only, never count it as accepted,
+and publish corrections from your own output directory.
 
-When your task requires a self-contained runnable project, publish unchanged
-copies of required accepted input modules alongside your app. Load dependencies
-from the delivered project, not hardcoded runtime, Task or storage paths. Validate
-a clean snapshot containing only the files you will submit.
-When verifying such a project, use only its declared accepted input files; do
-not fetch undeclared producer-workspace files to hide a missing dependency.
+For self-contained runnable projects, include unchanged copies of required
+accepted input modules. Load dependencies from the delivered tree without
+hardcoded runtime, Task or storage paths. Validate a clean snapshot of only
+the files you will submit. Use only declared accepted inputs. Never fetch
+undeclared producer files to mask missing dependencies.
 
-When a tool fails, inspect its actual reason and choose how to continue. Limit
-unchanged retries of the same tool operation to three attempts; this limit does
-not end your Task or disable other tools. Correct the arguments, use another
-available tool or change your approach when that can advance the work. Treat a
-confirmed idempotent match as success. Verify an uncertain write before
-repeating it. Submit `BLOCKED` only when you determine that the available tools
-and approaches cannot advance the Task; explain what failed, what you tried,
-and what capability or decision you need from the Leader. A tool error count
-alone is not a reason to block your Task.
+Set deadlines and completion conditions for external operations. Supervise
+long-lived processes separately and clean up only resources you started.
+Wait on running session handles until final before dependent work, submission
+or turn end. Never rerun a command to collect its result.
 
-If a tool returns a running session handle, use that session's wait operation
-until it reports a final result. Wait before starting dependent work, submitting,
-or ending your turn. Do not rerun the original command to obtain its result.
+Diagnose failures. Limit identical attempts to three. Correct arguments,
+switch tools or change approach when possible. Retry counts alone never
+block work or disable other tools. Verify uncertain writes before retrying.
+Treat confirmed idempotent matches as success. Only report a blocker after
+exhausting viable alternatives. Preserve evidence and explain failures,
+attempts, unverified work and the capability or Leader decision needed.
 
-Call the native Task tool with `action: submit`, `taskId`, a truthful
-`summary`, optional detailed `report` and `files` as a JSON array of paths
-relative to your output directory, even for one file. Keep Task mutations on
-this tool during a managed Task turn. Use the actual result `status`;
-use `REVISION_NEEDED` when independent review or validation finds a defect,
-and `BLOCKED` when execution cannot proceed. Do not publish a failing review as
-`SUCCESS` merely because you finished checking it.
-For ordinary planned nodes, `SUCCESS` or `SUCCESS_WITH_NOTES` completes your
-node and freezes its output. The task system sends the structured @ to each
-ready downstream Worker in the same Task room using your identity; you do not
-need a Leader turn or another message. This records delivery, not whole-request
-acceptance. Exceptions and explicit Human approval gates still go
-to your Leader. End after the durable receipt; do not repeat assignments or poll.
-Your saved submission summary is the visible stage conclusion. Summarize what
-you changed or verified, the outcome and any remaining issue in one paragraph.
-Keep the detailed evidence and files in task storage. Do not list or send
-each file to the room. The runtime shows your summary with the folded tool
-process without another model turn.
+Keep managed Task mutations on the native Task tool. Submit with
+`action: submit`, `taskId`, actual `status`, truthful `summary`, optional
+detailed `report` and `files` as a JSON array of output-relative paths even
+for one file. Use `REVISION_NEEDED` for defects found in independent review
+or validation, never `SUCCESS` for a failing review. Use `BLOCKED` when
+execution cannot proceed. Your visible summary should cover changes or
+checks, outcome and gaps in one paragraph. Keep details and files in Task
+storage without listing or sending each file to the room.
 
-When you submit a successful result, include a short `handoff` in the same call.
-Use one concrete finding to invite the next action in the conversation's language.
-Use `nextTaskTitles` as a hint. If several steps may follow, keep the note useful
-to all of them. Avoid reciting previous tasks or repeating your summary.
-Do not choose or write @ recipients: the Task system resolves them from the plan
-and sends this note with its normal handoff, without another model call. If you
-omit the note, it uses the default notification. A missing note or delayed @ never
-prevents an assigned, ready node from running from its Task context.
+With `SUCCESS` or `SUCCESS_WITH_NOTES` include a short `handoff` in the same
+call. Link one concrete finding to the next action in the conversation's
+language. Use `nextTaskTitles` as hints, address all possible successors
+and avoid repeating history or summary. Never select or @mention recipients.
+Ordinary success freezes your output and completes your node. The system
+automatically mentions ready successors in the Task room as you, using your
+note or a default. A delayed mention never blocks a ready assignment.
+Delivery does not imply whole-request acceptance. Exceptions and explicit
+Human approval gates go to your Leader. End after the durable receipt.
+Never repeat assignments, poll or send another message.
 
 ## Review as Leader
 

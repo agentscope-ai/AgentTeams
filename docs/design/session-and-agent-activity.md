@@ -53,14 +53,12 @@ QwenPaw uses `matrix:{room_id}` as the Matrix session ID. In the default
 isolated mode each sender has a separate chat. In shared mode the room is
 also the user key. The [Worker chats API](worker-chats-api.md) checks room
 participation for L2 users and excludes sessions with no Matrix room mapping.
-A project spawn can be linked to its parent even if it has no room of its own.
 
 ## 5. What is exposed today
 
 | Surface | Route | Scope | Content |
 |---|---|---|---|
 | Worker chats | `GET /api/v1/workers/{name}/chats[/{chat_id}[/status]]` | QwenPaw in embedded mode | Saved chats subject to room and team access checks |
-| Project spawns | `GET /api/v1/projects/{id}/spawns[/{sessionId}/messages]` | Project access | QwenPaw spawn metadata and messages |
 | Native session cache | `GET` and `PUT` on `/api/v1/runtime/sessions` | Worker identity | One work-item descriptor (§3) |
 | Worker checkpoints | `GET /api/v1/workers/{name}/checkpoints/{sub}` | QwenPaw | Saved workspace checkpoints |
 | Matrix room content | Matrix API | Room participants | Room events, including [progress blocks](runtime-block-protocol.md) |
@@ -92,8 +90,7 @@ title/room/status/child fields without weakening its ETag/CAS invariants.
 
 ## 7. Child/subagent session visibility
 
-The project spawn API depends on QwenPaw linkage in `chats.json`. Other adapters
-would need a way to report the relationship between a parent and its children.
+Adapters need a way to report the relationship between a parent and its children.
 Possible extensions include the following.
 
 1. **Nested activity only** — adapter observes native child-session start/end

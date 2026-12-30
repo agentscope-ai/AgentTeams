@@ -500,7 +500,7 @@ python scripts/export-debug-log.py --range 1h
 | [docs/zh-cn/usage/single-and-multi-user.md](docs/zh-cn/usage/single-and-multi-user.md) | 单人与多人部署：同一套部署模型、角色与权限级别、接入更多人时什么会变（[English](docs/usage/single-and-multi-user.md)） |
 | [docs/zh-cn/usage/import-worker.md](docs/zh-cn/usage/import-worker.md) | 导入 Worker 指南 |
 | [docs/zh-cn/usage/resource-management.md](docs/zh-cn/usage/resource-management.md) | 声明式资源管理（Worker / Team / Human YAML）、模板市场与 API 参考 |
-| [docs/zh-cn/usage/project-workflow-api.md](docs/zh-cn/usage/project-workflow-api.md) | 项目 / 工作流查看 API |
+| [docs/zh-cn/usage/task-api.md](docs/zh-cn/usage/task-api.md) | 任务查询与团队待办 API |
 | [docs/zh-cn/usage/module-update.md](docs/zh-cn/usage/module-update.md) | 模块更新与分发：Millforge 三通道、发布索引与 `channels.json` 契约、worker / team / manager 三平面安装（[English](docs/usage/module-update.md)） |
 | [docs/zh-cn/usage/higress-gateway-api.md](docs/zh-cn/usage/higress-gateway-api.md) | Higress 网关 API 参考（LLM / MCP / 暴露端口 / Console） |
 | [docs/zh-cn/usage/integrations/dingtalk.md](docs/zh-cn/usage/integrations/dingtalk.md) | AgentTeams/OpenClaw 钉钉机器人配置教程 |
@@ -531,9 +531,9 @@ python scripts/export-debug-log.py --range 1h
 | [docs/zh-cn/design/l3-worker-scoped-read.md](docs/zh-cn/design/l3-worker-scoped-read.md) | L3 Worker 范围读访问 |
 | [docs/zh-cn/design/member-runtime-config-contract.md](docs/zh-cn/design/member-runtime-config-contract.md) | 成员运行时配置契约 |
 | [docs/zh-cn/design/teamharness/boundary-and-contracts.md](docs/zh-cn/design/teamharness/boundary-and-contracts.md) | TeamHarness v0.1 边界与契约 |
-| [docs/zh-cn/design/task-completion-notification.md](docs/zh-cn/design/task-completion-notification.md) | 任务完成通知（submit_task）与生命周期 attention 事件 |
+| [docs/design/task-api-coordination.md](docs/design/task-api-coordination.md) | Task 派发、验收、通知和交付回执 |
 
-> 注：以下设计文档上游原生即为中文，未建镜像，请直接阅读 `docs/design/` 下的原文：`docs/design/internal/` 全部 5 篇，以及 `docs/design/teamharness/project-task-runtime-design.md`、`docs/design/teamharness/runtime-integration-tdd-plan.md`、`docs/design/teamharness/task-transition-engine.md`。
+> 中文设计文档另见 [Task 协作协议](docs/design/teamharness/task-cli-protocol.md)、[持续模式](docs/design/task-persist.zh-CN.md)、[运行时集成计划](docs/design/teamharness/runtime-integration-tdd-plan.md) 和 `docs/design/internal/`。
 
 ## 构建与测试
 

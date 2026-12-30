@@ -1,11 +1,11 @@
 # 人类成员的房间权限级别
 
 状态：已实现
-涉及面：团队 / worker / 项目房间中的 `m.room.power_levels`；`create-project.sh --grant-admin`
+适用于团队和 Worker 房间的 `m.room.power_levels`。
 
 ## 问题
 
-人类由 human reconciler 邀请进 worker 与团队房间、由 Manager 邀请进项目房间——但从未有任何机制给他们授予 Matrix 权限级别（power level）。两个后果：
+人类由 human reconciler 邀请进 worker 与团队房间——但从未有任何机制给他们授予 Matrix 权限级别（power level）。两个后果：
 
 1. **在权限级别未把人类计算在内之前创建的房间**（以及人类后来才加入的房间）携带的 `m.room.power_levels` 状态只列了 manager / leader / admin 在 100、worker 在 0。人类落在隐式的 0 级。
 2. **从未设置过该状态的房间**（遗留）回退到 homeserver 的严格默认值。
@@ -20,17 +20,9 @@
 - **50 级权限——明确接受。** Matrix homeserver 默认把 `kick`、`ban`、`redact` 门控在 50，因此处于 50 级的 L2/L3 人类可以改房间名、邀请成员、踢出/封禁严格低于 50 的成员（0 级的 worker——但绝不包括 100 的 manager/leader/admin）、并撤回（redact）房间内任何消息。他们不能修改权限级别（100）或创建房间。我们接受这一权限，而不是把 `kick`/`ban`/`redact` 阈值提到 100：
   - 处于 50 级的人类是作用范围限定于这些房间的操作者；房间的 manager 以 100 位于其上，故 kick/ban 无法被用来针对团队的控制平面。
   - worker 是服务账号；人类踢出/封禁一个卡住的 worker 是可逆的日常维护（reconciler 会在下一周期重新邀请其成员身份），是有用的运维杠杆，不是安全升级。
-  - 50 级的 redact 是人类已是成员的房间内的消息清理；替代方案（在每个房间创建路径上提高阈值）会改变所有 worker/团队/项目房间的安全姿态——这是一次超出本 PR 范围的系统性策略变更。
+  - 50 级的 redact 是人类已是成员的房间内的消息清理；替代方案（在每个房间创建路径上提高阈值）会改变所有 worker 和团队房间的安全姿态——这是一次超出本 PR 范围的系统性策略变更。
 - 授予是**合并**，绝不替换：`Provisioner.EnsureRoomPowerLevel` 读当前 `m.room.power_levels`（`matrix.Client.GetRoomState`，新增——actor 令牌带 admin 回退，404 → 空状态），在 `users` 中新增/上调该人类的条目，保留其他每个用户与每个非用户设置（`users_default`、`state_default`、`ban`、…），且只在级别确实变化时写回。稳态 = 每房间每周期一次 GET，零写。
 - 错误按 reconcile 既有的错误策略为非致命：失败的授予记日志并在下一周期重试；房间仍被记录进 `status.rooms`。
-
-**项目房间。** Controller 从不创建项目房间；由 Manager 经 `create-project.sh` 创建，该脚本已经写入 `power_level_content_override`（manager + admin 在 100，worker 在 0），但没有途径提升人类操作者。新增可选标志：
-
-```
-create-project.sh --id p1 --title T --workers w1,w2 --grant-admin carol,bob
-```
-
-`--grant-admin` 接受 localpart 或完整 Matrix ID，把每个用户以 100 级加入创建时的 override。此变更之前创建的房间由 Manager 一次性修复（每房间一次 `PUT m.room.power_levels`）——一次性运维任务，不属于本 PR。
 
 ## 授权：actor 选择与同级死锁
 

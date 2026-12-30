@@ -1,4 +1,38 @@
-## Task-first execution boundary
+# Task coordination and delivery
+
+A main task owns the goal, acceptance criteria, execution graph, task room and
+original reply route. Each Worker assignment is an execution task. Its
+`main_task_id` and `parent_task_id` describe containment. The `depends_on`
+edges describe ordering within the plan. Use `task_kind` to distinguish
+`main`, `execution` and read-only `history` records.
+
+## From request to delivery
+
+1. A Manager or Leader uses `create` for an authorized request. The Leader
+   uses `plan` to assign execution nodes and `amend` to adjust unfinished work.
+   The Controller dispatches ready nodes and tracks each assignment separately.
+2. The assigned Worker uses `begin` to prepare inputs and `submit` to report
+   the outcome. The submission binds the report and file versions to the
+   execution. A retry after an uncertain write starts by reading current state.
+3. The Controller can advance eligible successful work automatically. When
+   review is required, the Leader uses the current `submissionId` for `accept`
+   or `reject`. Required human approvals still apply. Conditional writes
+   preserve concurrent decisions on other nodes.
+4. If accepted work proves incorrect, the Leader uses `rework` with the
+   accepted submission identity, revised specification and reason. Recheck
+   the replacement execution and affected dependents. Keep unrelated work
+   and verify the current artifact versions before reporting success.
+5. The Leader checks the original goal even when every step has finished.
+   Add missing work with `amend` or use `complete` with the final report and
+   selected artifacts. Check the delivery receipt for the original conversation.
+
+The `persist` action follows an authorized goal on the same task. A requested
+`deadline` or `maxTokens` budget can pause new work. Disabling monitoring
+leaves the task intact. Use `cancel` to cancel the task.
+
+See [Task inspection](../usage/task-api.md) for the read APIs and upgrade
+behavior, and [the CLI protocol](teamharness/task-cli-protocol.md) for command
+parameters and replacement semantics.
 
 For execution stalls, follow the [shared Harness recovery contract](harness-integration-guide.md#managed-task-recovery-context).
 An owning Leader may send the observed `reviewToken` to the existing
@@ -7,45 +41,9 @@ This mode creates a BLOCKED submission for review and forbids replacement
 instructions. A stale token requires a fresh read. Omit the token only for
 an independently verified safe replacement.
 
-Ordinary single-team work uses `taskflow start_task`, not start_project.
-Create a Project only at an explicit user request. Do not infer Project creation
-from a request's complexity, number of Workers or a possible cross-team need;
-automatic cross-team Project creation is deferred.
+## Coordination receipts
 
-Both coordinating and executable work are Tasks in the existing task store:
-
-- `task_kind: main`: owns one request, `team_id`, its execution graph in `tasks`,
-  its task room, original reply routes and accepted final report.
-- `task_kind: execution`: independently executable Worker assignment. It records
-  its `team_id`, `main_task_id` and `parent_task_id`. Parentage is containment;
-  `depends_on` is execution ordering. Do not infer kind from a missing parent.
-- `project_id` is optional membership. An existing Project aggregates only the
-  main Task. Several main Tasks in one Project have independent task rooms,
-  completion fences and reports. Completing one never completes the Project.
-
-`start_task` stores all execution contracts and dispatches ready leaves;
-`taskflow accept_task_result` reuses the existing submission identity, digest,
-review and acceptance gates, then advances this main Task only. Workers update
-their own execution records; only the Leader writes the coordinating plan.
-Parent node updates merge against fresh Task metadata under strict conditional
-writes so concurrent reviews do not erase each other or reopen cancellation.
-
-Controller notifications carry `main_task_id`; `main_task_ready` and
-`main_task_completed` read the main Task rather than Project metadata. Final
-report delivery retains the original Manager/Human route, with no extra Manager
-model turn in Matrix mode. The task index reads Task-owned plans, including
-planned children which do not yet have execution records.
-
-Cross-main dependencies, cross-team Task references and their admission/dispatch
-contract are deferred. Future Project-level dispatch must use explicit Task kind
-and team-qualified Task references, and wait for accepted main Task completion;
-it must not treat a coordinating main Task as a Worker execution leaf. Current
-start_task rejects dependencies outside its own execution graph. Existing
-explicit Project DAG/Loop operations remain compatible.
-
-# Task API coordination (opt-in)
-
-Task/project records remain the authoritative business state. The Controller
+Task records hold authoritative business state. The Controller
 resolves the registered recipient and delivers scoped control notifications through
 the existing Matrix ingress. Matrix also carries progress,
 artifacts, approval cards and final reports; progress projections do not start
@@ -82,26 +80,10 @@ once the original user conversation has actually received the report.
   assigned state before execution.
 - `task_submitted`: Worker to its registered Leader, fenced by the current
   submission identity. Submission alone never releases dependent tasks.
-- `main_task_ready` (legacy explicit Project plans: `project_ready`): after all execution leaves are accepted, the Controller
-  notifies the Leader once if the coordinating parent/project still needs
-  closure. Loop iterations are not treated as finite completed plans.
-- `main_task_completed` (legacy explicit Project plans: `project_completed`):
-  the Controller validates the completed state and registered Leader, then projects
-  that response to the saved original user conversation. A direct Human
-  requester retains the existing direct Matrix report path. This is a completion
-  notification, not a stop/cancel call against a Manager session.
-
-The Leader stores an ordinary finite main-task plan with `taskflow start_task`.
-Accepting a checked result dispatches newly ready execution specs without another
-routing decision. The Controller owns `main_task_ready`; the Leader verifies the
-whole request and calls `complete_task` with the final report. Completion requires
-accepted, artifact-backed leaves and cannot clear cancellation or unresolved work.
-
-Existing explicit Project plans retain `start_project` with `dispatchMode:
-automatic`, `project_ready` and `complete_project`. A matching durable acceptance
-ends review without another model call only for automatic finite plans. Manual DAG
-and Loop acceptance retains its existing continuation turn. Project compatibility
-does not make Project creation part of ordinary Task intake.
+- `main_task_ready` asks the Leader to verify the whole goal after the current
+  plan is accepted. A revised plan can require another review round.
+- `main_task_completed` carries the completed result back to the saved
+  requester route. The Controller verifies the completion and Leader identity.
 
 ## Delivery semantics
 
@@ -225,29 +207,19 @@ has started. If the response is lost, replay the same request as the same
 actor. On `409`, refresh the plan and child before deciding whether
 to retry. Use `retry-handoff` for a failed delivery.
 
-## Current validation boundary
-
-Earlier real-model timing samples used QwenPaw Project plans and are not
-Task-first performance evidence. Main-task state/acceptance tests exercise a
-Project-free lifecycle and optional Project aggregation. Native ingress tests
-cover receipt validation, isolated sessions, self-addressed closure and progress
-echo suppression. These are not six full real-model development runs.
-Cross-main/cross-team dependency dispatch and native Loop notifications remain
-outside this change.
-
 ## Matrix coordination
 
-Registered managed Harnesses use Controller-originated Matrix mentions for handoff, assignment, submission acceptance and whole-plan closure. The legacy transport setting does not override a managed Harness's Matrix ingress. Old HTTP outbox entries retain their existing recovery semantics. The Controller relays the saved final report to the original Human conversation as the registered Manager after rechecking completed state, without a Manager execution request or another model call. This does not automatically accept submissions: the Leader still makes the acceptance decision from the supplied result and independent QA evidence.
+Registered managed Harnesses use Controller-originated Matrix mentions for handoff, assignment, submission acceptance and whole-plan closure. The legacy transport setting does not override a managed Harness's Matrix ingress. Old HTTP outbox entries retain their existing recovery semantics. The Controller relays the saved final report to the original Human conversation as the registered Manager after rechecking completed state, without a Manager execution request or another model call. For steps requiring review, the Leader checks the submitted result and any independent QA evidence before accepting.
 
 The Controller sends assignments as the registered Leader and acceptance notices as the actual submitting Worker, with the recipient in `m.mentions`, a fixed description, and a structured coordination packet. Closure is a self-addressed Leader notice. The packet retains the existing bounded spec, original requester route and per-delegation session. The Worker checks the current task fence and its own authenticated dispatch receipt; it does not need permission to list the team roster. Ordinary room history is not prepended to this control request.
 
 Matrix send retries use the same transaction ID. A Worker is marked started only after the task's real ACK changes its authoritative state, not merely after Matrix accepts the message. The outbox continues monitoring task submission and approval resolutions until execution ends. Delivery transport is stored with the outbox entry; changing the local transport setting does not rewrite admitted entries. A cancelled or superseded assignment is ignored.
 
-Workers and Leaders use isolated control sessions and validate their own durable Controller receipt before inference. A self-addressed Leader closure notification also requires that receipt and accepted leaf state. Submission messages remain pending until the authoritative task records an acceptance decision; closure remains pending until the main Task (or legacy explicit Project plan) actually completes.
+Workers and Leaders use isolated control sessions and validate their own durable Controller receipt before inference. A self-addressed Leader closure notification also requires that receipt and accepted leaf state. Submission messages remain pending until the authoritative task records an acceptance decision; closure remains pending until the main Task actually completes.
 
 The Worker uses the normal Matrix streaming output path for visible tool calls, execution progress and results. Detailed model reasoning is suppressed for these structured control turns. Responses and edits carry `org.agentteams.progress_only` so visible feedback cannot reopen another Agent execution alongside the authoritative task callback.
 
-Real-model latency evidence remains QwenPaw-only. Other Matrix adapters have ingress/contract regressions; no six-Harness real-model latency SLA is claimed. Native Loop transport is not validated.
+Real-model latency evidence remains QwenPaw-only. Other Matrix adapters have ingress/contract regressions; no six-Harness real-model latency SLA is claimed.
 
 ## Task-room Human membership
 
@@ -269,33 +241,13 @@ roster at Human intake and executes the fixed ACK or submission-check operation
 before model inference. These operations use the normal scoped tools and
 state fences; they do not decide task acceptance. Preparation tool spans remain
 part of the measured total. Missing or failed preparation falls back to the
-normal tool protocol. Manual DAG and Loop continuation remain explicit.
+normal tool protocol.
 
-Shared `submit_task` accepts optional `resultMarkdown`: the Worker's complete
-report is saved as its own task's `result.md` in the submission operation.
-Optional `resultPath` identifies a report already written under that task, or
-the destination for `resultMarkdown`. Submission, shared-storage synchronization,
-artifact publication, prerequisite previews and review use that single canonical
-file rather than generating another completion document. Omitting both fields
-preserves the existing canonical report, defaulting to `result.md`.
-Submitted retries require the same path and report text; invalid input cannot
-change the report or task state. Protocol/input files and symbolic links are
-not valid report destinations. This
-combines report persistence with submission, not execution with acceptance.
-
-The argument compatibility layer preserves explicit report fields whether they
-arrive in `payload` or at the supported top level; an explicit payload wins.
-Automatic completion requires a supplied or previously saved final report
-before committing terminal state. A completion without a report must fail
-visibly in the tool call, rather than leave a completed plan whose requester
-notification cannot be delivered.
-
-`start_project.spec` can carry the shared original contract once. It is
-materialized with each leaf's own assignment in the persisted execution spec,
-so all runtimes receive the same full request through their existing task
-protocol. Leaf ownership, spec validation, dependency gates and retry-plan
-identity remain unchanged; no extra context fetch or runtime-specific path is
-introduced.
+Worker `submit` takes a summary and can include a report and files. A
+`REVISION_NEEDED` outcome flags an issue for review. Check the current
+submission and its evidence before deciding how to proceed. Leader
+`complete` takes a report and can include artifact references. Submission,
+acceptance and delivery each have their own receipts.
 
 Latency is not an acceptance gate that can replace delivery quality. Independent
 QA retains implementation review, required acceptance cases and relevant

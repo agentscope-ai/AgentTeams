@@ -34,7 +34,7 @@ prefix inside that bucket, never a separate bucket:
 | Prefix | Written by |
 |---|---|
 | `agents/<name>/…` | Controller projection (config, runtime, credentials) and the Worker home mirror |
-| `shared/…` (`tasks/`, `projects/`, `knowledge/`, `workers/`) | TeamHarness task and project sync. The `global-shared/` alias is read-only. |
+| `shared/…` (`tasks/`, `projects/`, `knowledge/`, `workers/`) | Task data and shared files. The `projects/` prefix preserves historical records. The `global-shared/` alias is read-only. |
 | `teams/<team>/…` | team-scoped shared trees, skills and task state |
 | `manager/…` | Manager workspace sync in Kubernetes and Aliyun modes |
 | `agentteams-config/…` | declarative CRD YAML and package artifacts |

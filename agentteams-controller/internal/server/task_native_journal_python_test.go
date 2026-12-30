@@ -3,20 +3,40 @@ package server
 import (
 	"context"
 	"encoding/json"
-	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
+
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 )
+
+type hookReads struct {
+	*mcLikeOSS
+	lists, receipts, reads, writes atomic.Int64
+}
+
+func (s *hookReads) ListObjects(ctx context.Context, prefix string) ([]string, error) {
+	s.lists.Add(1)
+	return s.mcLikeOSS.ListObjects(ctx, prefix)
+}
+
+func (s *hookReads) GetObject(ctx context.Context, key string) ([]byte, error) {
+	if strings.Contains(key, "/checkpoints/tools-") {
+		s.receipts.Add(1)
+	}
+	return s.mcLikeOSS.GetObject(ctx, key)
+}
 
 // The real Python Recovery client crosses the real Go execution API. Only the
 // object storage backend and mc upload transport use isolated test fixtures.
-func TestNativeRecoveryPythonJournalRoundTrip(t *testing.T) {
+func runNativeRecovery(t *testing.T, body string) (*ossfake.Memory, *hookReads) {
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("Python native bridge unavailable")
@@ -24,6 +44,8 @@ func TestNativeRecoveryPythonJournalRoundTrip(t *testing.T) {
 	store := ossfake.NewMemory()
 	project := newTaskTestHandler(t, store, teamWithRoster("alpha-team"))
 	putTask(store, taskMetaKey, taskMeta(map[string]any{"assigned_to": "alpha-dev", "status": "in_progress", "task_kind": "execution", "project_id": "", "spec": "Continue the assigned work", "execution": map[string]any{"generation": 1, "instance_id": "instance", "process_id": "process", "state": "active"}}))
+	counts := &hookReads{mcLikeOSS: project.oss.(*mcLikeOSS)}
+	project.oss = counts
 	recovery := NewTaskRecoveryHandler(project, ServerDeps{})
 	project.recovery = recovery
 	recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
@@ -32,8 +54,14 @@ func TestNativeRecoveryPythonJournalRoundTrip(t *testing.T) {
 	caller := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/tasks/{id}/begin", func(w http.ResponseWriter, r *http.Request) { project.BeginTask(w, withCaller(r, caller)) })
-	mux.HandleFunc("GET /api/v1/tasks/recoverable", func(w http.ResponseWriter, r *http.Request) { recovery.ListRecoverableTasks(w, withCaller(r, caller)) })
-	mux.HandleFunc("POST /api/v1/tasks/{id}/execution", func(w http.ResponseWriter, r *http.Request) { recovery.UpdateExecution(w, withCaller(r, caller)) })
+	mux.HandleFunc("GET /api/v1/tasks/recoverable", func(w http.ResponseWriter, r *http.Request) {
+		counts.reads.Add(1)
+		recovery.ListRecoverableTasks(w, withCaller(r, caller))
+	})
+	mux.HandleFunc("POST /api/v1/tasks/{id}/execution", func(w http.ResponseWriter, r *http.Request) {
+		counts.writes.Add(1)
+		recovery.UpdateExecution(w, withCaller(r, caller))
+	})
 	mux.HandleFunc("POST /fixture-artifact", func(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(r.Body)
 		if err := store.PutObject(r.Context(), r.Header.Get("X-Fixture-Key"), data); err != nil {
@@ -57,17 +85,48 @@ sys.path.insert(0,sys.argv[1])
 from task_recovery import Recovery,RecoveryConflict,RecoveryUnavailable
 r=Recovery()
 i=dict(task_id='t1',team_id='alpha-team',generation=1,instance_id='instance',process_id='process')
-op=r.begin_tools(i,[dict(id='call',name='exec',arguments=dict(command='own synthetic command'))])
+def save(command,**kwargs):
+ key=command[-1].removeprefix('storage/')
+ req=urllib.request.Request(os.environ['AGENTTEAMS_CONTROLLER_URL']+'/fixture-artifact',data=kwargs['input'],headers={'X-Fixture-Key':key},method='POST')
+ with urllib.request.urlopen(req) as response: assert response.status==200
+` + body
+	command := exec.Command(python, "-c", script, library)
+	command.Env = append(os.Environ(), "AGENTTEAMS_PROCESS_ID=process", "AGENTTEAMS_CONTROLLER_URL="+server.URL, "AGENTTEAMS_AUTH_TOKEN_FILE="+token, "AGENTTEAMS_STORAGE_PREFIX=storage", "TEAMHARNESS_RUNTIME_CONFIG="+filepath.Join(t.TempDir(), "runtime.yaml"))
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("Python/Go journal boundary: %v\n%s", err, output)
+	}
+	return store, counts
+}
+
+func TestNativeToolCheckpointIO(t *testing.T) {
+	// Model the Codex PreToolUse / PostToolUse RPC sequence. After the first
+	// tool, the next pre-hook also checks the previous operation's state.
+	_, counts := runNativeRecovery(t, `
+from task_recovery_rpc import execute
+with patch('task_recovery.subprocess.run',side_effect=save):
+ for n in range(8):
+  if n:
+   execute(dict(action='current',identity=i))
+  execute(dict(action='admit_tools',identity=i))
+  call=dict(id=str(n),name='exec',arguments=dict(command=str(n)))
+  op=execute(dict(action='begin_tools',identity=i,calls=[call]))
+  execute(dict(action='current',identity=i))
+  execute(dict(action='finish_tools',identity=i,operation_id=op,results=[dict(id=str(n),content=[dict(type='text',text=str(n))])]))
+`)
+	t.Logf("8 calls: GET=%d POST=%d lists=%d receipt reads=%d", counts.reads.Load(), counts.writes.Load(), counts.lists.Load(), counts.receipts.Load())
+	if counts.reads.Load() != 5*8-1 || counts.lists.Load() != 0 || counts.receipts.Load() != 8 || counts.writes.Load() != 16 {
+		t.Error("tools should verify one receipt per call without global discovery")
+	}
+}
+
+func TestNativeRecoveryPythonJournalRoundTrip(t *testing.T) {
+	store, _ := runNativeRecovery(t, `op=r.begin_tools(i,[dict(id='call',name='exec',arguments=dict(command='own synthetic command'))])
 assert r.current('t1','alpha-team')['execution']['state']=='needs_verification'
 try:
  r.tools_current(i)
  raise AssertionError('normal admission passed unverified side effects')
 except RecoveryConflict:
  pass
-def save(command,**kwargs):
- key=command[-1].removeprefix('storage/')
- req=urllib.request.Request(os.environ['AGENTTEAMS_CONTROLLER_URL']+'/fixture-artifact',data=kwargs['input'],headers={'X-Fixture-Key':key},method='POST')
- with urllib.request.urlopen(req) as response: assert response.status==200
 with patch('task_recovery.subprocess.run',side_effect=save):
  r.finish_tools(i,op,[dict(id='call',content=[dict(type='text',text='confirmed output')])])
 assert r.tools_current(i)['execution']['state']=='active'
@@ -110,12 +169,7 @@ assert recovered['task']['execution']['state']=='active'
 checkpoint=recovered['task']['execution']['checkpoint']
 assert checkpoint['operation']['state']=='verified'
 assert checkpoint['completed_steps'].count(op)==1
-`
-	command := exec.Command(python, "-c", script, library)
-	command.Env = append(os.Environ(), "AGENTTEAMS_PROCESS_ID=process", "AGENTTEAMS_CONTROLLER_URL="+server.URL, "AGENTTEAMS_AUTH_TOKEN_FILE="+token, "AGENTTEAMS_STORAGE_PREFIX=storage", "TEAMHARNESS_RUNTIME_CONFIG="+filepath.Join(t.TempDir(), "runtime.yaml"))
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("Python/Go journal boundary: %v\n%s", err, output)
-	}
+`)
 	data, _ := store.GetObject(t.Context(), taskMetaKey)
 	var task map[string]json.RawMessage
 	_ = json.Unmarshal(data, &task)

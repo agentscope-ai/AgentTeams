@@ -202,9 +202,16 @@ class Recovery:
             worker_activity.record("task:" + task['task_id'], current['execution'].get('state') == 'active')
         return claimed
 
-    def checkpoint(self, task_id, team, checkpoint, *, release=False, expected_identity=None, expected_digest=None):
+    def task_snapshot(self, task_id, team):
+        query = urllib.parse.urlencode({"task_id": task_id, "team": team})
+        return self.request("GET", "tasks/recoverable?" + query)
+
+    def checkpoint(self, task_id, team, checkpoint, *, release=False, expected_identity=None, expected_digest=None, snapshot=None):
         for attempt in range(2):
-            snapshot = self.discover(include_waiting=True)
+            # Only reuse the read from this invocation. CAS conflicts and
+            # ambiguous writes require an independent authoritative read.
+            if attempt or snapshot is None:
+                snapshot = self.task_snapshot(task_id, team)
             entry = next((e for e in snapshot["tasks"] if e["task"]["task_id"] == task_id and e["team_id"] == team), None)
             if entry is None:
                 raise RecoveryConflict("Task was cancelled, reassigned or is no longer recoverable")
@@ -233,7 +240,7 @@ class Recovery:
             except RecoveryUnavailable:
                 # A checkpoint and a release can carry identical progress.
                 # Confirm the ownership transition as well, without replaying the POST.
-                confirmed = self.discover(include_waiting=True)
+                confirmed = self.task_snapshot(task_id, team)
                 saved = next((e for e in confirmed["tasks"]
                     if e["task"]["task_id"] == task_id and e["team_id"] == team), None)
                 actual = saved["task"].get("execution", {}) if saved else {}
@@ -259,13 +266,14 @@ class Recovery:
             return value
         return fields(actual) == fields(proposed)
 
-    def current(self, task_id, team):
-        snapshot = self.discover(include_waiting=True)
+    def current(self, task_id, team, *, snapshot=None):
+        if snapshot is None:
+            snapshot = self.task_snapshot(task_id, team)
         return next((e["task"] for e in snapshot["tasks"]
                      if e["task"]["task_id"] == task_id and e["team_id"] == team), None)
 
-    def tools_current(self, identity, *, verification=False):
-        task = self.current(identity['task_id'], identity['team_id'])
+    def tools_current(self, identity, *, verification=False, snapshot=None):
+        task = self.current(identity['task_id'], identity['team_id'], snapshot=snapshot)
         execution = task.get('execution', {}) if task else {}
         if (not task or execution.get('process_id') != self.process
                 or any(execution.get(key) != identity.get(key) for key in ('generation', 'instance_id', 'process_id'))):
@@ -278,9 +286,11 @@ class Recovery:
             raise RecoveryConflict('Task is waiting for a human decision')
         return task
 
-    def begin_tools(self, identity, calls):
+    def begin_tools(self, identity, calls, *, snapshot=None):
         from task_operation import begin
-        task = self.tools_current(identity)
+        if snapshot is None:
+            snapshot = self.task_snapshot(identity['task_id'], identity['team_id'])
+        task = self.tools_current(identity, snapshot=snapshot)
         original = task['execution'].get('checkpoint')
         from task_operation import admitted_calls
         interrupted = admitted_calls(task["execution"].get("interrupted_operation") or {})
@@ -293,7 +303,7 @@ class Recovery:
         operation, cp = begin(original, [identity['team_id'], identity['task_id']], calls)
         try:
             self.checkpoint(identity['task_id'], identity['team_id'], cp,
-                            expected_identity=identity, expected_digest=self.digest(original))
+                            expected_identity=identity, expected_digest=self.digest(original), snapshot=snapshot)
         except RecoveryUnavailable:
             from native_tool_returns import not_dispatched
             not_dispatched(identity, operation, calls)
@@ -309,11 +319,13 @@ class Recovery:
         from native_tool_returns import stage
         stage(identity, operation, results, artifacts=list(artifacts))
 
-    def finish_tools(self, identity, operation, results, *, artifacts=()):
+    def finish_tools(self, identity, operation, results, *, artifacts=(), snapshot=None):
         from native_tool_returns import stage
         stage(identity, operation, results, artifacts=list(artifacts))
         from task_operation import result_bytes, finish, verified_return
-        task = self.tools_current(identity, verification=True)
+        if snapshot is None:
+            snapshot = self.task_snapshot(identity['task_id'], identity['team_id'])
+        task = self.tools_current(identity, verification=True, snapshot=snapshot)
         original = task['execution'].get('checkpoint')
         if verified_return(original, operation, results):
             return {**task, 'idempotent_hit': True}
@@ -329,7 +341,7 @@ class Recovery:
             if artifact not in cp['artifacts']:
                 cp['artifacts'].append(artifact)
         return self.checkpoint(identity['task_id'], identity['team_id'], cp,
-                               expected_identity=identity, expected_digest=self.digest(original))
+                               expected_identity=identity, expected_digest=self.digest(original), snapshot=snapshot)
 
     def save_reply(self, task_id, team, text, *, task=None):
         if task is None:

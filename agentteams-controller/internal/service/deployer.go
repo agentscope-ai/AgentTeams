@@ -723,6 +723,7 @@ func (d *Deployer) InjectCoordinationContext(ctx context.Context, req Coordinati
 	}
 
 	coordCtx := agentconfig.CoordinationContext{
+		ManagerLocalpart:   d.agentConfig.ManagerLocalpart(),
 		WorkerName:         req.LeaderName,
 		Role:               req.Role,
 		MatrixDomain:       d.matrixDomain,
@@ -810,6 +811,7 @@ func (d *Deployer) InjectWorkerCoordination(ctx context.Context, req WorkerCoord
 		return fmt.Errorf("read existing AGENTS.md: %w", err)
 	}
 	coordCtx := agentconfig.CoordinationContext{
+		ManagerLocalpart:   d.agentConfig.ManagerLocalpart(),
 		WorkerName:         req.WorkerName,
 		Role:               "worker",
 		MatrixDomain:       d.matrixDomain,
@@ -1722,12 +1724,7 @@ func (d *Deployer) DeployManagerConfig(ctx context.Context, req ManagerDeployReq
 	agentPrefix := "agents/manager"
 
 	// --- openclaw.json ---
-	// Manager's Matrix username is always "manager" regardless of the Manager
-	// CR name (which is typically "default"). Without this override the
-	// generated openclaw.json ends up with userId=@<crName>:<domain>, the
-	// Matrix client filters all DMs to that wrong localpart, and the agent
-	// silently never sees admin messages. See commit 3f8f84b which fixed this
-	// originally before the controller refactor accidentally reverted it.
+	// The generator maps the runtime name to the persisted Matrix account.
 	var managerHeartbeat *agentconfig.HeartbeatConfig
 	if req.Spec.DeploymentRuntime() == "openclaw" || req.Spec.DeploymentRuntime() == "" {
 		managerHeartbeat = &agentconfig.HeartbeatConfig{
@@ -1902,6 +1899,7 @@ func (d *Deployer) prepareAndPushAgentsMD(ctx context.Context, workerName, agent
 			return nil
 		}
 		coordCtx := agentconfig.CoordinationContext{
+			ManagerLocalpart:   d.agentConfig.ManagerLocalpart(),
 			WorkerName:         workerName,
 			MatrixDomain:       d.matrixDomain,
 			TeamName:           teamName,

@@ -264,7 +264,7 @@ else
     log_fail "Worker groupAllowFrom missing Team Admin after backfill"
 fi
 
-if echo "${W1_GAF}" | grep -q "@manager:"; then
+if echo "${W1_GAF}" | grep -q "@${TEST_MANAGER_LOCALPART:-teami}:"; then
     log_fail "Worker groupAllowFrom includes Manager (should NOT)"
 else
     log_pass "Worker groupAllowFrom does NOT include Manager"

@@ -158,7 +158,7 @@ assert_worker_prompt() {
     # The shared text describes the Manager role for standalone work. Addresses
     # belong to the injected coordination block, outside the builtin prompt.
     extra=${section/"$expected"/}
-    if [[ "${section}" == *"@manager:"* || "${extra}" == *Manager* ]]; then
+    if [[ "${section}" == *"@${TEST_MANAGER_LOCALPART:-teami}:"* || "${extra}" == *Manager* ]]; then
         log_fail "Builtin section hardcodes the Manager as coordinator"
     else
         log_pass "Builtin section leaves coordinator addressing to the team context"
@@ -170,7 +170,7 @@ if [ "${TEST_WORKER_RUNTIME}" != "qwenpaw" ]; then
     assert_worker_prompt "${AGENTS_CONTENT}"
     assert_contains "${AGENTS_CONTENT}" "agentteams-team-context-start" "AGENTS.md has team-context-start marker"
     assert_contains "${AGENTS_CONTENT}" "agentteams-team-context-end" "AGENTS.md has team-context-end marker"
-    assert_contains "${AGENTS_CONTENT}" "@manager:" "Coordination block references Manager as coordinator"
+    assert_contains "${AGENTS_CONTENT}" "@${TEST_MANAGER_LOCALPART:-teami}:" "Coordination block references Manager as coordinator"
 fi
 
 assert_contains "${AGENTS_CONTENT}" "My Custom Agent Instructions" "User-provided AGENTS.md content preserved"
@@ -238,7 +238,7 @@ fi
 
 # Verify groupAllowFrom has Manager (standalone worker)
 MATRIX_ALLOWLIST=$(read_worker_matrix_allowlist "${TEST_WORKER}")
-if echo "${MATRIX_ALLOWLIST}" | grep -q "@manager:"; then
+if echo "${MATRIX_ALLOWLIST}" | grep -q "@${TEST_MANAGER_LOCALPART:-teami}:"; then
     log_pass "groupAllowFrom includes Manager"
 else
     log_fail "groupAllowFrom does not include Manager"

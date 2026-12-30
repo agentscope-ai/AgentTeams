@@ -27,7 +27,7 @@ fi
 ADMIN_LOGIN=$(matrix_login "${TEST_ADMIN_USER}" "${TEST_ADMIN_PASSWORD}")
 ADMIN_TOKEN=$(echo "${ADMIN_LOGIN}" | jq -r '.access_token')
 
-MANAGER_USER="@manager:${TEST_MATRIX_DOMAIN}"
+MANAGER_USER="@${TEST_MANAGER_LOCALPART:-teami}:${TEST_MATRIX_DOMAIN}"
 
 log_section "Setup: Ensure Alice Worker Exists"
 
@@ -54,7 +54,7 @@ matrix_send_message "${ADMIN_TOKEN}" "${DM_ROOM}" \
 If she already exists, reuse her. Proceed immediately."
 
 log_info "Waiting for Worker creation/setup..."
-REPLY=$(matrix_wait_for_reply "${ADMIN_TOKEN}" "${DM_ROOM}" "@manager" 120 \
+REPLY=$(matrix_wait_for_reply "${ADMIN_TOKEN}" "${DM_ROOM}" "${MANAGER_USER}" 120 \
     "${ADMIN_TOKEN}" "${DM_ROOM}" "Please check if the git delegation task has been processed.")
 assert_not_empty "${REPLY}" "Manager acknowledged worker setup"
 
@@ -69,7 +69,7 @@ matrix_send_message "${ADMIN_TOKEN}" "${DM_ROOM}" \
     "Ask Alice to test the git delegation mechanism: 1) Clone the test repo to her workspace, 2) Create a new branch named '${TEST_BRANCH}', 3) Add a file docs/git-delegation-test.md with content 'Git delegation test at $(date)', 4) Use git delegation to commit and push the changes, 5) Report the result."
 
 log_info "Waiting for Manager to relay git delegation task..."
-REPLY=$(matrix_wait_for_reply "${ADMIN_TOKEN}" "${DM_ROOM}" "@manager" 180 \
+REPLY=$(matrix_wait_for_reply "${ADMIN_TOKEN}" "${DM_ROOM}" "${MANAGER_USER}" 180 \
     "${ADMIN_TOKEN}" "${DM_ROOM}" "Please check if the git delegation task has been processed.")
 
 assert_not_empty "${REPLY}" "Manager acknowledged git delegation task"

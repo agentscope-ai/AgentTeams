@@ -158,7 +158,7 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := v1beta1.ValidateWorkerIdentity(req.Name, req.WorkerName); err != nil {
+	if err := v1beta1.ValidateNewWorkerIdentity(req.Name, req.WorkerName); err != nil {
 		httputil.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1950,6 +1950,15 @@ func (h *ResourceHandler) CreateManager(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	var existing v1beta1.ManagerList
+	if err := h.client.List(r.Context(), &existing, client.InNamespace(h.namespace)); err != nil {
+		writeK8sError(w, "check existing Manager", err)
+		return
+	}
+	if len(existing.Items) != 0 {
+		httputil.WriteError(w, http.StatusConflict, "Teami already exists")
+		return
+	}
 	harness, account := v1beta1.RuntimeFields(req.Runtime)
 	mgr := &v1beta1.Manager{
 		ObjectMeta: metav1.ObjectMeta{

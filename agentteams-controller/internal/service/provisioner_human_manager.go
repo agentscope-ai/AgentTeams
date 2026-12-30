@@ -23,9 +23,9 @@ func (p *Provisioner) EnsureHumanManagerRoom(ctx context.Context, req HumanManag
 	token := credentials.MatrixToken
 	roomID := req.RoomID
 	if roomID == "" {
-		managerID := p.matrix.UserID("manager")
+		managerID := p.matrix.UserID(ManagerAccount(p.managerLocalpart))
 		room, err := p.matrix.CreateRoom(ctx, matrix.CreateRoomRequest{
-			Name: "AgentTeams助手", Topic: fmt.Sprintf("Private Manager conversation for %s", req.HumanName),
+			Name: "Teami", Topic: fmt.Sprintf("Private Manager conversation for %s", req.HumanName),
 			CreatorToken: token, Invite: []string{req.HumanMatrixID}, IsDirect: true,
 			PowerLevels:   map[string]int{managerID: 100, req.HumanMatrixID: 100},
 			InitialState:  roomMetaState(managerDMRoomMeta(req.ManagerName, managerID, req.HumanMatrixID, req.HumanName)),
@@ -35,6 +35,8 @@ func (p *Provisioner) EnsureHumanManagerRoom(ctx context.Context, req HumanManag
 			return "", err
 		}
 		roomID = room.RoomID
+	} else {
+		p.SyncManagerRoomName(ctx, roomID, token)
 	}
 	if err := p.matrix.InviteToRoomWithToken(ctx, roomID, req.HumanMatrixID, token); err != nil {
 		return "", err

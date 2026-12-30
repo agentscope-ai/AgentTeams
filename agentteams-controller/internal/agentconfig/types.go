@@ -2,14 +2,15 @@ package agentconfig
 
 // Config holds parameters for generating agent runtime configurations.
 type Config struct {
-	MatrixDomain    string // Matrix domain for user IDs, e.g. "matrix-local.agentteams.io:8080"
-	MatrixServerURL string // Matrix CS API URL for agent connections
-	AIGatewayURL    string // AI gateway URL for model API calls
-	AdminUser       string // admin username
-	DefaultModel    string // default model name
-	EmbeddingModel  string // embedding model for memory search (optional)
-	Runtime         string // "docker", "k8s", "aliyun"
-	E2EEEnabled     bool   // enable Matrix E2EE
+	ManagerLocalpart string
+	MatrixDomain     string // Matrix domain for user IDs, e.g. "matrix-local.agentteams.io:8080"
+	MatrixServerURL  string // Matrix CS API URL for agent connections
+	AIGatewayURL     string // AI gateway URL for model API calls
+	AdminUser        string // admin username
+	DefaultModel     string // default model name
+	EmbeddingModel   string // embedding model for memory search (optional)
+	Runtime          string // "docker", "k8s", "aliyun"
+	E2EEEnabled      bool   // enable Matrix E2EE
 
 	// Model parameter overrides (empty = use defaults from model table)
 	ModelContextWindow int

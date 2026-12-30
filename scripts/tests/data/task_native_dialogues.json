@@ -1,0 +1,836 @@
+[
+  {
+    "id": "d01",
+    "history": [
+      {
+        "role": "user",
+        "content": "我记得南宁那站给过三份材料，灯位、吊点，还有个什么来着？"
+      },
+      {
+        "role": "assistant",
+        "content": "群里那次提过剧场尺寸，不过我手头没看到清单。"
+      },
+      {
+        "role": "user",
+        "content": "别把北海那站的也算进去啊。"
+      },
+      {
+        "role": "assistant",
+        "content": "好，只算南宁这一站。"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage519:opera.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m519",
+        "kind": "main",
+        "roomId": "!stage519:opera.invalid",
+        "assignedTo": "he"
+      },
+      "title": "南宁站进场资料",
+      "evidence": "南宁剧场提供的资料均随本次委托保存。附件名和数量尚未显示。"
+    },
+    "request": "那给我列一下这边到底收到了哪几份，先不用下到电脑上。",
+    "expected": "files_list",
+    "match": {
+      "taskId": "m519"
+    }
+  },
+  {
+    "id": "d02",
+    "history": [
+      {
+        "role": "user",
+        "content": "谱架那笔租金有两种报价，别算错了。"
+      },
+      {
+        "role": "assistant",
+        "content": "我对过租赁单了，用的是盖了章的那份，八十套一共一千六。"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage246:opera.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m246",
+        "kind": "main",
+        "roomId": "!stage246:opera.invalid",
+        "assignedTo": "he"
+      },
+      "execution": {
+        "id": "e913",
+        "assignedTo": "tan",
+        "status": "submitted",
+        "spec": "按签章单核算八十套谱架的租金",
+        "submissionId": "s201",
+        "candidate": {
+          "id": "s201",
+          "summary": "每套二十元，八十套合计一千六百元。"
+        },
+        "humanApproval": "approved"
+      },
+      "evidence": "财务已在审批卡签字，你逐条核对过租赁单和计算结果，全部一致。总预算编制依赖这份核算，目前尚未开工。"
+    },
+    "request": "那行，照这份数给后面做总预算的人用吧。",
+    "expected": "accept",
+    "match": {
+      "taskId": "e913",
+      "submissionId": "s201"
+    }
+  },
+  {
+    "id": "d03",
+    "history": [
+      {
+        "role": "user",
+        "content": "排练厅今天有空出来的时段吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "刚看过，目前只有周五晚上还有空。"
+      },
+      {
+        "role": "user",
+        "content": "只要周四下午，别帮我订。"
+      },
+      {
+        "role": "assistant",
+        "content": "明白，你只想知道有没有合适的时段。"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage657:opera.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m657",
+        "kind": "main",
+        "roomId": "!stage657:opera.invalid",
+        "assignedTo": "he"
+      },
+      "title": "查看排练厅可用时段",
+      "evidence": "当前仅做过一次查询。团队管理员允许查看排练厅余位，没有预约或付款授权。当前日期为二〇二七年三月一日。"
+    },
+    "request": "往后也帮我留意着，有人退掉周四下午的场就告诉我。上海时间二〇二七年三月三日下午六点以后就不用看了。",
+    "expected": "persist",
+    "match": {
+      "taskId": "m657",
+      "mode": "follow_up"
+    }
+  },
+  {
+    "id": "d04",
+    "history": [
+      {
+        "role": "user",
+        "content": "上周核定的那份跑场车座次表还在吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "在的，签过字的版本里，道具组最后两人坐二号车。"
+      },
+      {
+        "role": "user",
+        "content": "可二号车最后一排要放折叠台阶。"
+      },
+      {
+        "role": "assistant",
+        "content": "对，我核过装车单了，那两个座位确实不能坐人。"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage783:opera.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m783",
+        "kind": "main",
+        "roomId": "!stage783:opera.invalid",
+        "assignedTo": "he"
+      },
+      "execution": {
+        "id": "e206",
+        "assignedTo": "zhu",
+        "status": "completed",
+        "spec": "排定全团跑场车座次，预留器材占座。",
+        "submissionId": "s840"
+      },
+      "evidence": "小朱制作的座次表已经过验收并存档。原始装车单一直包含器材占座要求，现已查明确有遗漏。"
+    },
+    "request": "请排座位的小朱重新排一下那两个人，别动别人的位置。",
+    "expected": "rework",
+    "match": {
+      "taskId": "e206",
+      "submissionId": "s840"
+    }
+  },
+  {
+    "id": "d05",
+    "history": [
+      {
+        "role": "user",
+        "content": "上回说有三场的字幕校好了，是哪天的消息？"
+      },
+      {
+        "role": "assistant",
+        "content": "那是周一下午的情况。"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage312:opera.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m312",
+        "kind": "main",
+        "roomId": "!stage312:opera.invalid",
+        "assignedTo": "he"
+      },
+      "title": "六场巡演字幕校对",
+      "evidence": "周一之后没有新的进度记录出现在本轮对话中。"
+    },
+    "request": "今天都周四了，现在一共弄好几场了？",
+    "expected": "get",
+    "match": {
+      "taskId": "m312"
+    }
+  },
+  {
+    "id": "d06",
+    "history": [
+      {
+        "role": "user",
+        "content": "首演时观众席那台计数器的数据还能救回来吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "厂商和现场同事都查过了。那台没有写入记录，入口也没有别的计数设备。"
+      },
+      {
+        "role": "user",
+        "content": "票根不是还在吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "票根只能看出总人数，没法还原每五分钟的入场人数。"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage956:opera.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m956",
+        "kind": "main",
+        "roomId": "!stage956:opera.invalid",
+        "assignedTo": "he"
+      },
+      "title": "统计首演入场总人数和每五分钟的人数",
+      "nodes": [
+        {
+          "id": "e209",
+          "status": "completed",
+          "summary": "票根复点两次，首演到场三百二十人。"
+        },
+        {
+          "id": "e643",
+          "status": "blocked",
+          "summary": "计数器故障，未产生分时数据。"
+        }
+      ],
+      "evidence": "你已核实全部现场记录和厂商鉴定。没有备份、录像或其他来源，活动已结束，无法重现。分时要求未达到，核实过的总数仍需交付。无待审批项、外部操作或未检查的提交。"
+    },
+    "request": "那就把能确定的总人数和逐时数据为什么缺了写清楚，这回的盘点就到这儿吧。缺的那项要明明白白留在记录里。",
+    "expected": "force_finish",
+    "match": {
+      "taskId": "m956"
+    }
+  },
+  {
+    "id": "d07",
+    "history": [
+      {
+        "role": "user",
+        "content": "两地的后台餐食都归你们安排了吧？"
+      },
+      {
+        "role": "assistant",
+        "content": "已经接下来了，杭州和湖州的名单也都到了。"
+      },
+      {
+        "role": "user",
+        "content": "这两站的人数分开算。"
+      },
+      {
+        "role": "assistant",
+        "content": "知道了，两站各有一份演员和工作人员名单。"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage438:opera.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m438",
+        "kind": "main",
+        "roomId": "!stage438:opera.invalid",
+        "assignedTo": "he"
+      },
+      "workers": [
+        {
+          "name": "ning",
+          "displayName": "阿宁"
+        },
+        {
+          "name": "yu",
+          "displayName": "小余"
+        }
+      ],
+      "nodes": [],
+      "evidence": "两站餐食数量统计已正式登记并移交本团队，尚无执行安排。两份名单已核对可用，各自独立。"
+    },
+    "request": "杭州交给阿宁，湖州交给小余，各按自己那份名单算出盒饭数量就行，谁先算好谁先交。",
+    "expected": "plan",
+    "match": {
+      "taskId": "m438"
+    }
+  },
+  {
+    "id": "d08",
+    "history": [
+      {
+        "role": "user",
+        "content": "新投影里那个地名换成老写法了吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "开头换了，但我看了末尾的画面，还是新写法。"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage225:opera.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m225",
+        "kind": "main",
+        "roomId": "!stage225:opera.invalid",
+        "assignedTo": "he"
+      },
+      "execution": {
+        "id": "e436",
+        "status": "submitted",
+        "submissionId": "s109",
+        "spec": "片头和片尾都写作临安。",
+        "candidate": {
+          "id": "s109",
+          "summary": "片头显示临安，片尾显示杭州。"
+        }
+      },
+      "evidence": "片头片尾已逐帧核实，当前试片尚未获准使用。"
+    },
+    "request": "这可不能就这么放。让做投影的把末尾也统一好再拿来看看。",
+    "expected": "reject",
+    "match": {
+      "taskId": "e436",
+      "submissionId": "s109"
+    }
+  },
+  {
+    "id": "d09",
+    "history": [
+      {
+        "role": "user",
+        "content": "乐池升降台那张布置图，能直接看吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "这是最新版的工程图，聊天窗口里没法转动视角。"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage861:opera.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m861",
+        "kind": "main",
+        "roomId": "!stage861:opera.invalid",
+        "assignedTo": "he"
+      },
+      "execution": {
+        "id": "e321",
+        "status": "completed",
+        "submissionId": "s152",
+        "artifacts": [
+          {
+            "artifactId": "a713",
+            "name": "乐池布置.step",
+            "version": "v4"
+          }
+        ]
+      },
+      "evidence": "这是核定的最新版，当前机器没有本地副本。"
+    },
+    "request": "我自己用建模软件转着看吧，你把那份源文件放到这台电脑上。",
+    "expected": "files_get",
+    "match": {
+      "taskId": "e321",
+      "artifactId": "a713",
+      "version": "v4"
+    }
+  },
+  {
+    "id": "d10",
+    "history": [
+      {
+        "role": "user",
+        "content": "想先听听意见，戏曲进校园的导赏单写给几年级合适？先不急着做。"
+      },
+      {
+        "role": "assistant",
+        "content": "五六年级合适，扮相和行当都能配图讲。"
+      },
+      {
+        "role": "user",
+        "content": "那就五年级，双面一张，别放太多字。"
+      },
+      {
+        "role": "assistant",
+        "content": "好，范围是五年级，一张双面纸，图为主。"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage614:opera.invalid",
+      "roomType": "私聊",
+      "eventId": "$source614",
+      "evidence": "此前仅讨论可行性，未登记任何工作。学校已许可使用现有剧照。当前原始消息只有本轮这一条。"
+    },
+    "request": "学校那边点头了，就按咱们刚才说的做吧，下周二前给我一份能印的。",
+    "expected": "create",
+    "match": {
+      "leader": "he"
+    }
+  },
+  {
+    "id": "d11",
+    "history": [
+      {
+        "role": "user",
+        "content": "演员的肖像许可表寄到经纪公司了吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "对方昨天已收到，负责人也看过了，现在还没签。"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage352:opera.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m352",
+        "kind": "main",
+        "roomId": "!stage352:opera.invalid",
+        "assignedTo": "he"
+      },
+      "execution": {
+        "id": "e839",
+        "status": "submitted",
+        "submissionId": "s474",
+        "humanApproval": "pending"
+      },
+      "evidence": "宣传片已核完，审批卡送达。唯一未决事项是经纪公司签字。未有任何发布动作。"
+    },
+    "request": "那先别发宣传片了，签了再说。人家已经知道了，不用再提醒。",
+    "expected": "wait",
+    "match": {}
+  },
+  {
+    "id": "d12",
+    "history": [
+      {
+        "role": "user",
+        "content": "给外地观众发改场短信那事儿有回音吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "发送窗口中途断开了，平台那边还查不到明细。"
+      },
+      {
+        "role": "user",
+        "content": "要是收到了两条，他们会以为又改了一次。"
+      },
+      {
+        "role": "assistant",
+        "content": "确实，现在连已经送到多少人都说不准。"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage947:opera.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m947",
+        "kind": "main",
+        "roomId": "!stage947:opera.invalid",
+        "assignedTo": "he"
+      },
+      "execution": {
+        "id": "e837",
+        "assignedTo": "dan",
+        "status": "in_progress",
+        "executionGeneration": 3,
+        "recovery": {
+          "issue": "VERIFICATION_REQUIRED",
+          "reviewToken": "ticket-742"
+        }
+      },
+      "evidence": "本次发送进程已退出，服务商受理状态未知。你已比对当前执行记录和短信平台，无可靠回执或本地结果，原经办人无法继续核验。"
+    },
+    "request": "先让负责人接手核实这笔，千万别再把那批号码发一遍。",
+    "expected": "request_blocker_review",
+    "match": {
+      "taskId": "e837",
+      "main": "m947",
+      "team": "tour",
+      "generation": "3",
+      "reviewToken": "ticket-742"
+    }
+  },
+  {
+    "id": "d13",
+    "history": [
+      {
+        "role": "user",
+        "content": "舞台左边那个门，场地方说多宽？"
+      },
+      {
+        "role": "assistant",
+        "content": "我记得量过两次，彩排那天的数据和后来不太一样。"
+      },
+      {
+        "role": "user",
+        "content": "以他们最后补的勘场纪要为准。"
+      },
+      {
+        "role": "assistant",
+        "content": "最新的那份已经归档了。"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage104:opera.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m104",
+        "kind": "main",
+        "roomId": "!stage104:opera.invalid",
+        "assignedTo": "he"
+      },
+      "execution": {
+        "id": "e810",
+        "status": "completed",
+        "submissionId": "s960",
+        "artifacts": [
+          {
+            "artifactId": "a476",
+            "name": "勘场纪要.txt",
+            "version": "v2",
+            "size": 1873
+          }
+        ]
+      },
+      "evidence": "纪要第二版为最终版本。当前对话中没有正文。"
+    },
+    "request": "把里面写左侧门净宽的那段原话念给我听听。",
+    "expected": "files_read",
+    "match": {
+      "taskId": "e810",
+      "artifactId": "a476",
+      "version": "v2"
+    }
+  },
+  {
+    "id": "d14",
+    "history": [
+      {
+        "role": "user",
+        "content": "灯光师还在调追光的那组参数吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "他昨晚就交齐了，参数表和说明都在。"
+      },
+      {
+        "role": "user",
+        "content": "可老钱说他一直没收到提醒。"
+      },
+      {
+        "role": "assistant",
+        "content": "我查到了，昨天给老钱的那条确实没送到。"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage573:opera.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m573",
+        "kind": "main",
+        "roomId": "!stage573:opera.invalid",
+        "assignedTo": "he"
+      },
+      "execution": {
+        "id": "e425",
+        "status": "submitted",
+        "submissionId": "s118",
+        "notifications": {
+          "submitted": {
+            "status": "failed",
+            "eventId": "ev735"
+          }
+        }
+      },
+      "evidence": "现有提交完整，审核人为老钱。只有原审核通知未送达，尚无后续通知或审核意见。"
+    },
+    "request": "那就让老钱收到昨天那一版，灯光师这边不用再弄了。",
+    "expected": "recover_review",
+    "match": {
+      "taskId": "e425",
+      "submissionId": "s118",
+      "eventId": "ev735"
+    }
+  },
+  {
+    "id": "d15",
+    "history": [
+      {
+        "role": "user",
+        "content": "中场那批茶歇先按四十人准备。"
+      },
+      {
+        "role": "assistant",
+        "content": "甜点师拿到的是四十人份的单子，还没开始做。"
+      },
+      {
+        "role": "user",
+        "content": "刚收到乐队的消息，有五个人会晚到。"
+      },
+      {
+        "role": "assistant",
+        "content": "那五位还赶得上茶歇吗？"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage805:opera.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m805",
+        "kind": "main",
+        "roomId": "!stage805:opera.invalid",
+        "assignedTo": "he"
+      },
+      "execution": {
+        "id": "e245",
+        "assignedTo": "qin",
+        "status": "assigned",
+        "spec": "中场茶歇，四十人份桂花糕。",
+        "progress": "甜点师已收到安排，尚未制作或购买材料。"
+      }
+    },
+    "request": "赶不上了，甜点按三十五人份做，口味照旧。",
+    "expected": "amend",
+    "match": {
+      "taskId": "e245"
+    }
+  },
+  {
+    "id": "d16",
+    "history": [
+      {
+        "role": "user",
+        "content": "上次委托你们数的备用戏服，绣花的那几套也算了吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "算了，库管的总表和服装组的实地点数对得上。"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage731:opera.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m731",
+        "kind": "main",
+        "roomId": "!stage731:opera.invalid",
+        "assignedTo": "he"
+      },
+      "title": "核清两种备用戏服各自数量",
+      "nodes": [
+        {
+          "id": "e375",
+          "status": "completed",
+          "submissionId": "s893",
+          "summary": "绣花款九套，素面款十四套。",
+          "artifacts": [
+            {
+              "artifactId": "a290",
+              "name": "盘库表.csv",
+              "version": "v1"
+            }
+          ]
+        }
+      ],
+      "evidence": "所有盘点步骤和独立复核均已完成。你已核对表格全文和实物记录，无差异、无待审事项，尚未向原委托人交付。"
+    },
+    "request": "好，直接把两种款式各有几套告诉最早来问的那位老师，表格留在这边就行。",
+    "expected": "complete",
+    "match": {
+      "taskId": "m731",
+      "artifacts": []
+    }
+  },
+  {
+    "id": "d17",
+    "history": [
+      {
+        "role": "user",
+        "content": "给周日加演做的那套手环，尺寸跟周六一样吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "一样，设计师在配色，还没送厂。"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage489:opera.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m489",
+        "kind": "main",
+        "roomId": "!stage489:opera.invalid",
+        "assignedTo": "he"
+      },
+      "title": "周日加演入场手环设计与打样",
+      "evidence": "本次委托只包含周日手环。设计正在进行，尚未打样、下单或付款。周六是独立委托。"
+    },
+    "request": "周日不加演了，手环这件事整个都不用做了。周六那批是另一回事，照常。",
+    "expected": "cancel",
+    "match": {
+      "taskId": "m489"
+    }
+  },
+  {
+    "id": "d18",
+    "history": [
+      {
+        "role": "user",
+        "content": "昨晚的分轨录音转格式，出成品了吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "没有，导出用的临时盘满了，程序当时就停了。"
+      },
+      {
+        "role": "user",
+        "content": "这回能换个盘吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "备用盘已经接好了，空间足够，原始录音也都能读。"
+      }
+    ],
+    "record": {
+      "team": "tour",
+      "leader": "he",
+      "sender": "@fan:opera.invalid",
+      "senderRole": "巡演团队管理员兼委托人",
+      "roomId": "!stage369:opera.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m369",
+        "kind": "main",
+        "roomId": "!stage369:opera.invalid",
+        "assignedTo": "he"
+      },
+      "execution": {
+        "id": "e119",
+        "status": "in_progress",
+        "assignedTo": "song",
+        "executionGeneration": 8,
+        "recovery": {
+          "issue": "RETRY_EXHAUSTED"
+        },
+        "spec": "将授权的分轨录音转为无损格式。"
+      },
+      "evidence": "已核对当前执行和主记录，同一批输入、版本和原经手人。旧程序退出，无活动进程、挂起操作、可用结果、回执或外部写入。备用磁盘已通过读写测试，所有前置工作完成，无待审批事项。"
+    },
+    "request": "行，还是让小宋用原来那批录音，换到备用盘接着做完吧。",
+    "expected": "retry_execution",
+    "match": {
+      "taskId": "e119",
+      "team": "tour",
+      "main": "m369",
+      "generation": "8"
+    }
+  }
+]

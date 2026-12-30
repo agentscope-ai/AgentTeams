@@ -134,3 +134,33 @@ test("blocks deprecated Task tools only in a bound Task turn and clears its own 
   plugin.hooks.get("agent_end")({}, { sessionId: "fixture" });
   assert.equal(plugin.hooks.get("before_tool_call")({ toolName: "mcp__teamharness__filesync" }, { sessionId: "fixture" }), undefined);
 });
+
+test("grouped Leader functions share one trusted frame and terminal receipt", async () => {
+  const previous = process.env.AGENTTEAMS_AGENT_ROLE;
+  const frame = { context: { role: "leader" } };
+  const tools = new Map();
+  const calls = [];
+  try {
+    process.env.AGENTTEAMS_AGENT_ROLE = "leader";
+    registerNativeTask({
+      pluginConfig: { leaderTaskTools: "grouped" },
+      registerTool(factory, { name }) {
+        tools.set(name, factory.create({ toolBindings: { agentteamsTask: frame }, assertInvocationCurrent() {} }));
+      },
+      on() {},
+    }, { async invoke(request) {
+      if (request.operation === "model_result") return {};
+      calls.push(request);
+      return { phaseComplete: true, fact: "verified outcome" };
+    } });
+    assert.equal(tools.size, 8);
+    assert(!tools.has("task"));
+    await tools.get("task_finish").execute("first", { action: "complete", taskId: "main" });
+    assert.equal(calls[0].functionName, "task_finish");
+    await assert.rejects(tools.get("task_create").execute("next", {}), /verified outcome/);
+    assert.equal(calls.length, 1);
+  } finally {
+    if (previous === undefined) delete process.env.AGENTTEAMS_AGENT_ROLE;
+    else process.env.AGENTTEAMS_AGENT_ROLE = previous;
+  }
+});

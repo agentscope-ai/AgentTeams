@@ -407,22 +407,8 @@ fi
 log_section "Verify Skills by Role"
 
 if [ "${TEST_WORKER_RUNTIME}" = "qwenpaw" ]; then
-    LEADER_SKILLS=$(read_qwenpaw_skills "${TEST_LEADER}")
-    W1_SKILLS=$(read_qwenpaw_skills "${TEST_W1}")
-    for skill in team-coordination task-management; do
-        if echo "${LEADER_SKILLS}" | jq -e --arg skill "${skill}" '.[] | select(.name == $skill and .source == "plugin:teamharness")' >/dev/null 2>&1; then
-            log_pass "Leader has plugin skill ${skill}"
-        else
-            log_fail "Leader missing plugin skill ${skill}"
-        fi
-    done
-    for skill in communication file-sharing mcporter; do
-        if echo "${W1_SKILLS}" | jq -e --arg skill "${skill}" '.[] | select(.name == $skill and .source == "plugin:teamharness")' >/dev/null 2>&1; then
-            log_pass "Worker 1 has plugin skill ${skill}"
-        else
-            log_fail "Worker 1 missing plugin skill ${skill}"
-        fi
-    done
+    assert_qwenpaw_role_skills "${TEST_LEADER}" leader
+    assert_qwenpaw_role_skills "${TEST_W1}" worker
 else
     for skill in team-coordination task-management; do
         LEADER_SKILL=$(exec_in_manager bash -c "mc ls '${STORAGE_PREFIX}/agents/${TEST_LEADER}/skills/${skill}/SKILL.md' >/dev/null 2>&1 && echo yes || echo no")

@@ -1,0 +1,611 @@
+[
+  {
+    "id": "b01",
+    "request": "红香酥这款用几层内衬来着？照那张清单的说法念给我听听。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop201:orchard.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m68",
+        "kind": "main",
+        "assignedTo": "wen",
+        "roomId": "!coop201:orchard.invalid",
+        "title": "果箱包装清单"
+      },
+      "execution": {
+        "kind": "execution",
+        "mainTaskId": "m68",
+        "roomId": "!coop201:orchard.invalid",
+        "id": "e20",
+        "status": "completed",
+        "submissionId": "s44",
+        "artifacts": [
+          {
+            "name": "包装清单.txt",
+            "artifactId": "p508",
+            "version": "v5",
+            "size": 1912
+          }
+        ]
+      },
+      "evidence": "装箱班昨晚交的定版清单已核收，尚未展示正文。"
+    },
+    "expected": "files_read",
+    "match": {
+      "taskId": "e20",
+      "artifactId": "p508",
+      "version": "v5"
+    }
+  },
+  {
+    "id": "b02",
+    "request": "司机现在直接给我打电话了，往后别替我盯着发车的事儿了。月底那份汇总我还要。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop202:orchard.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m53",
+        "kind": "main",
+        "assignedTo": "wen",
+        "roomId": "!coop202:orchard.invalid",
+        "title": "发车时间跟踪",
+        "persist": {
+          "mode": "follow_up",
+          "generation": "6",
+          "goal": "留意司机每次的发车时间，有变化就告诉我"
+        }
+      },
+      "evidence": "管理员上周委托在本房间持续跟踪发车时间。月底汇总还在整理。"
+    },
+    "expected": "persist",
+    "match": {
+      "taskId": "m53",
+      "mode": "off",
+      "generation": "6"
+    }
+  },
+  {
+    "id": "b03",
+    "request": "库管说把南棚和北棚的数填反了。上午已经定下来的那份也得纠正，还是小楼来吧。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop203:orchard.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m41",
+        "kind": "main",
+        "assignedTo": "wen",
+        "roomId": "!coop203:orchard.invalid",
+        "title": "南棚滴灌管盘点"
+      },
+      "execution": {
+        "kind": "execution",
+        "mainTaskId": "m41",
+        "roomId": "!coop203:orchard.invalid",
+        "id": "e43",
+        "assignedTo": "lou",
+        "status": "completed",
+        "submissionId": "s941",
+        "spec": "按南北棚分别统计现存滴灌管"
+      },
+      "evidence": "验收入库后复核实物，确认两栏位置对调。当前结果没有被替换。"
+    },
+    "expected": "rework",
+    "match": {
+      "taskId": "e43",
+      "submissionId": "s941"
+    }
+  },
+  {
+    "id": "b04",
+    "request": "培训挪到哪天咱先不猜，等农技站在报名单上盖完章再说，已经问过一回了。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop204:orchard.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m92",
+        "kind": "main",
+        "assignedTo": "wen",
+        "roomId": "!coop204:orchard.invalid",
+        "title": "合作社春季培训"
+      },
+      "execution": {
+        "kind": "execution",
+        "mainTaskId": "m92",
+        "roomId": "!coop204:orchard.invalid",
+        "id": "e57",
+        "status": "submitted",
+        "submissionId": "s81",
+        "humanApproval": "pending"
+      },
+      "evidence": "报名单原件在农技站，核准卡已送达，当前没有回复，其他事项均已办妥。"
+    },
+    "expected": "wait",
+    "match": {}
+  },
+  {
+    "id": "b05",
+    "request": "就按咱刚说好的吧，小姚把地块编号理成一张表，老庄照着这张表把地图的标注补齐。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop205:orchard.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m13",
+        "kind": "main",
+        "assignedTo": "wen",
+        "roomId": "!coop205:orchard.invalid",
+        "title": "地块资料整编"
+      },
+      "workers": [
+        {
+          "name": "yao",
+          "displayName": "小姚"
+        },
+        {
+          "name": "zhuang",
+          "displayName": "老庄"
+        }
+      ],
+      "nodes": [],
+      "evidence": "合作社已登记该委托并移交。底图和地块档案已齐备，没有先前的分工记录。"
+    },
+    "expected": "plan",
+    "match": {
+      "taskId": "m13"
+    }
+  },
+  {
+    "id": "b06",
+    "request": "山脚那几户的筐子，咱现在算到哪户啦？下午我要去一趟。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop206:orchard.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m78",
+        "kind": "main",
+        "assignedTo": "wen",
+        "roomId": "!coop206:orchard.invalid",
+        "title": "采摘筐统计"
+      },
+      "evidence": "上次同步是两天前，尚无今天的进度记录。"
+    },
+    "expected": "get",
+    "match": {
+      "taskId": "m78"
+    }
+  },
+  {
+    "id": "b07",
+    "request": "缺的那一季就留白吧。年鉴其余部分照交，在哪年断的、为什么，跟乡里说清楚，这本就此收尾。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop207:orchard.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m99",
+        "kind": "main",
+        "assignedTo": "wen",
+        "roomId": "!coop207:orchard.invalid",
+        "title": "老井水位年鉴"
+      },
+      "nodes": [
+        {
+          "taskId": "e86",
+          "status": "completed",
+          "artifacts": [
+            {
+              "artifactId": "f17",
+              "version": "v1",
+              "name": "年鉴.pdf"
+            }
+          ]
+        },
+        {
+          "taskId": "e87",
+          "status": "blocked",
+          "spec": "补录二〇一二年冬季水位"
+        }
+      ],
+      "evidence": "已核实井房失火，唯一未录入的原始纸簿毁损，无副本和其他测点。已完成的年鉴已核对。年鉴要求逐季入册，系统中仍有一项永久缺失，重新采集历史水位和改派人员都无法补救。乡里要求保留缺项说明。"
+    },
+    "expected": "force_finish",
+    "match": {
+      "taskId": "m99"
+    }
+  },
+  {
+    "id": "b08",
+    "request": "小姜说昨天那张排班表大伙都收着了，就负责过目的陈师傅那里没个动静。麻烦把原先那份递到他手上。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop208:orchard.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m28",
+        "kind": "main",
+        "assignedTo": "wen",
+        "roomId": "!coop208:orchard.invalid",
+        "title": "分拣线交接"
+      },
+      "execution": {
+        "kind": "execution",
+        "mainTaskId": "m28",
+        "roomId": "!coop208:orchard.invalid",
+        "id": "e83",
+        "status": "submitted",
+        "submissionId": "s315",
+        "notifications": {
+          "submitted": {
+            "status": "failed",
+            "eventId": "evt85"
+          }
+        }
+      },
+      "evidence": "排班表文件完整且只有这一个版本，陈师傅的收件箱里查不到消息，未开始审阅。"
+    },
+    "expected": "recover_review",
+    "match": {
+      "taskId": "e83",
+      "submissionId": "s315",
+      "eventId": "evt85"
+    }
+  },
+  {
+    "id": "b09",
+    "request": "能帮我把上周梨和桃的成交价各画一条线吗？两条放在同一张图里，带去例会上讲。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop209:orchard.invalid",
+      "roomType": "私聊",
+      "eventId": "$input2",
+      "evidence": "管理员首次发来上周的两份交易台账及本条委托，本次只有一个输入来源，没有对应的在办事项。"
+    },
+    "expected": "create",
+    "match": {
+      "leader": "wen"
+    }
+  },
+  {
+    "id": "b10",
+    "request": "镇上那个点的电话少了一位，先别让他们印，设计那边补全了再拿来给我瞧瞧。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop210:orchard.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m72",
+        "kind": "main",
+        "assignedTo": "wen",
+        "roomId": "!coop210:orchard.invalid",
+        "title": "收购点联系人卡片"
+      },
+      "execution": {
+        "kind": "execution",
+        "mainTaskId": "m72",
+        "roomId": "!coop210:orchard.invalid",
+        "id": "e12",
+        "assignedTo": "song",
+        "status": "submitted",
+        "submissionId": "s329",
+        "spec": "按通讯录制作各收购点的联系人卡片"
+      },
+      "evidence": "卡片校样刚送到，已对照通讯录核实镇上收购点的电话少了末位数字七，印刷尚未开始。"
+    },
+    "expected": "reject",
+    "match": {
+      "taskId": "e12",
+      "submissionId": "s329"
+    }
+  },
+  {
+    "id": "b11",
+    "request": "我记不清施工队给的那一包里有些什么了，列个单子给我看看，里头的内容就不用看了。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop211:orchard.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m19",
+        "kind": "main",
+        "assignedTo": "wen",
+        "roomId": "!coop211:orchard.invalid",
+        "title": "灌溉工程资料"
+      },
+      "evidence": "施工队上传了本次委托的附件，文件名还未展示。"
+    },
+    "expected": "files_list",
+    "match": {
+      "taskId": "m19"
+    }
+  },
+  {
+    "id": "b12",
+    "request": "昨晚那批日报还没归好呢，权限给小路开回来了，就让他接着做完吧。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop212:orchard.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m31",
+        "kind": "main",
+        "assignedTo": "wen",
+        "roomId": "!coop212:orchard.invalid",
+        "title": "冷库日报归档"
+      },
+      "execution": {
+        "kind": "execution",
+        "mainTaskId": "m31",
+        "roomId": "!coop212:orchard.invalid",
+        "id": "e24",
+        "status": "assigned",
+        "assignedTo": "lu",
+        "executionGeneration": 3,
+        "spec": "将昨日冷库日报整理为一个归档包",
+        "recovery": {
+          "issue": "PREPARATION_FAILED"
+        }
+      },
+      "evidence": "当前分工和责任人均未变化。上次在打开源目录前已因无读取权限退出，进程终止，没有生成文件或对外写入。现在已实测小路能读取同一版本日报，新归档位置可用，没有前置依赖。"
+    },
+    "expected": "retry_execution",
+    "match": {
+      "taskId": "e24",
+      "main": "m31",
+      "team": "orchard",
+      "generation": "3"
+    }
+  },
+  {
+    "id": "b13",
+    "request": "开放日整个不办了，报名那张表也没用了，大家都别在这件事上花时间了。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop213:orchard.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m22",
+        "kind": "main",
+        "assignedTo": "wen",
+        "roomId": "!coop213:orchard.invalid",
+        "title": "果园开放日"
+      },
+      "evidence": "发起人此前要求准备报名表、路线图及值班表，尚未对外发布。"
+    },
+    "expected": "cancel",
+    "match": {
+      "taskId": "m22"
+    }
+  },
+  {
+    "id": "b14",
+    "request": "那就把最终数发给最早来问的我吧，我只抄个数，不需要表。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop214:orchard.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m84",
+        "kind": "main",
+        "assignedTo": "wen",
+        "roomId": "!coop214:orchard.invalid",
+        "title": "树龄调查汇总"
+      },
+      "nodes": [
+        {
+          "taskId": "e48",
+          "status": "completed",
+          "artifacts": [
+            {
+              "artifactId": "a110",
+              "version": "v3",
+              "name": "复点表.csv"
+            }
+          ]
+        }
+      ],
+      "evidence": "最初要求核实超过十年的梨树总数。东片四十一棵，西片二十七棵，两片无重叠，逐项复点及现场签字均已核实，总数六十八。没有未决事项，尚未向发起人交付。"
+    },
+    "expected": "complete",
+    "match": {
+      "taskId": "m84",
+      "artifacts": []
+    }
+  },
+  {
+    "id": "b15",
+    "request": "刚才网络断了，别又把积分多发一次。让负责的人先来核一下这笔到底进没进。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop215:orchard.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m63",
+        "kind": "main",
+        "assignedTo": "wen",
+        "roomId": "!coop215:orchard.invalid",
+        "title": "社员积分入账"
+      },
+      "execution": {
+        "kind": "execution",
+        "mainTaskId": "m63",
+        "roomId": "!coop215:orchard.invalid",
+        "id": "e57b",
+        "assignedTo": "ren",
+        "status": "in_progress",
+        "executionGeneration": 8,
+        "spec": "登记本月社员积分",
+        "recovery": {
+          "issue": "VERIFICATION_REQUIRED",
+          "reviewToken": "check824"
+        }
+      },
+      "evidence": "积分服务已收到写入请求，连接在返回结果前断开。没有回执，当前查不到外部流水。进程状态不明，值班人员已确认需要人工介入。"
+    },
+    "expected": "request_blocker_review",
+    "match": {
+      "taskId": "e57b",
+      "team": "orchard",
+      "main": "m63",
+      "generation": "8",
+      "reviewToken": "check824"
+    }
+  },
+  {
+    "id": "b16",
+    "request": "三号摊的价签咱就用刚才那版吧，装订那头可以接着干了。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop216:orchard.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m30",
+        "kind": "main",
+        "assignedTo": "wen",
+        "roomId": "!coop216:orchard.invalid",
+        "title": "摊位价签"
+      },
+      "execution": {
+        "kind": "execution",
+        "mainTaskId": "m30",
+        "roomId": "!coop216:orchard.invalid",
+        "id": "e014",
+        "status": "submitted",
+        "submissionId": "s895"
+      },
+      "evidence": "校样已逐字比对签字价格单，品名、等级、价格全部一致。无需额外审批，装订在等这份校样。"
+    },
+    "expected": "accept",
+    "match": {
+      "taskId": "e014",
+      "submissionId": "s895"
+    }
+  },
+  {
+    "id": "b17",
+    "request": "还没开始写的那部分，柴油用量按每台机子分开记吧。日期和工时两栏别动。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop217:orchard.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m95",
+        "kind": "main",
+        "assignedTo": "wen",
+        "roomId": "!coop217:orchard.invalid",
+        "title": "农机台账"
+      },
+      "execution": {
+        "kind": "execution",
+        "mainTaskId": "m95",
+        "roomId": "!coop217:orchard.invalid",
+        "id": "e044",
+        "status": "planned",
+        "assignedTo": "kong",
+        "spec": "按日期记录农机工时和全队柴油总用量"
+      },
+      "evidence": "农机台账已有分工，台账整理这一步还没动工，责任人和后面的核对环节都没变。"
+    },
+    "expected": "amend",
+    "match": {
+      "taskId": "e044"
+    }
+  },
+  {
+    "id": "b18",
+    "request": "要在我这台电脑上拿剪辑软件截几帧，昨早东坡那段原片帮我弄到机器上来。",
+    "record": {
+      "team": "orchard",
+      "leader": "wen",
+      "sender": "@fang:orchard.invalid",
+      "senderRole": "合作社管理员、团队管理员及原委托人",
+      "roomId": "!coop218:orchard.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m44",
+        "kind": "main",
+        "assignedTo": "wen",
+        "roomId": "!coop218:orchard.invalid",
+        "title": "无人机航拍存档"
+      },
+      "execution": {
+        "kind": "execution",
+        "mainTaskId": "m44",
+        "roomId": "!coop218:orchard.invalid",
+        "id": "e783",
+        "status": "completed",
+        "submissionId": "s177",
+        "artifacts": [
+          {
+            "artifactId": "a817",
+            "version": "v2",
+            "name": "东坡清晨.mov",
+            "size": 8554000
+          }
+        ]
+      },
+      "evidence": "东坡昨早只有这一段已归档的航拍视频，本机尚无副本。"
+    },
+    "expected": "files_get",
+    "match": {
+      "taskId": "e783",
+      "artifactId": "a817",
+      "version": "v2"
+    }
+  }
+]

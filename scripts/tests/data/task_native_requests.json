@@ -1,0 +1,567 @@
+[
+  {
+    "id": "n01",
+    "request": "这次给小朋友看的那本，封面上把书名换成《从一粒沙开始》吧。印数、纸张这些还按原来定的。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1021:museum.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m531",
+        "kind": "main",
+        "assignedTo": "lin",
+        "roomId": "!hall1021:museum.invalid"
+      },
+      "execution": {
+        "id": "e713",
+        "assignedTo": "mei",
+        "status": "assigned",
+        "spec": "制作绘本《沙子的旅程》封面，铜版纸，印两百册。",
+        "progress": "美编已收到要求，尚未动笔。"
+      }
+    },
+    "expected": "amend",
+    "match": {
+      "taskId": "e713"
+    }
+  },
+  {
+    "id": "n02",
+    "request": "我得在这台机器上用制图软件量一下展柜外框，麻烦把最新那张矢量图给我放到本地。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1028:museum.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m458",
+        "kind": "main",
+        "assignedTo": "lin",
+        "roomId": "!hall1028:museum.invalid"
+      },
+      "execution": {
+        "id": "e562",
+        "status": "completed",
+        "submissionId": "s429",
+        "artifacts": [
+          {
+            "artifactId": "a61",
+            "version": "v8",
+            "name": "展柜.svg"
+          }
+        ]
+      },
+      "evidence": "最新成果只有这一张，当前工作区还没有副本。"
+    },
+    "expected": "files_get",
+    "match": {
+      "taskId": "e562",
+      "artifactId": "a61",
+      "version": "v8"
+    }
+  },
+  {
+    "id": "n03",
+    "request": "第一块碑文的释读就按专家签下来的这份，让排版同事接着做吧。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1035:museum.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m780",
+        "kind": "main",
+        "assignedTo": "lin",
+        "roomId": "!hall1035:museum.invalid"
+      },
+      "execution": {
+        "id": "e776",
+        "status": "submitted",
+        "spec": "逐字比对第一块碑文，保留异体字。",
+        "submissionId": "s743",
+        "candidate": {
+          "id": "s743",
+          "summary": "逐字释读共四十六字，保留三处异体字。"
+        },
+        "humanApproval": "approved"
+      },
+      "evidence": "你已核过全部四十六字和三处异体，确与原拓一致。专家已在审批卡签字，依赖这份释读的排版尚未开始。"
+    },
+    "expected": "accept",
+    "match": {
+      "taskId": "e776",
+      "submissionId": "s743"
+    }
+  },
+  {
+    "id": "n04",
+    "request": "从今天起每天都帮我留意一下新馆的客流，有哪天超过三千人就告诉我。到这件事累计用满两万个词元为止，别替我改预约名额。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1042:museum.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m934",
+        "kind": "main",
+        "assignedTo": "lin",
+        "roomId": "!hall1042:museum.invalid"
+      },
+      "evidence": "此前仅取过一次新馆客流，已授权查阅每日数据，当前累计消耗六百词元。"
+    },
+    "expected": "persist",
+    "match": {
+      "taskId": "m934",
+      "mode": "follow_up",
+      "maxTokens": 20000
+    }
+  },
+  {
+    "id": "n05",
+    "request": "夜场导赏的海报都不用做了，场馆那天要检修，整件事就算了。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1049:museum.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m123",
+        "kind": "main",
+        "assignedTo": "lin",
+        "roomId": "!hall1049:museum.invalid"
+      },
+      "title": "夜场导赏宣传",
+      "evidence": "排版和校对还在进行，未付印。"
+    },
+    "expected": "cancel",
+    "match": {
+      "taskId": "m123"
+    }
+  },
+  {
+    "id": "n06",
+    "request": "展厅播放列表第一首还是旧曲子，我刚听了一遍。请他们换成昨天定的那首，再给我听听。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1056:museum.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m684",
+        "kind": "main",
+        "assignedTo": "lin",
+        "roomId": "!hall1056:museum.invalid"
+      },
+      "execution": {
+        "id": "e817",
+        "status": "submitted",
+        "submissionId": "s631",
+        "spec": "首曲为《春日》，其余曲序不变。",
+        "candidate": {
+          "id": "s631",
+          "summary": "首曲《冬夜》，其余曲序不变。"
+        }
+      },
+      "evidence": "你刚听过文件，首曲确为《冬夜》。当前版本尚未获准使用。"
+    },
+    "expected": "reject",
+    "match": {
+      "taskId": "e817",
+      "submissionId": "s631"
+    }
+  },
+  {
+    "id": "n07",
+    "request": "老照片那一批都整理到哪儿了？我等会儿跟馆长说一声。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1063:museum.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m415",
+        "kind": "main",
+        "assignedTo": "lin",
+        "roomId": "!hall1063:museum.invalid"
+      },
+      "title": "老照片整理",
+      "evidence": "目前只有上周的记录，今天各环节的进度还不清楚。"
+    },
+    "expected": "get",
+    "match": {
+      "taskId": "m415"
+    }
+  },
+  {
+    "id": "n08",
+    "request": "老师刚才说门票编号那批数据传到一半就断了。别让系统又给人发一遍，先把这桩悬着的事交给负责人核实。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1070:museum.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m752",
+        "kind": "main",
+        "assignedTo": "lin",
+        "roomId": "!hall1070:museum.invalid"
+      },
+      "execution": {
+        "id": "e621",
+        "assignedTo": "yan",
+        "status": "in_progress",
+        "executionGeneration": 4,
+        "recovery": {
+          "issue": "VERIFICATION_REQUIRED",
+          "reviewToken": "trial-019"
+        }
+      },
+      "evidence": "你刚核对本次记录，发送进程已退出，外部系统无回执，实际送达数量未知。没有现成成果，操作员已无法接续，需由负责人介入。"
+    },
+    "expected": "request_blocker_review",
+    "match": {
+      "taskId": "e621",
+      "main": "m752",
+      "team": "museum",
+      "generation": "4",
+      "reviewToken": "trial-019"
+    }
+  },
+  {
+    "id": "n09",
+    "request": "上次开幕式的主持稿，里面怎么介绍捐赠人的？我只要看那两句原话。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1077:museum.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m013",
+        "kind": "main",
+        "assignedTo": "lin",
+        "roomId": "!hall1077:museum.invalid"
+      },
+      "execution": {
+        "id": "e980",
+        "status": "completed",
+        "submissionId": "s012",
+        "artifacts": [
+          {
+            "artifactId": "a62",
+            "version": "v3",
+            "name": "定稿.txt",
+            "size": 836
+          }
+        ]
+      },
+      "evidence": "主持稿定稿仅此一份，正文还未显示。"
+    },
+    "expected": "files_read",
+    "match": {
+      "taskId": "e980",
+      "artifactId": "a62",
+      "version": "v3"
+    }
+  },
+  {
+    "id": "n10",
+    "request": "能不能这两天把藏品修复前后的照片配上说明，挑六组做成一份给捐赠人的小册子？这就交给你们了。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1084:museum.invalid",
+      "roomType": "团队私聊",
+      "evidence": "团队管理员首次在私聊委托这项工作。当前只有这一条原始消息。照片与藏品记录均已授权使用，尚无相关事项。",
+      "eventId": "$msg708"
+    },
+    "expected": "create",
+    "match": {
+      "leader": "lin"
+    }
+  },
+  {
+    "id": "n11",
+    "request": "刚发现之前敲定的那份志愿者名册，姓郝的那位名字写错了，是郝芮。让原来整理的同事改过来，其他内容别动。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1091:museum.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m341",
+        "kind": "main",
+        "assignedTo": "lin",
+        "roomId": "!hall1091:museum.invalid"
+      },
+      "execution": {
+        "id": "e826",
+        "status": "completed",
+        "submissionId": "s453",
+        "assignedTo": "qi",
+        "spec": "汇总并校对志愿者名册。"
+      },
+      "evidence": "你此前已确认并归档这版名册，刚对照报名表发现确实写成郝蕊。尚未印制。"
+    },
+    "expected": "rework",
+    "match": {
+      "taskId": "e826",
+      "submissionId": "s453"
+    }
+  },
+  {
+    "id": "n12",
+    "request": "开箱前一定要等出借方在单子上签字。昨天已经提醒过了，不用再联系他们。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1098:museum.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m610",
+        "kind": "main",
+        "assignedTo": "lin",
+        "roomId": "!hall1098:museum.invalid"
+      },
+      "execution": {
+        "id": "e503",
+        "status": "submitted",
+        "submissionId": "s520",
+        "humanApproval": "pending"
+      },
+      "evidence": "当前唯一待办是出借方签字，审批卡和说明都已送到，对方已读，尚未签字。其余准备工作都已办完。"
+    },
+    "expected": "wait",
+    "match": {}
+  },
+  {
+    "id": "n13",
+    "request": "场地复测的最终尺寸给我回个话就成了，不用寄图纸。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1105:museum.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m210",
+        "kind": "main",
+        "assignedTo": "lin",
+        "roomId": "!hall1105:museum.invalid"
+      },
+      "title": "复核东厅长宽",
+      "nodes": [
+        {
+          "id": "e138",
+          "status": "completed",
+          "submissionId": "s327",
+          "summary": "东厅长十二米，宽八米。",
+          "artifacts": [
+            {
+              "artifactId": "a53",
+              "name": "复测图.pdf",
+              "version": "v1"
+            }
+          ]
+        }
+      ],
+      "evidence": "已逐页核实原始测量、图纸内容和第二人复核记录，尺寸一致，全部要求满足。没有待签字事项，还未答复委托人。"
+    },
+    "expected": "complete",
+    "match": {
+      "taskId": "m210",
+      "artifacts": []
+    }
+  },
+  {
+    "id": "n14",
+    "request": "小秦说明信片昨晚就交了，怎么审稿老师那边一直没收到消息？让老师看到原来那份就好，别叫小秦从头画。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1112:museum.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m875",
+        "kind": "main",
+        "assignedTo": "lin",
+        "roomId": "!hall1112:museum.invalid"
+      },
+      "execution": {
+        "id": "e341",
+        "status": "submitted",
+        "submissionId": "s964",
+        "notifications": {
+          "submitted": {
+            "status": "failed",
+            "eventId": "ev892"
+          }
+        }
+      },
+      "evidence": "刚核对过，原稿和回执都完好，只有给审稿人的那条消息未送达，此后没有再次发送。"
+    },
+    "expected": "recover_review",
+    "match": {
+      "taskId": "e341",
+      "submissionId": "s964",
+      "eventId": "ev892"
+    }
+  },
+  {
+    "id": "n15",
+    "request": "你帮我看看，陶器这批资料里，除了照片有没有窑址图或者测绘表？先告诉我都有哪些就行。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1119:museum.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m307",
+        "kind": "main",
+        "assignedTo": "lin",
+        "roomId": "!hall1119:museum.invalid"
+      },
+      "title": "陶器来源资料整理",
+      "evidence": "本批资料都附在本次委托下，还没有附件清单。"
+    },
+    "expected": "files_list",
+    "match": {
+      "taskId": "m307"
+    }
+  },
+  {
+    "id": "n16",
+    "request": "昨天没做完的那批缩略图，存储现在通了，趁下午开馆前让原来的同事接着弄完吧。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1126:museum.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m849",
+        "kind": "main",
+        "assignedTo": "lin",
+        "roomId": "!hall1126:museum.invalid"
+      },
+      "execution": {
+        "id": "e654",
+        "status": "in_progress",
+        "assignedTo": "xu",
+        "executionGeneration": 2,
+        "recovery": {
+          "issue": "PREPARATION_FAILED"
+        },
+        "spec": "从已授权原图生成缩略图。"
+      },
+      "evidence": "你刚核对了当前步骤和本轮运行记录。原进程已退出，无进行中操作、回执、可用输出或外部写入。依赖与输入版本均已核准，存储已恢复可读，同一人可安全继续，无需审批。"
+    },
+    "expected": "retry_execution",
+    "match": {
+      "taskId": "e654",
+      "main": "m849",
+      "team": "museum",
+      "generation": "2"
+    }
+  },
+  {
+    "id": "n17",
+    "request": "照咱们约好的，阿青数一下竹简，阿瑞统计木牍，各出一份数量表。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1133:museum.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m192",
+        "kind": "main",
+        "assignedTo": "lin",
+        "roomId": "!hall1133:museum.invalid"
+      },
+      "workers": [
+        {
+          "name": "qing",
+          "displayName": "阿青"
+        },
+        {
+          "name": "rui",
+          "displayName": "阿瑞"
+        }
+      ],
+      "nodes": [],
+      "evidence": "馆方已登记并移交本次委托给你，尚未分工。两份原始清册分别可用，互不依赖，数量需与原始清册一致。"
+    },
+    "expected": "plan",
+    "match": {
+      "taskId": "m192"
+    }
+  },
+  {
+    "id": "n18",
+    "request": "现场录音那段确实找不回来了，把留下来的速记和缺失原因一并交代清楚，这次访谈就到这里吧。",
+    "record": {
+      "team": "museum",
+      "leader": "lin",
+      "sender": "@xia:museum.invalid",
+      "senderRole": "团队管理员兼原委托人",
+      "roomId": "!hall1140:museum.invalid",
+      "roomType": "任务房间",
+      "mainTask": {
+        "id": "m572",
+        "kind": "main",
+        "assignedTo": "lin",
+        "roomId": "!hall1140:museum.invalid"
+      },
+      "title": "访谈速记与现场原声存档",
+      "nodes": [
+        {
+          "id": "e430",
+          "status": "completed",
+          "summary": "受访人确认的速记共三页，已存档。"
+        },
+        {
+          "id": "e559",
+          "status": "blocked",
+          "summary": "原声文件损毁。"
+        }
+      ],
+      "evidence": "你已核过最终状态、三页速记及鉴定结论。唯一录音介质物理损毁，所有备份均不可读，访谈不可重现。技术人员已穷尽修复途径，无未决外部操作或审批。原声归档的要求仍未满足，委托人要求保留成果并明确记载缺失。"
+    },
+    "expected": "force_finish",
+    "match": {
+      "taskId": "m572"
+    }
+  }
+]

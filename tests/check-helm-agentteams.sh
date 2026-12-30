@@ -59,11 +59,22 @@ grep -q 'agent.podTemplate' "${drift_err}"
 echo "PASS: opt-in agent Pod template supports scheduling and ConfigMap mounts"
 
 helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" \
-    --set higress.higress-console.pluginServer.imageRegistry=harbor.example.internal \
+    --set higress.higress-console.pluginServer.imageRegistry=harbor.example.internal:5443 \
     --set higress.higress-console.pluginServer.imageNamespace=mirror-plugins > "${upg_render}"
-grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_REGISTRY' "${upg_render}" | grep -q 'value: "harbor.example.internal"'
+grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_REGISTRY' "${upg_render}" | grep -q 'value: "harbor.example.internal:5443"'
 grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_NAMESPACE' "${upg_render}" | grep -q 'value: "mirror-plugins"'
 echo "PASS: Higress Console receives the offline Wasm registry and namespace"
+
+for scheme in oci https; do
+    if helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" \
+        --set "higress.higress-console.pluginServer.imageRegistry=${scheme}://harbor.example.internal:5443" \
+        > /dev/null 2> "${drift_err}"; then
+        echo "Accepted a Wasm registry with a ${scheme} scheme" >&2
+        exit 1
+    fi
+    grep -Fq 'higress.higress-console.pluginServer.imageRegistry' "${drift_err}"
+done
+echo "PASS: Higress Console cannot generate a double-scheme Wasm URL"
 
 if grep -qF AGENTTEAMS_K8S_CODEX_ "${render}"; then exit 1; fi
 helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" --set controller.codexAppArmorProfile=agentteams-bwrap --set controller.codexSeccompProfile=profiles/codex.json > "${upg_render}"

@@ -199,7 +199,7 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 			writeError(w, 409, "message execution is terminal")
 			return
 		}
-		_ = h.store.Retire(r.Context(), name, start, r.PathValue("key"))
+		_ = h.retirePending(r.Context(), name, start, r.PathValue("key"))
 		httputil.WriteJSON(w, 200, map[string]any{"input": input, "execution": execution, "etag": etag, "recovery": "done"})
 		return
 	}
@@ -429,7 +429,7 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if matrixRecoveryMode(execution) == "done" {
-		_ = h.store.Retire(r.Context(), name, start, r.PathValue("key"))
+		_ = h.retirePending(r.Context(), name, start, r.PathValue("key"))
 	}
 	if denied != "" {
 		writeError(w, 409, denied)

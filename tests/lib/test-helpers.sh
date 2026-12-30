@@ -205,7 +205,7 @@ wait_for_manager_agent_ready() {
     local access_token="${3:-}"
     local infra_container="${TEST_CONTROLLER_CONTAINER:-agentteams-controller}"
     local agent_container="${TEST_AGENT_CONTAINER:-${infra_container}}"
-    local manager_user="manager"
+    local manager_user="${TEST_MANAGER_LOCALPART:-teami}"
     local matrix_domain="${TEST_MATRIX_DOMAIN:-matrix-local.agentteams.io:${TEST_GATEWAY_PORT}}"
 
     local elapsed=0
@@ -245,13 +245,11 @@ wait_for_manager_agent_ready() {
 
         local room_enc="${room_id//!/%21}"
         while [ "${elapsed}" -lt "${timeout}" ]; do
-            local members
-            members=$(docker exec "${infra_container}" curl -sf -X GET \
+            if docker exec "${infra_container}" curl -sf -X GET \
                 -H "Authorization: Bearer ${access_token}" \
                 "http://127.0.0.1:6167/_matrix/client/v3/rooms/${room_enc}/members" 2>/dev/null | \
-                jq -r '.chunk[].state_key' 2>/dev/null) || true
-
-            if echo "${members}" | grep -q "${manager_full_id}"; then
+                jq -e --arg who "${manager_full_id}" \
+                    'any(.chunk[]; .state_key == $who and .content.membership == "join")' >/dev/null 2>&1; then
                 manager_joined=true
                 log_info "Manager has joined the DM room"
                 break

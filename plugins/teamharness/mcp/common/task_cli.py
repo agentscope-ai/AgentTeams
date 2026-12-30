@@ -15,7 +15,7 @@ import sys
 # executable, shell, environment, storage path, recipient or Project routing.
 _ACTIONS = {
     "create": (("leader", "title"), ("spec", "inputId"), {"relatedInputIds": "related-input-id"}),
-    "plan": (("nodes",), ("team", "overview"), {}),
+    "plan": (("nodes",), ("team", "overview", "workbenches"), {}),
     "recover_review": (("submissionId", "eventId"), ("team",), {}),
     "retry_execution": (("team", "main", "generation", "reason"), ("instructions",), {}),
     "request_blocker_review": (("team", "main", "generation", "reason", "reviewToken"), (), {}),
@@ -73,6 +73,8 @@ TASK_SCHEMA = {
             "inputId": {"type": "string", "description": "For create: source input reference supplied by the framework; required when more than one message could be the original request. This is not a room, Project or storage path."},
             "relatedInputIds": {"type": "array", "items": {"type": "string"}, "description": "For create: later corrections or supplements to this same request, in supplied input order; same Human conversation only. Never use this field to merge distinct work requests merely because their text matches. The task system captures their exact bodies automatically."},
             "spec": {"type": "string", "description": "For amend unless renaming, resolving or removing: required full updated requirements of this unfinished execution, preserving all unchanged requirements. For create: only necessary earlier context outside the supplied inputs. Bind supplied corrections with relatedInputIds; never put only their paraphrase here. The task system captures original Human bodies automatically."},
+            "workbenches": {"type": "array", "items": {"type": "string", "enum": ["ppt", "video", "music", "development"]},
+                            "description": "First plan only. Select views by deliverable. Use development for code changes or pull requests. Omit for automatic discovery, [] for none."},
             "overview": {"type": "string", "description": "For plan: concise room message with the task goal, requirements, acceptance criteria, planned responsibilities and final deliverables. Publish once after planning, before assigning the first node. Never repeat the full original request or embed tool/control receipts."},
             "nodes": {"type": "array", "description": "For plan: complete execution DAG; no source routes or execution Task IDs.",
                       "items": {"type": "object", "additionalProperties": False, "required": ["id", "assignedTo", "spec", "dependsOn"],
@@ -294,6 +296,8 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
         if field not in arguments:
             continue
         value = arguments[field]
+        if field == "workbenches":
+            continue  # Encoded together with nodes in the plan.
         if field == "optional":
             if not isinstance(value, bool) or (value and arguments.get("kind") != "intermediate"):
                 raise ValueError("optional uploads require kind=intermediate")
@@ -346,7 +350,14 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
                         raise ValueError("replacementNodes must be acyclic")
                     pending = {identity: dependencies - ready for identity, dependencies in pending.items() if identity not in ready}
             if field == "nodes":
-                argv += ["--json", json.dumps({"nodes": value}, ensure_ascii=False)]
+                plan = {"nodes": value}
+                if "workbenches" in arguments:
+                    labels = arguments["workbenches"]
+                    choices = TASK_SCHEMA["inputSchema"]["properties"]["workbenches"]["items"]["enum"]
+                    if not isinstance(labels, list) or any(label not in choices for label in labels):
+                        raise ValueError("workbenches must be an array of " + ", ".join(choices))
+                    plan["workbenches"] = sorted(set(labels))
+                argv += ["--json", json.dumps(plan, ensure_ascii=False)]
             else:
                 argv += ["--replacement-nodes", json.dumps(value, ensure_ascii=False)]
         elif field == "maxTokens":

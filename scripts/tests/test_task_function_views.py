@@ -1,0 +1,43 @@
+"""All views must preserve the role vocabulary and the public argument types."""
+import runpy
+import unittest
+from pathlib import Path
+
+common = Path(__file__).resolve().parents[2] / "plugins/teamharness/mcp/common"
+cli = runpy.run_path(str(common / "task_cli.py"))
+views = runpy.run_path(str(common / "task_groups.py"))
+
+
+def meaning(item):
+    if isinstance(item, dict):
+        return {k: meaning(v) for k, v in item.items() if k != "description"}
+    return item
+
+
+class TaskViewsTest(unittest.TestCase):
+    def test_partition_and_parameters(self):
+        original = cli["schema"]("leader")["inputSchema"]["properties"]
+        tools = views["functions"](cli)
+        self.assertEqual(len(tools), 8)
+        actions = []
+        for tool in tools:
+            fn = tool["function"]
+            name = fn["name"]
+            choices, _ = views["GROUPS"][name]
+            actions.extend(choices)
+            props = fn["parameters"]["properties"]
+            self.assertTrue(set(fn["parameters"]["required"]) <= set(props))
+            if len(choices) == 1:
+                self.assertNotIn("action", props)
+            else:
+                self.assertEqual(props["action"]["enum"], list(choices))
+            for field, item in props.items():
+                if field != "action":
+                    self.assertEqual(meaning(item), meaning(original[field]))
+            for action in choices:
+                required, optional, repeated = cli["_ACTIONS"][action]
+                self.assertTrue(set((*required, *optional, *repeated)) <= set(props))
+                args = {} if len(choices) == 1 else {"action": action}
+                self.assertEqual(views["canonical"](name, args), {"action": action})
+        self.assertCountEqual(actions, cli["role_actions"]("leader"))
+        self.assertEqual(original, cli["schema"]("leader")["inputSchema"]["properties"])

@@ -39,6 +39,23 @@ class NativeRequestTest(unittest.TestCase):
             self.assertNotIn("expected", c["record"])
             self.assertIsInstance(c["match"], dict)
 
+    def test_dialogue_preserves_history_and_separates_grading(self):
+        cases = json.loads(bench["SUITE"].with_name("task_native_dialogues.json").read_text())
+        self.check_cases(cases)
+        _, system, fn = bench["contract"](assets)
+        for case in cases:
+            history = case["history"]
+            self.assertGreaterEqual(len(history), 2)
+            self.assertEqual([m["role"] for m in history], ["user", "assistant"] * (len(history) // 2))
+            for m in history:
+                self.assertEqual(set(m), {"role", "content"})
+                self.assertNotRegex(m["content"], r"调用工具|请选择动作|taskId|action=")
+            body = bench["payload"](system, fn, case["record"], case["request"], "example", 42, history)
+            self.assertEqual(body["messages"][1:-1], history)
+            self.assertEqual(body["messages"][-1]["content"], case["request"])
+            self.assertNotIn("expected", body)
+            self.assertNotIn("match", body)
+
     def test_unconstrained_native_request_does_not_contain_expected_result(self):
         _, system, fn = bench["contract"](assets)
         req = bench["payload"](system, fn, {"taskId": "a"}, "现在怎么样了？", "example", 42)

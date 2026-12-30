@@ -19,7 +19,7 @@ def main():
     schema = cli["schema"](role)
     skill = (root / "skills/team/task-management/SKILL.md").read_text()
     prompt = (root / f"prompts/agent/{role}.md").read_text()
-    system = "\n".join([prompt, cli["role_instructions"](skill, role), json.dumps(schema, sort_keys=True)])
+    system = "\n".join([prompt, (cli["role_instructions"](skill, role) if "role_instructions" in cli else skill), json.dumps(schema, sort_keys=True)])
     props = schema["inputSchema"]["properties"]
     string = {"type": "string"}
     # Constrain the wire shape after the model chooses an action. Every
@@ -59,7 +59,7 @@ def main():
             answer.update(summary=output)
         answer["taskId"] = turn["taskId"]
         if output is None and answer["action"] != "wait":
-            if answer["action"] not in cli["role_actions"](role):
+            if answer["action"] not in props["action"]["enum"]:
                 raise ValueError("unauthorized action")
         print(json.dumps(dict(metrics, args=answer)))
     except (ValueError, KeyError, TypeError) as exc:

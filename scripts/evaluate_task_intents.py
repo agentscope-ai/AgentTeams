@@ -22,10 +22,10 @@ def contract(root):
     tool = cli["schema"]("leader")
     skill = (root / "skills/team/task-management/SKILL.md").read_text()
     prompt = (root / "prompts/agent/leader.md").read_text()
-    system = "\n".join([prompt, cli["role_instructions"](skill, "leader"),
+    system = "\n".join([prompt, (cli["role_instructions"](skill, "leader") if "role_instructions" in cli else skill),
                         json.dumps(tool, ensure_ascii=False, sort_keys=True)])
     actions = tool["inputSchema"]["properties"]["action"]["enum"]
-    if set(actions) != set(cli["role_actions"]("leader")):
+    if "role_actions" in cli and set(actions) != set(cli["role_actions"]("leader")):
         raise ValueError("Expected the complete single-field Leader action vocabulary")
     return system, actions + ["wait"]
 
@@ -65,9 +65,9 @@ def predict(body):
                 output_tokens=result["eval_count"], elapsed_ms=round(1000 * (time.monotonic() - start)))
 
 
-def score(rows):
+def score(rows, versions=("before", "after")):
     summary = {}
-    for version in ("before", "after"):
+    for version in versions:
         errors = [r for r in rows if r[version]["action"] != r["expected"]]
         summary[version] = {
             "correct": len(rows) - len(errors), "total": len(rows),
@@ -76,6 +76,8 @@ def score(rows):
             "sensitive_mistakes": [r["id"] for r in errors if r[version]["action"] in SENSITIVE
                                    or (r["expected"] in READS and r[version]["action"] not in READS)],
         }
+    if "after" not in versions:
+        return summary
     for name, good, bad in (("regressions", "before", "after"), ("improvements", "after", "before")):
         summary[name] = [r["id"] for r in rows if r[good]["action"] == r["expected"] != r[bad]["action"]]
     return summary
@@ -89,12 +91,17 @@ def main():
     parser.add_argument("--model", default="qwen3:1.7b")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--strict", action="store_true", help="Exit nonzero on any new mistake")
+    parser.add_argument("--baseline-only", action="store_true", help="Report one revision without a comparison")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--only", nargs="+", help="Recheck selected case IDs after validating the full suite")
     args = parser.parse_args()
     raw = args.cases.read_bytes()
     cases = json.loads(raw)
-    versions = {"before": contract(args.baseline), "after": contract(args.candidate)}
+    versions = {"before": contract(args.baseline)}
+    if not args.baseline_only:
+        versions["after"] = contract(args.candidate)
+    elif args.strict:
+        parser.error("--strict requires two versions")
     for _, choices in versions.values():
         validate(cases, choices)
     if args.only:
@@ -108,7 +115,7 @@ def main():
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             for row, answer in zip(rows, pool.map(predict, bodies), strict=True):
                 row[version] = answer
-    summary = score(rows)
+    summary = score(rows, versions)
     print(json.dumps(dict(backend=os.getenv("AT_EVAL_BACKEND", "ollama"), model=args.model, seed=args.seed, suite=hashlib.sha256(raw).hexdigest(),
                           contracts={v: hashlib.sha256(s.encode()).hexdigest() for v, (s, _) in versions.items()},
                           summary=summary, cases=rows), ensure_ascii=False, indent=2))

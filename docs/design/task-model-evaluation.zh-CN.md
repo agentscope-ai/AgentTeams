@@ -107,3 +107,9 @@ python3 scripts/summarize_task_team.py "$out/846554b15.log" "$out/6ac0bb09f.log"
 复跑时在上面的脚本中将两个循环的版本改为 `846554b15 1f19b19b8`，同时替换候选路径和日志名。设置 `export AT_EVAL_BACKEND=dashscope` 和 `model=qwen3.6-plus`，通过环境提供 `AGENTTEAMS_LLM_API_KEY`。远程推理会发送角色指引、工具定义和合成业务数据并产生调用费用。原题参数加 `--jobs 4`，新题另加 `--cases scripts/tests/data/task_intents_transfer.json`。两轮团队测试分别设置 `AT_EVAL_SNAPSHOT=0` 和 `AT_EVAL_SNAPSHOT=1` 并导出，分别保存日志。默认后端仍为本机 Ollama。
 
 针对上面 6 道新增错误，用 seed 43、44、45 各复测一次，原版命中 16/18，仅精简 Leader 命中 4/18。h34 三次都恢复正确，h08、h35 和 t31 三次都从正确变为查询。这是按失败样本挑选的诊断集，不能外推总体命中率。复跑分别使用原题的 `--only h08 h11 h17 h34 h35` 和新题的 `--only t31`，用 `--seed` 传入对应数值。
+
+## 主干单独复测
+
+远端 main 为 `a57ed897c`。第一轮基线 `846554b15` 在它之上包含历史项目归档和按角色加载等两项提交。主干通过 git archive 单独提取 Controller 和 TeamHarness，只复制本分支测试入口及测试辅助函数。该主干尚无 role_instructions，按构建时共享的完整 Task Skill 计算，实际运行时是否已加载全文视 Harness 而定。
+
+Qwen3.6-Plus 单次首选命中 27/72（37.5%），原题 15/36，新题 12/36，两个题库各出现 4 次高影响误选。复跑时以主干插件目录为 `--baseline`，加 `--baseline-only --jobs 3`，分别指定两套题。三 Agent 在缺主任务记录时 0/5，全部尝试新建。附加已有主任务记录时 5/5。主干实际交接正文还包含操作提示，本评测为测试自主选择刻意不包含该提示。两组是独立的受控实验，均不能推算线上成功率。

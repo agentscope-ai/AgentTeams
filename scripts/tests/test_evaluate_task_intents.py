@@ -45,6 +45,12 @@ class TaskIntentTest(unittest.TestCase):
         self.assertEqual(report["after"]["sensitive_mistakes"], ["two"])
         self.assertEqual(report["after"]["confusions"], {"wait -> cancel": 1})
 
+    def test_single_revision_has_no_fictitious_pair(self):
+        sample = dict(id="one", expected="wait", before=dict(action="wait", input_tokens=20))
+        result = bench["score"]([sample], ("before",))
+        self.assertEqual(set(result), {"before"})
+        self.assertEqual(result["before"]["correct"], 1)
+
     def test_invalid_suite_does_not_produce_a_score(self):
         cases = json.loads(bench["CASES"].read_text())
         _, actions = bench["contract"](bench["ASSETS"])

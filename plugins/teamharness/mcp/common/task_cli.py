@@ -199,7 +199,7 @@ def _leader_surface(result: dict) -> None:
         "inputId": "Use a supplied reference when multiple requests are present.",
         "relatedInputIds": "Corrections to the same request only, in input order.",
         "leader": "Your own registered identity on create.",
-        "spec": "Requirements for create, full revision for amend or rework.",
+        "spec": "Full revised requirements for amend or rework.",
         "title": "Create, or rename with amend plus note only.",
         "remove": "Amend obsolete execution with note only. Keep required steps and approvals.",
         "resolvedBy": "Amend reviewed blocker with verified successor ID and note.",
@@ -210,7 +210,7 @@ def _leader_surface(result: dict) -> None:
         "note": "Review evidence or amendment rationale.",
         "generation": "Observed executionGeneration or persist.generation.",
         "deadline": "Explicit RFC3339 cutoff with timezone.",
-        "goal": "Persist follow_up only. Preserve the Human goal, scope and limits.",
+        "goal": "Original Human goal, scope and limits.",
         "overview": "Initial plan room summary with responsibilities and acceptance.",
         "nodes": "Worker assignments only. Never add yourself or final delivery. Short ASCII IDs, dependsOn lists upstream IDs or [].",
         "replacementNodes": "Main amendment appends. Execution amendment or rejection replaces.",
@@ -218,12 +218,12 @@ def _leader_surface(result: dict) -> None:
         "submissionId": "Exact pending submission or accepted one for rework.",
         "eventId": "Failed submitted notification ID.",
         "offset": "Get node offset or files_read byte offset.",
-        "limit": "Integer. Up to 6 nodes for get or 4–32768 bytes for files_read.",
+        "limit": "Up to 6 nodes or 4–32768 bytes.",
     }
     for key, description in descriptions.items():
         props[key]["description"] = description
     result["description"] = (
-        "Use this one tool with an action value, never the action as a tool name. Choose by intent and verified state. "
+        "Choose the intended outcome from the current request and verified state. "
         "Separate requests about ongoing supervision from changes to the work itself. Use current evidence and respect approvals."
     )
     props["action"]["description"] = "\n".join(

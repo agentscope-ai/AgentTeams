@@ -342,10 +342,10 @@ func (h *CoordinationHandler) captureTaskSource(ctx context.Context, kind, actor
 	switch event.Type {
 	case "m.room.message":
 		if capture != nil {
-			switch event.Content.Msgtype {
-			case "m.file":
+			switch {
+			case event.hasFile():
 				capture.files = append(capture.files, event.sourceFile())
-			case "m.text":
+			case event.Content.Msgtype == "m.text":
 				capture.event = event.ID
 				capture.text = event.Content.Body
 				capture.relation = event.Content.Relation

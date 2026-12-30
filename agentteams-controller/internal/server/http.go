@@ -430,6 +430,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	// --- Tasks ---
 	taskHandler := NewTaskHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixClient)
+	roomFiles := taskHandler.roomFiles(deps.MatrixConfig.ServerURL)
+	mux.HandleFunc("POST /api/v1/room-files", roomFiles)
+	mux.HandleFunc("GET /api/v1/room-files/{scope}/{id}", roomFiles)
 	taskHandler.archives = archives
 	taskHandler.coordination = s.coordination
 	s.coordination.taskNotifications = taskHandler

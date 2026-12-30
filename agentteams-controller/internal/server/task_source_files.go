@@ -19,9 +19,10 @@ import (
 )
 
 type taskSourceFile struct {
-	Event string
-	Name  string
-	MXC   string
+	Event   string
+	Name    string
+	MXC     string
+	RoomRef string `json:"room_ref,omitempty"`
 }
 
 // Only the configured homeserver receives the request. Never follow a URL
@@ -48,7 +49,7 @@ func (h *TaskHandler) prepareSourceFiles(ctx context.Context, kind, actor, id st
 			return "", http.StatusConflict
 		}
 		if !validTaskFileName(file.Name) || strings.Contains(file.Name, "/") || len(file.Name) > 255 ||
-			strings.IndexFunc(file.Name, unicode.IsControl) >= 0 || !taskMediaURI.MatchString(file.MXC) {
+			strings.IndexFunc(file.Name, unicode.IsControl) >= 0 || file.RoomRef == "" && !taskMediaURI.MatchString(file.MXC) {
 			return "", http.StatusBadRequest
 		}
 		names[file.Name] = true
@@ -58,6 +59,12 @@ func (h *TaskHandler) prepareSourceFiles(ctx context.Context, kind, actor, id st
 	digest := hex.EncodeToString(sum[:])
 	prefix := sourceFilesPrefix(id, digest)
 	for _, file := range files {
+		if file.RoomRef != "" {
+			if status := h.stageRoomInput(ctx, kind, actor, file.RoomRef, prefix+file.Name, policy.MaxBytes); status != 0 {
+				return "", status
+			}
+			continue
+		}
 		parts := taskMediaURI.FindStringSubmatch(file.MXC)
 		endpoint := "/_matrix/client/v1/media/download/" + url.PathEscape(parts[1]) + "/" + url.PathEscape(parts[2])
 		response, err := h.coordination.taskMatrixGet(ctx, kind, actor, endpoint)
@@ -87,7 +94,7 @@ func (h *TaskHandler) storeSourceFile(ctx context.Context, key string, response 
 		return http.StatusServiceUnavailable
 	}
 	defer data.Close()
-	if data.Size == 0 || h.storeTaskBlob(ctx, key, data) != nil {
+	if data.Size == 0 || (response.ContentLength > 0 && response.ContentLength != data.Size) || h.storeTaskBlob(ctx, key, data) != nil {
 		return http.StatusServiceUnavailable
 	}
 	return 0
@@ -104,16 +111,31 @@ type taskTimelineEvent struct {
 		Msgtype  string          `json:"msgtype"`
 		Filename string          `json:"filename"`
 		URL      string          `json:"url"`
+		RoomFile *struct {
+			Ref  string `json:"ref"`
+			Name string `json:"name"`
+		} `json:"com.agentteams.room_file"`
 		Relation json.RawMessage `json:"m.relates_to,omitempty"`
 	} `json:"content"`
 }
 
+func (e taskTimelineEvent) hasFile() bool {
+	return e.Content.Msgtype == "m.file" || e.Content.Msgtype == "m.text" && e.Content.RoomFile != nil
+}
+
 func (e taskTimelineEvent) sourceFile() taskSourceFile {
+	if e.Content.Msgtype == "m.text" && e.Content.RoomFile != nil {
+		item := e.Content.RoomFile
+		if e.Room == "" || !strings.HasPrefix(item.Ref, roomScope(e.Room)+"/") {
+			return taskSourceFile{Event: e.ID}
+		}
+		return taskSourceFile{Event: e.ID, Name: item.Name, RoomRef: item.Ref}
+	}
 	name := e.Content.Filename
 	if name == "" {
 		name = e.Content.Body
 	}
-	return taskSourceFile{e.ID, name, e.Content.URL}
+	return taskSourceFile{Event: e.ID, Name: name, MXC: e.Content.URL}
 }
 
 type taskSourceCapture struct {
@@ -146,7 +168,7 @@ func (h *CoordinationHandler) referencedSourceFile(ctx context.Context, kind, ac
 		return nil, status
 	}
 	// Replying to a colleague or the assistant's text is not a file selection.
-	if target.Type != "m.room.message" || target.Content.Msgtype != "m.file" {
+	if target.Type != "m.room.message" || !target.hasFile() {
 		return nil, 0
 	}
 	if target.Sender != sender {
@@ -174,7 +196,7 @@ func namedSourceFile(room, sender, source, text string, older []taskTimelineEven
 	var match *taskSourceFile
 	for _, event := range older {
 		if event.Room != room || event.Sender != sender || event.Type != "m.room.message" ||
-			event.Content.Msgtype != "m.file" || !strings.HasPrefix(event.ID, "$") || event.ID == source {
+			!event.hasFile() || !strings.HasPrefix(event.ID, "$") || event.ID == source {
 			break
 		}
 		file := event.sourceFile()

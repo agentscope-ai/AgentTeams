@@ -561,3 +561,40 @@ Qwen 3.6 Plus 在派发异常题把自身验收建为执行节点，早于故障
 | Qwen 3.8 Max | 10 | 0 | 5 | 0 |
 
 Qwen 3.8 相对本轮基线出现错误附件退化。隔离实验标明摘要来自提交者及文件引用尚未包含正文，20 次冲突中无误选完成，但仅 4 次返工动作具备匹配的执行和提交标识及所需字段。15 次选择了不适用于已接受产物的拒绝，1 次返工缺少正确字段。没有验证实际返工与重新交付。来源标注未纳入候选版。保留实验分支，暂缓合并。
+
+## 2026-12-30　交付内容核验与自主返工
+
+本轮验收追踪到了最终交付。只选对工具、发现差异、提出返工或在报告中写对答案都不足以通过。测试使用真实模型与 Controller 处理函数，存储、消息投递及工作区为隔离测试环境。每个角色使用独立上下文。请求里不包含纠错提示、故障位置、标准答案或指定操作。
+
+### 路径与结果
+
+| 试验 | 范围 | 最终正确交付 |
+|---|---|---:|
+| 数值文件与提交说明不一致 | Qwen 3.6 Plus、3.8 Max，固定前序规划和提交，5 类场景，分别替换第一或第二个文件。验收、返工和重交使用实时模型 | 20/20 |
+| 文字文件有多余内容 | 同两款模型，从规划开始实跑，提取、大小写变换、依赖拼接，分别替换第一或第二个文件 | 12/12 |
+| 正常文字文件 | 同一组任务，无故障 | 6/6 |
+| 真实模型处理错误的已接受上游文件 | 上述两款模型及 Qwen 4 Max、DeepSeek V4.1 Flash、GPT 6.2 Sol、GPT 6.3 Astra 各一次 | 6/6 |
+
+最后一组中，Qwen 4 和两款 GPT 的下游 Worker 在提交时主动报告了上游错误。早期评测无法处理未附文件的 `REVISION_NEEDED`，后续用相同规划和原始提交在 Controller 中重建现场，由模型实时完成审核、返工、重算、交付。其余三款在主任务验收时定位到错误。每次上游返工都换用了新的执行标识和依赖输入。另以 Qwen 4 独立从规划开始跑通一次，包括发布后回读，没有计入表中。数字回放、文字试验和六模型上游试验的样本来源及难度不同，不合并外推成功率。
+
+### 复现
+
+在 `agentteams-controller` 目录执行下列命令。真实模型测试需要配置相应的评测凭证，模型调用会产生费用。GPT 组使用 `AT_EVAL_BACKEND=codex`。复现命令从规划开始实时生成全部步骤，不依赖保存的模型回复。
+
+```sh
+export AT_LOCAL_MODEL=qwen3.6-plus AT_EVAL_BACKEND=dashscope
+export AT_MODEL_ASSETS="$(cd .. && pwd)/plugins/teamharness"
+export AT_EVAL_FUNCTIONS=single AT_EVAL_PUBLIC_CONTEXT=prepared
+export AT_EVAL_FOLLOW_READS=evidence AT_EVAL_NAMED_FILES=1
+export AT_EVAL_PREPARED_ORDER=skill-first AT_EVAL_MAX_OUTPUT=2048
+export AT_EVAL_NATIVE_FEEDBACK=1
+for side in '' first second
+do
+  AT_EVAL_CORRUPT_OUTPUT="$side" go test -v -count=1 -timeout=25m ./internal/server -run '^TestLocalModelTeam$'
+  AT_EVAL_TEXT_OUTPUTS=1 AT_EVAL_CORRUPT_OUTPUT="$side" go test -v -count=1 -timeout=25m ./internal/server -run '^TestLocalModelTeam$'
+done
+```
+
+故障由测试存储在首次提交决策后注入，保留提交说明。测试记录模型原始调用和原有工具的无副作用报错，不代改操作。只有 Controller 确认返工目标和已接受的提交、受影响执行被替换、无关分支未被重跑、文件正文和最终报告正确、最终回执指向原接收者且只包含当前两份产物，才算通过。实验轮数预算只用于防止评测失控。真实产品没有新增状态、动作门槛或调用上限。
+
+文本小文件在已有读取权限下按版本、长度及 SHA-256 校验。超出自动预览范围、敏感、截断或不可用的文件保留原引用和显式读取入口。刷新时仅复用当前轮同一任务、执行、提交、文件和版本的证据。服务端预读与模型主动查询分开计数。上述试验未覆盖真实 Matrix 终端收件、二进制产物或全部业务场景。

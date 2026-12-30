@@ -36,6 +36,19 @@ func TestReportTaskBranch(t *testing.T) {
 	report("stale", clean, 409)
 	report("p", strings.Replace(clean, "{", `{"worker":"other",`, 1), 400)
 	report("p", clean, 200)
+	// The reporting CLI runs inside its own checkpointed shell command.
+	for _, state := range []string{"unknown", "started"} {
+		putTask(store, taskMetaKey, taskMeta(map[string]any{"assigned_to": "dev", "main_task_id": "parent", "project_id": "", "execution": taskExecution{
+			Generation: 1, InstanceID: "instance-1", ProcessID: "p", State: "needs_verification",
+			Checkpoint: &taskCheckpoint{Version: 1, Operation: &taskOperation{ID: "shell", State: state}},
+		}}))
+		report("stale", clean, 409)
+		if state == "unknown" {
+			report("p", clean, 409)
+		} else {
+			report("p", clean, 200)
+		}
+	}
 	report("p", strings.Replace(clean, "dev/t1", "dev/other", 1), 409)
 	report("p", strings.Replace(clean, "org/repo", "org/another", 1), 200)
 	changed := strings.Replace(clean, "[]", `[{"path":"file.go","additions":1,"deletions":0}]`, 1)

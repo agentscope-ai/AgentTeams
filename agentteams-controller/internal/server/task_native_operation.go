@@ -1059,3 +1059,69 @@ func canonicalServiceDecisionApplied(action, submission string, receipt, actual 
 	}
 	return false
 }
+
+// Use the plan's own conditional write to order a replacement against a
+// delayed CLI call. Either its receipt wins, or its change ID is retired
+// before we replace the ledger entry. A failed ledger CAS is safe to retry.
+func (h *TaskHandler) retireUncommittedChange(r *http.Request, store conditionalWriter, saved, next canonicalNativeOperation, mainID string, args map[string]any) bool {
+	if !isSafeTaskID(mainID) || strings.TrimSpace(coordinationString(args, "spec")) == "" || strings.TrimSpace(coordinationString(args, "note")) == "" {
+		return false
+	}
+	oldID, newID := saved.CorrectionID, next.CorrectionID
+	key := saved.TaskKey
+	switch saved.Action {
+	case "amend":
+		if mainID != saved.TaskID {
+			return false
+		}
+	case "rework":
+		oldID, newID = saved.ReworkID, next.ReworkID
+		key = path.Join(path.Dir(path.Dir(key)), mainID, "meta.json")
+	default:
+		return false
+	}
+	if !validArtifactDigest(oldID) || !validArtifactDigest(newID) || oldID == newID {
+		return false
+	}
+	main, _, body, err := h.readTaskPlan(r.Context(), key, "")
+	if err != nil || main["task_id"] != mainID || main["team_id"] != saved.Team || main["task_deleting"] == true || main["status"] != "in_progress" {
+		return false
+	}
+	if saved.Action == "amend" {
+		if _, exists := main["task_plan_amendments"]; exists && coordinationMap(main, "task_plan_amendments") == nil {
+			return false
+		}
+		if coordinationMap(main, "task_plan_amendments")[oldID] != nil || main["task_correction_id"] == oldID {
+			return false
+		}
+	} else {
+		if _, exists := main["task_attempts"]; exists && coordinationMap(main, "task_attempts") == nil {
+			return false
+		}
+		if coordinationMap(main, "task_attempts")[saved.TaskID] != nil || main["task_rework_id"] == oldID {
+			return false
+		}
+	}
+	// Keep all unrelated fields, including large numeric values, intact.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		return false
+	}
+	retired := map[string]string{}
+	if raw, exists := fields["task_superseded_changes"]; exists && (json.Unmarshal(raw, &retired) != nil || retired == nil) {
+		return false
+	}
+	if retired[newID] != "" {
+		return false
+	}
+	if retired[oldID] != "" {
+		return true
+	}
+	retired[oldID] = newID
+	fields["task_superseded_changes"], err = json.Marshal(retired)
+	if err != nil {
+		return false
+	}
+	data, err := json.Marshal(fields)
+	return err == nil && len(data) <= taskMetaCommitMaxBytes && store.PutObjectIfMatchStrict(r.Context(), key, data, contentETag(body)) == nil
+}

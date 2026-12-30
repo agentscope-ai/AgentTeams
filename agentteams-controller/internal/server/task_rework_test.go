@@ -216,6 +216,14 @@ func TestNativeReworkCanReadBackTheCommittedRoundAfterLosingTheResponse(t *testi
 	if w := callTaskRework(h, leader, old, submission); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
+	// A different request against the archived execution must not claim
+	// the original receipt or prevent its recovery.
+	note := args["note"]
+	args["note"] = "Different request"
+	if w, result := callNativeOperation(h, leader, begin); w.Code != 409 || result["effect"] != "none" || result["error"] != "invalid_task_target" {
+		t.Fatalf("archived execution: %d %s", w.Code, w.Body.String())
+	}
+	args["note"] = note
 	w, recovered := callNativeOperation(h, leader, begin)
 	result := coordinationMap(recovered, "result")
 	if w.Code != 200 || recovered["mode"] != "recovered" || result["reworkedTaskId"] != old || result["reworkId"] == "" {

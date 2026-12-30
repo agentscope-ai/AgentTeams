@@ -9,7 +9,7 @@ import (
 )
 
 func TestPolicy(t *testing.T) {
-	for input, want := range map[string]int64{"": 64 << 20, "1GiB": 1 << 30, " 1024 mib ": 1 << 30, "1": 1, "3 Bytes": 3, "5GiB": 5 << 30} {
+	for input, want := range map[string]int64{"": 256 << 20, "1GiB": 1 << 30, " 1024 mib ": 1 << 30, "1": 1, "3 Bytes": 3, "5GiB": 5 << 30} {
 		p, err := ParsePolicy(input)
 		if err != nil || p.MaxBytes != want {
 			t.Fatalf("%q: %+v %v", input, p, err)

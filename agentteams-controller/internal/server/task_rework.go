@@ -73,6 +73,9 @@ func (h *TaskHandler) ReworkTask(w http.ResponseWriter, r *http.Request) {
 		if !h.ownsMainTask(w, r, main) {
 			return
 		}
+		if rejectSupersededChange(w, main, reworkID) {
+			return
+		}
 		archived := coordinationMap(coordinationMap(main, "task_attempts"), id)
 		if archived["rework_id"] != reworkID {
 			if main["status"] != "in_progress" || !taskReviewMembership(main, child) {

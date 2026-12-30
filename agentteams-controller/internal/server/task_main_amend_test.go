@@ -272,3 +272,36 @@ func TestMainAmendSelectedInputsAndRework(t *testing.T) {
 		t.Fatal("superseded consumer retained access")
 	}
 }
+
+func TestNativeCorrectionCanFixInvalidInputBeforeDispatch(t *testing.T) {
+	h, store, leader := nativeOperationFixture(t)
+	if w := callPlan(h, leader, planRequest()); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	accepted := taskPlanExecutionID("alpha", "main", "A")
+	submitPlannedCandidate(t, h, store, accepted, "worker-cr", "Approved input")
+	nodes := []taskPlanNode{{ID: "review", AssignedTo: "second-cr", Spec: "Review", DependsOn: []string{}, AcceptedInputIDs: []string{"old-execution"}}}
+	input := taskAmendRequest{Spec: "Review", Note: "Add a review", ReplacementNodes: nodes}
+	args := map[string]any{"action": "amend", "taskId": "main", "spec": input.Spec, "note": input.Note, "replacementNodes": nodes}
+	begin := map[string]any{"mode": "begin", "arguments": args}
+	for _, source := range []string{"old-execution", "A", taskPlanExecutionID("alpha", "main", "B")} {
+		nodes[0].AcceptedInputIDs = []string{source}
+		w, result := callNativeOperation(h, leader, begin)
+		if w.Code != 409 || result["effect"] != "none" || result["error"] != "invalid_task_target" {
+			t.Fatalf("bad source %q got %d %s", source, w.Code, w.Body.String())
+		}
+	}
+	if keys, err := store.ListObjects(t.Context(), "control/task-native/"); err != nil || len(keys) > 0 {
+		t.Fatalf("invalid input reserved an operation: %v %v", keys, err)
+	}
+	nodes[0].AcceptedInputIDs = []string{accepted}
+	if w, result := callNativeOperation(h, leader, begin); w.Code != 200 || result["mode"] != "execute" {
+		t.Fatal(w.Body.String())
+	}
+	if w := callMainAmend(h, leader, input); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if w, result := callNativeOperation(h, leader, begin); w.Code != 200 || result["mode"] != "recovered" {
+		t.Fatal(w.Body.String())
+	}
+}

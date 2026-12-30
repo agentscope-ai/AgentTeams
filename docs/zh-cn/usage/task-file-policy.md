@@ -1,8 +1,10 @@
 # 任务文件大小配置
 
-在 Controller 服务中设置 `AGENTTEAMS_FILE_MAX_SIZE=1GiB`，再用新环境变量重建服务。内嵌部署使用同一个变量。未设置时沿用 64 MiB 的默认上限。可以填写正整数字节数，或使用 MiB、GiB 单位。由于对象存储使用带条件的单次写入，最大支持 5 GiB。配置无效时，查询策略和新上传都会返回错误。
+管理员可在「设置 → 任务文件」中修改单文件上限。保存后对后续传输生效，无需重启。持久化设置优先于部署配置，恢复默认后重新使用部署配置。管理员通过 GET /api/v1/files/policy 读取 revision，向同一路径 PUT 时携带 revision 和 maxBytes 或 reset=true。遇到 HTTP 409 请重新读取。
 
-登录后请求 `GET /api/v1/files/policy` 可以查看生效值。配置为 1 GiB 时返回 `{"maxBytes":1073741824}`。
+在 Controller 服务中设置 `AGENTTEAMS_FILE_MAX_SIZE=1GiB`，再用新环境变量重建服务。内嵌部署使用同一个变量。未设置时使用 256 MiB 的默认上限。可以填写正整数字节数，或使用 MiB、GiB 单位。由于对象存储使用带条件的单次写入，最大支持 5 GiB。配置无效时，查询策略和新上传都会返回错误。
+
+登录后请求 `GET /api/v1/files/policy` 可以查看生效值。配置为 1 GiB 时 Worker 收到 `{"maxBytes":1073741824}`。
 
 首次升级请先更新 Controller，再更新包含新版 TeamHarness 和 agt 的运行时镜像。旧工具仍可能拒绝超过 64 MiB 的文件。新工具访问旧 Controller 时，如果策略接口返回 404，会回退到 64 MiB。以后只调整上限时，重建 Controller 即可。Worker 在准备上传时读取当前上限。
 

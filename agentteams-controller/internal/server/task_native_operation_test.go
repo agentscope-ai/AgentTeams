@@ -368,6 +368,23 @@ func TestNativeOperationRejectsReplacedProcessBeforeRecordingIntent(t *testing.T
 	}
 }
 
+// TestNativeOperationFirstBootAcceptsUnregisteredProcess pins Y-29: when no
+// start has been registered yet (ActiveStart.InstanceID empty), a presented
+// process_id is a first boot, not a replaced process — the fence must not
+// reject it before the harness registers the start.
+func TestNativeOperationFirstBootAcceptsUnregisteredProcess(t *testing.T) {
+	h, _, caller, _ := taskPlanFixture(t)
+	input := map[string]any{"mode": "begin", "arguments": map[string]any{"action": "plan", "taskId": "main"}}
+	body, _ := json.Marshal(input)
+	request := httptest.NewRequest("POST", "/api/v1/tasks/native-operations", strings.NewReader(string(body)))
+	request.Header.Set("X-AgentTeams-Process-ID", "first-boot-process")
+	response := httptest.NewRecorder()
+	h.NativeTaskOperation(response, withCaller(request, caller))
+	if response.Code == 409 && strings.Contains(response.Body.String(), "native process was replaced") {
+		t.Fatalf("first boot fenced as replaced process: %d %s", response.Code, response.Body.String())
+	}
+}
+
 func TestNativeOperationInputRefreshPreservesTheSuccessfulNoTaskControlResult(t *testing.T) {
 	h, _ := taskCreateFixture(t)
 	caller := &authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "default"}

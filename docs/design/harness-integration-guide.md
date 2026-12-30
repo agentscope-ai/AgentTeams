@@ -193,7 +193,7 @@ Worker 和 remote-member 的 TeamHarness MCP 列表仅包含 `health`、`filesyn
 
 ### 工作台接入与实时编辑
 
-客户端根据任务和产物识别入口，原生工具回调说明谁在操作哪个文件，任务文件回执说明哪一版内容可供预览。适配器不按小队名、仓库地址、文件后缀或 Harness 名称决定是否上报。
+客户端优先采用 Leader 的选择，缺省时根据任务和产物识别入口，原生工具回调说明谁在操作哪个文件，任务文件回执说明哪一版内容可供预览。适配器不按小队名、仓库地址、文件后缀或 Harness 名称决定是否上报。
 
 | 接入方 | 需实现的能力 | 可降级的部分 |
 | --- | --- | --- |
@@ -203,9 +203,9 @@ Worker 和 remote-member 的 TeamHarness MCP 列表仅包含 `health`、`filesyn
 
 自建 Worker 与内置小队遵循同一要求。安装包必须包含适配器实际调用的公共模块。用正式启动入口验证模型看到的工具参数和可访问的技能脚本，不能只在源码目录导入测试。
 
-#### 客户端识别入口
+#### Leader 选择入口与客户端识别
 
-支持 Leader 的 Harness 传递[公共 Task 工具](../../plugins/teamharness/mcp/common/task_cli.py)的角色 schema。规划时保留节点与概要，不向模型提供工作台选择参数。新任务不传 `workbenches`，也不补空数组。新增视图时在客户端实现识别和展示。旧计划的显式选择仍保留，见[任务房间标准数据流](task-room-data-flow-standard.zh-CN.md#一总体流程)。
+支持 Leader 的 Harness 传递[公共 Task 工具](../../plugins/teamharness/mcp/common/task_cli.py)的角色 schema。仅向 Leader 提供首次规划的可选参数 `workbenches`，与节点一起提交。代码变更或 PR 任务选 `["development"]`。缺省时不补空数组，见[任务房间标准数据流](task-room-data-flow-standard.zh-CN.md#一总体流程)。
 
 创建任务的回执可带 `displayText`，由 Controller 的展示模块生成。原生适配器沿用公共桥接层的终态展示结果，不能将文案或链接当作控制凭证。验证时覆盖无标签计划、多种交付物、旧计划空数组和重试，并核对受理链接能打开对应任务房间。
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
@@ -132,6 +133,33 @@ func TestMCPApprovalPolicyReachesRuntimeOnUpdate(t *testing.T) {
 		if got == nil || *got != *req.Spec.McpServers[0].Approvals {
 			t.Fatalf("wanted %s for all tools, got %+v", mode, got)
 		}
+	}
+}
+
+func TestImageInputDefaultsAcrossRuntimes(t *testing.T) {
+	for _, runtime := range []string{"hermes", "qwenpaw", "deepseek-harness", "claudecode", "codex", "openhuman", "openclaw"} {
+		t.Run(runtime, func(t *testing.T) {
+			disabled := false
+			for _, override := range []*bool{nil, &disabled} {
+				d := NewDeployer(DeployerConfig{AgentConfig: agentconfig.NewGenerator(agentconfig.Config{ModelVision: override})})
+				doc, err := d.memberRuntimeConfigDocument(MemberRuntimeConfigDeployRequest{
+					Name: "worker", Runtime: runtime, Spec: v1beta1.WorkerSpec{Model: "qwen4-35B-A3B"},
+					SubagentModel: "DeepSeekV4.1-Flash-1017",
+				}, "worker")
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := []string{"text", "image"}
+				if override != nil {
+					want = []string{"text"}
+				}
+				for _, model := range []*memberRuntimeConfigModel{doc.Desired.Model, doc.Desired.SubagentModel} {
+					if model == nil || !slices.Equal(model.Input, want) {
+						t.Fatalf("expected input %v, got %+v", want, model)
+					}
+				}
+			}
+		})
 	}
 }
 

@@ -703,17 +703,9 @@ else
 fi
 log "Matrix E2EE: ${MATRIX_E2EE_ENABLED}"
 
-# Resolve input modalities: only vision-capable models get "image"
-case "${MODEL_NAME}" in
-    gpt-5.4|gpt-5.3-codex|gpt-5-mini|gpt-5-nano|claude-opus-4-6|claude-sonnet-4-6|claude-haiku-4-5|qwen3.8-flash|qwen3.6-plus|qwen3.5-plus|kimi-k2.5)
-        export MODEL_INPUT='["text", "image"]' ;;
-    *)
-        export MODEL_INPUT='["text"]' ;;
-esac
-# Override with user-supplied vision setting from env
-if [ "${AGENTTEAMS_MODEL_VISION:-}" = "true" ]; then
-    export MODEL_INPUT='["text", "image"]'
-elif [ "${AGENTTEAMS_MODEL_VISION:-}" = "false" ]; then
+# Let the native runtime handle images unless explicitly disabled.
+export MODEL_INPUT='["text", "image"]'
+if [ "${AGENTTEAMS_MODEL_VISION:-}" = "false" ]; then
     export MODEL_INPUT='["text"]'
 fi
 
@@ -742,7 +734,7 @@ if [ -f /root/manager-workspace/openclaw.json ]; then
         .models.providers["agentteams-gateway"].models as $existing
         | ($existing | map(.id)) as $existing_ids
         | ($known_models | map(select(.id as $id | $existing_ids | index($id) | not))) as $new
-        | .models.providers["agentteams-gateway"].models = ($existing + $new)
+        | .models.providers["agentteams-gateway"].models = (($existing + $new) | map(.input = $input))
         # Ensure the user-chosen default model is in the list (custom model support)
         | if (.models.providers["agentteams-gateway"].models | map(.id) | index($model) | not) then
             .models.providers["agentteams-gateway"].models += [{"id": $model, "name": $model, "reasoning": $reasoning, "contextWindow": $ctx, "maxTokens": $max, "input": $input}]

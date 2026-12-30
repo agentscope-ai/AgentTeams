@@ -58,17 +58,9 @@ esac
 [ -n "${AGENTTEAMS_MODEL_CONTEXT_WINDOW:-}" ] && CTX="${AGENTTEAMS_MODEL_CONTEXT_WINDOW}"
 [ -n "${AGENTTEAMS_MODEL_MAX_TOKENS:-}" ] && MAX="${AGENTTEAMS_MODEL_MAX_TOKENS}"
 
-# Resolve input modalities: only vision-capable models get "image"
-case "${MODEL_NAME}" in
-    gpt-5.4|gpt-5.3-codex|gpt-5-mini|gpt-5-nano|claude-opus-4-6|claude-sonnet-4-6|claude-haiku-4-5|qwen3.6-plus|qwen3.5-plus|kimi-k2.5)
-        INPUT='["text", "image"]' ;;
-    *)
-        INPUT='["text"]' ;;
-esac
-# Override with user-supplied vision setting from env
-if [ "${AGENTTEAMS_MODEL_VISION:-}" = "true" ]; then
-    INPUT='["text", "image"]'
-elif [ "${AGENTTEAMS_MODEL_VISION:-}" = "false" ]; then
+# Let the native runtime handle images unless explicitly disabled.
+INPUT='["text", "image"]'
+if [ "${AGENTTEAMS_MODEL_VISION:-}" = "false" ]; then
     INPUT='["text"]'
 fi
 

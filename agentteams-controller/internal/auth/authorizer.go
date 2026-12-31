@@ -547,10 +547,6 @@ func (a *Authorizer) authorizeWorker(caller *CallerIdentity, req AuthzRequest) e
 		}
 		return deny(caller, req)
 
-	case "task-meta":
-		// The task meta record write opened to workers (#1471): committing
-		// through the controller's strict conditional endpoint
-		// (PUT /api/v1/tasks/{id}/meta). requireSameTeam rejects team-less
 	case "model-catalog":
 		// Read-only platform model catalog; the service returns shared
 		// capability metadata only. Writes stay L1.

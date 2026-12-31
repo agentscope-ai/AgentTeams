@@ -20,8 +20,6 @@ type roomTurnEvent struct {
 	Content struct {
 		RunProgress *taskRunProgress `json:"org.agentteams.run"`
 		Progress    bool             `json:"org.agentteams.progress_only"`
-		ReplyTxn    string           `json:"org.agentteams.reply_txn"`
-		Streaming   bool             `json:"org.agentteams.streaming"`
 		Run         string           `json:"org.agentteams.run_id"`
 		Msg         string           `json:"msgtype"`
 		Relation    struct {

@@ -47,13 +47,14 @@ type taskPlanRequest struct {
 	Overview string         `json:"overview,omitempty"`
 }
 type taskPlan struct {
-	ID              string            `json:"id"`
-	RunID           string            `json:"run_id,omitempty"`
-	PendingReviews  map[string]string `json:"pending_reviews,omitempty"`
-	OverviewEventID string            `json:"overview_event_id,omitempty"`
-	ActorName       string            `json:"actor_name"`
-	RoomID          string            `json:"room_id,omitempty"`
-	Request         taskPlanRequest   `json:"request"`
+	ID                string            `json:"id"`
+	RunID             string            `json:"run_id,omitempty"`
+	PendingAmendments []string          `json:"pending_amendments,omitempty"`
+	PendingReviews    map[string]string `json:"pending_reviews,omitempty"`
+	OverviewEventID   string            `json:"overview_event_id,omitempty"`
+	ActorName         string            `json:"actor_name"`
+	RoomID            string            `json:"room_id,omitempty"`
+	Request           taskPlanRequest   `json:"request"`
 }
 
 type taskPlanAssignment struct {

@@ -80,9 +80,7 @@ func (h *TaskHandler) reconcileTaskPlan(ctx context.Context, key string) error {
 	if taskStatusIsTerminal(coordinationString(main, "status")) {
 		return nil
 	}
-	if plan.Request.Overview != "" && plan.OverviewEventID == "" {
-		h.publishTaskOverview(ctx, key, main, plan)
-	}
+	h.publishPlanMessages(ctx, key, main)
 	nodes, _ := main["tasks"].([]any)
 	states := map[string]string{}
 	for _, item := range nodes {

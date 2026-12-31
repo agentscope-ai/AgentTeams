@@ -2,132 +2,109 @@ package server
 
 import (
 	"encoding/json"
-	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
-func TestContinuationAcceptsSavedReplyWithoutExtraNotice(t *testing.T) {
-	h, _, _, _ := taskPlanFixture(t)
-	e := coordinationEvent{Protocol: "task/v1", Kind: "task_assigned", ActorRole: authpkg.RoleTeamLeader, MainTaskID: "main", Actor: "@lead:test", ActorName: "lead-cr", RoomID: "!planned:test"}
-	child := map[string]any{"continuation_id": "round", "continuation_run": "turn"}
-	mx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" {
-			t.Error("duplicate continuation notice")
-		}
-		w.Write([]byte(`{"chunk":[{"type":"m.room.message","sender":"@lead:test","event_id":"$reply","content":{"msgtype":"m.text","org.agentteams.progress_only":true,"org.agentteams.run_id":"turn","org.agentteams.reply_txn":"matrix-reply:txn","m.relates_to":{"m.in_reply_to":{"event_id":"$source"}}}}]}`))
-	}))
-	defer mx.Close()
-	h.coordination.deps.MatrixConfig.ServerURL = mx.URL
-	if !h.coordination.continuationAnnounced(t.Context(), e, nil, child, time.Now()) {
-		t.Fatal("durable reply ignored")
-	}
-	child["continuation_run"] = "different"
-	if !h.coordination.continuationAnnounced(t.Context(), e, nil, child, time.Now().Add(-time.Minute)) {
-		t.Fatal("missing timeout fallback")
-	}
-	e.Kind, e.Recipient, e.RecipientRuntime = "main_task_ready", e.Actor, "codex"
+func TestLeaderSelfCheckUsesInternalWake(t *testing.T) {
+	e := coordinationEvent{Kind: "main_task_ready", Protocol: "task/v1", Actor: "@lead:test", Recipient: "@lead:test", RecipientRuntime: "codex"}
 	if (coordinationDelivery{}).notificationEventType(e) != "org.agentteams.coordination" {
 		t.Fatal("unexpected visible self-mention")
 	}
 }
 
-func TestContinuationFollowsLeaderReply(t *testing.T) {
-	h, _, _, _ := taskPlanFixture(t)
-	e := coordinationEvent{Kind: "task_assigned", ActorRole: authpkg.RoleTeamLeader, MainTaskID: "main", Actor: "@lead:test", ActorName: "lead-cr", RoomID: "!planned:test", RecipientName: "writer", TaskID: "child", ID: "delivery"}
-	child := map[string]any{"continuation_id": "round"}
-	main := map[string]any{"task_plan_amendments": map[string]any{"round": map[string]any{"run_id": "turn"}}}
-	for _, tc := range []struct {
-		name, sender, run        string
-		progress, expired, allow bool
-	}{
-		{"preview", "@lead:test", "turn", true, false, false},
-		{"different run", "@lead:test", "other", false, false, false},
-		{"wrong actor", "@other:test", "turn", false, false, false},
-		{"final", "@lead:test", "turn", false, false, true},
-		{"timeout", "@lead:test", "other", false, true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sent := false
+// Use the real amend, reconciliation and Matrix send paths. A lost PUT
+// response must replay the same room update, never the assignments.
+func TestParallelContinuationRoomMessages(t *testing.T) {
+	for _, name := range []string{"normal", "lost response", "failed send"} {
+		t.Run(name, func(t *testing.T) {
+			h, store, leader, _ := taskPlanFixture(t)
+			initial := planRequest()
+			initial.Nodes = initial.Nodes[:1]
+			if w := callPlan(h, leader, initial); w.Code != 200 {
+				t.Fatal(w.Body.String())
+			}
+			submitPlannedCandidate(t, h, store, taskPlanExecutionID("alpha", "main", "A"), "worker-cr", "Completed first stage")
+			input := taskAmendRequest{Note: "我会同步调整界面和接口。", Spec: "Internal details", ReplacementNodes: []taskPlanNode{
+				{ID: "web", Title: "Web", AssignedTo: "worker-cr", Spec: "Update UI", DependsOn: []string{}},
+				{ID: "core", Title: "Core", AssignedTo: "second-cr", Spec: "Update API", DependsOn: []string{}},
+			}}
+			var messages []string
+			seen := map[string]bool{}
+			attempts := 0
 			mx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == "GET" {
-					json.NewEncoder(w).Encode(map[string]any{"chunk": []any{map[string]any{"type": "m.room.message", "event_id": "$final", "sender": tc.sender, "content": map[string]any{"msgtype": "m.text", "org.agentteams.progress_only": tc.progress, "org.agentteams.run_id": tc.run}}}})
+				if r.Method != "PUT" {
+					t.Errorf("unexpected history lookup: %s", r.Method)
+					w.WriteHeader(400)
 					return
 				}
-				sent = true
-				w.Write([]byte(`{"event_id":"$notice"}`))
+				var msg map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+					t.Error(err)
+				}
+				body := coordinationString(msg, "body")
+				if body == input.Note {
+					attempts++
+					if name == "failed send" && attempts == 1 {
+						w.WriteHeader(503)
+						return
+					}
+				}
+				if !seen[r.URL.Path] {
+					messages = append(messages, body)
+					seen[r.URL.Path] = true
+				}
+				if name == "lost response" && body == input.Note && attempts == 1 {
+					w.WriteHeader(503)
+					return
+				}
+				w.Write([]byte(`{"event_id":"$sent"}`))
 			}))
 			defer mx.Close()
 			h.coordination.deps.MatrixConfig.ServerURL = mx.URL
-			created := time.Now()
-			if tc.expired {
-				created = created.Add(-time.Minute)
+			var response struct {
+				CorrectionID string `json:"correctionId"`
 			}
-			if ok := h.coordination.continuationAnnounced(t.Context(), e, main, child, created); ok != tc.allow || sent {
-				t.Fatalf("allow=%v sent=%v", ok, sent)
+			if w := callMainAmend(h, leader, input); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil {
+				t.Fatal(w.Body.String())
+			}
+			if name != "failed send" && (len(messages) != 1 || messages[0] != input.Note) {
+				t.Fatalf("missing single explanation before fan-out: %v", messages)
+			}
+			var deliveries []coordinationDelivery
+			for _, step := range []string{"web", "core"} {
+				id := reworkExecutionID(response.CorrectionID, step)
+				data, err := store.GetObject(t.Context(), "teams/alpha/shared/tasks/"+id+"/meta.json")
+				var child map[string]any
+				if err != nil || json.Unmarshal(data, &child) != nil || child["status"] != "assigned" {
+					t.Fatalf("assignment did not proceed: %s %v", id, err)
+				}
+				eventID := coordinationString(coordinationMap(coordinationMap(child, "task_notifications"), "assigned"), "event_id")
+				data, err = store.GetObject(t.Context(), coordinationPending+eventID+".json")
+				var d coordinationDelivery
+				if err != nil || json.Unmarshal(data, &d) != nil {
+					t.Fatal("missing assignment")
+				}
+				deliveries = append(deliveries, d)
+			}
+			for range 2 {
+				for i := range deliveries {
+					h.coordination.advance(t.Context(), &deliveries[i], func() error { return nil })
+				}
+				if w := callMainAmend(h, leader, input); w.Code != 200 {
+					t.Fatal(w.Body.String())
+				}
+
+			}
+			want := 1
+			if name != "normal" {
+				want++
+			}
+			if attempts != want || len(messages) != 3 || messages[0] != input.Note || !strings.HasPrefix(messages[1], "@worker:test ") || !strings.HasPrefix(messages[2], "@second:test ") {
+				t.Fatalf("messages=%v note attempts=%d", messages, attempts)
 			}
 		})
-	}
-}
-
-// Exercise the Matrix sender, not just the predicate. A continuation can
-// fan out to several recipients while the Leader's reply is streaming.
-func TestParallelContinuationRoomMessages(t *testing.T) {
-	h, store, leader, _ := taskPlanFixture(t)
-	if w := callPlan(h, leader, planRequest()); w.Code != 200 {
-		t.Fatal(w.Body.String())
-	}
-	var deliveries []coordinationDelivery
-	for _, step := range []string{"A", "B"} {
-		key := "teams/alpha/shared/tasks/" + taskPlanExecutionID("alpha", "main", step) + "/meta.json"
-		data, err := store.GetObject(t.Context(), key)
-		var child map[string]any
-		if err != nil || json.Unmarshal(data, &child) != nil {
-			t.Fatal("missing child")
-		}
-		child["continuation_id"], child["continuation_run"] = "round", "turn"
-		putTask(store, key, child)
-		eventID := coordinationString(coordinationMap(coordinationMap(child, "task_notifications"), "assigned"), "event_id")
-		data, err = store.GetObject(t.Context(), coordinationPending+eventID+".json")
-		var d coordinationDelivery
-		if err != nil || json.Unmarshal(data, &d) != nil {
-			t.Fatal("missing assignment")
-		}
-		deliveries = append(deliveries, d)
-	}
-	var messages []string
-	streaming := true
-	mx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "GET" {
-			content := map[string]any{"msgtype": "m.text", "org.agentteams.progress_only": true, "org.agentteams.streaming": streaming, "org.agentteams.run_id": "turn", "org.agentteams.reply_txn": "matrix-reply:txn", "m.relates_to": map[string]any{"m.in_reply_to": map[string]any{"event_id": "$source"}}}
-			json.NewEncoder(w).Encode(map[string]any{"chunk": []any{map[string]any{"type": "m.room.message", "sender": "@lead:test", "event_id": "$reply", "content": content}}})
-			return
-		}
-		var msg map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
-			t.Error(err)
-		}
-		messages = append(messages, coordinationString(msg, "body"))
-		w.Write([]byte(`{"event_id":"$mention"}`))
-	}))
-	defer mx.Close()
-	h.coordination.deps.MatrixConfig.ServerURL = mx.URL
-	send := func() {
-		for i := range deliveries {
-			h.coordination.advance(t.Context(), &deliveries[i], func() error { return nil })
-		}
-	}
-	send()
-	if len(messages) != 0 {
-		t.Fatalf("sent during preview: %v", messages)
-	}
-	streaming = false
-	send()
-	send()
-	if len(messages) != 2 || !strings.HasPrefix(messages[0], "@worker:test ") || !strings.HasPrefix(messages[1], "@second:test ") {
-		t.Fatalf("messages=%v errors=%q %q", messages, deliveries[0].Error, deliveries[1].Error)
 	}
 }

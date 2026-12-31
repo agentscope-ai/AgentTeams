@@ -52,7 +52,7 @@ func (h *TaskHandler) amendMainTask(w http.ResponseWriter, r *http.Request, key,
 					return
 				}
 				plan = taskPlan{ID: correctionID, ActorName: leader.Name, RoomID: coordinationString(main, "room_id"), Request: taskPlanRequest{Nodes: input.ReplacementNodes}}
-				main["task_plan"], main["plan_type"], main["dispatch_mode"] = plan, "dag", "automatic"
+				main["plan_type"], main["dispatch_mode"] = "dag", "automatic"
 			} else {
 				raw, _ := json.Marshal(main["task_plan"])
 				if json.Unmarshal(raw, &plan) != nil || !validArtifactDigest(plan.ID) {
@@ -81,6 +81,14 @@ func (h *TaskHandler) amendMainTask(w http.ResponseWriter, r *http.Request, key,
 			if run := r.Header.Get("X-AgentTeams-Run-ID"); run != "" {
 				coordinationMap(coordinationMap(main, "task_plan_amendments"), correctionID)["run_id"] = run
 			}
+			// Commit one public note for the whole round, independently of
+			// the number of assignments. Never replay historical audit notes.
+			plan.PendingAmendments = append(plan.PendingAmendments, correctionID)
+			if saved := coordinationMap(main, "task_plan"); saved != nil {
+				saved["pending_amendments"] = plan.PendingAmendments
+			} else {
+				main["task_plan"] = plan
+			}
 			appendTaskOperationHistory(main, status, "in_progress", "amend: "+input.Note, authzActor(caller))
 			next, err := json.Marshal(main)
 			if err != nil || len(next) > taskMetaCommitMaxBytes {
@@ -101,7 +109,7 @@ func (h *TaskHandler) amendMainTask(w http.ResponseWriter, r *http.Request, key,
 		if current, _, _, err := h.readTaskPlan(r.Context(), key, ""); err == nil {
 			main = current
 		}
-		httputil.WriteJSON(w, 200, map[string]any{"task": publicTaskResource(id, team, main), "effect": "committed", "correctionId": correctionID, "dispatchStatus": progress})
+		httputil.WriteJSON(w, 200, map[string]any{"task": publicTaskResource(id, team, main), "effect": "committed", "correctionId": correctionID, "dispatchStatus": progress, "nextAction": "Your change note and assignments are handled by the task room. Do not repeat them."})
 		return
 	}
 	writeError(w, 409, "main task changed while saving correction; retry unchanged correction")

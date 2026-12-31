@@ -405,8 +405,10 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				d.Status, d.Error = "completed", ""
 				return
 			}
-			if !h.continuationAnnounced(ctx, e, p, t, d.Created) {
-				return
+			// A plan update and its mentions share one publishing order, even
+			// when the outbox runs before the next room-update retry scan.
+			if e.Kind == "task_assigned" && h.taskNotifications != nil && d.Replays == 0 {
+				h.taskNotifications.publishPlanMessages(ctx, coordinationPlanPath(e, "meta.json"), p)
 			}
 			// Matrix transaction IDs make an uncertain send safe to retry.
 			// The wire payload carries only the receipt pointer; the full
@@ -904,33 +906,4 @@ func (h *CoordinationHandler) projectApprovals(ctx context.Context, e coordinati
 			d.Approvals[id] = status
 		}
 	}
-}
-
-// A correction can be queued while the Leader is still composing its room
-// reply. Wait for the actual business message, never a streaming preview.
-// On timeout the directed assignment itself is the only visible notification.
-func (h *CoordinationHandler) continuationAnnounced(ctx context.Context, e coordinationEvent, main, child map[string]any, created time.Time) bool {
-	round := coordinationString(child, "continuation_id")
-	if e.Kind != "task_assigned" || e.ActorRole != authpkg.RoleTeamLeader || e.MainTaskID == "" || round == "" {
-		return true
-	}
-	run := coordinationString(coordinationMap(coordinationMap(main, "task_plan_amendments"), round), "run_id")
-	if run == "" {
-		run = coordinationString(child, "continuation_run")
-	}
-	if run != "" {
-		for _, event := range h.recentTaskMessages(ctx, e.RoomID, e.ActorRole, e.ActorName, e.Actor) {
-			c := event.Content
-			// Coordination replies suppress agent fan-out via progress_only even
-			// on the final message. Only the durable reply has a transaction.
-			final := !c.Streaming && (!c.Progress || (strings.HasPrefix(c.ReplyTxn, "matrix-reply:") && strings.HasPrefix(c.Relation.Reply.ID, "$")))
-			if event.Sender == e.Actor && event.Type == "m.room.message" && strings.HasPrefix(event.ID, "$") && c.Msg == "m.text" && final && c.Run == run {
-				return true
-			}
-		}
-		if time.Since(created) < 30*time.Second {
-			return false
-		}
-	}
-	return true
 }

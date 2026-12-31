@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
@@ -171,6 +172,9 @@ func TestRuntimeHandoffReconcileStopsSourceThenAdoptsOnlyRegisteredTarget(t *tes
 		t.Fatal(err)
 	}
 	phase("creating")
+	if w.Status.LastWakeAt != "" {
+		t.Fatal("unregistered target must not reset the idle timer")
+	}
 	target := service.WorkerStart{InstanceID: "mock/new-boot", ProcessID: "target-process", Runtime: "codex"}
 	ms := service.WorkerMatrixStore{Storage: storage}
 	if _, _, err = ms.Start(t.Context(), "stable", target, ""); err != nil {
@@ -189,6 +193,23 @@ func TestRuntimeHandoffReconcileStopsSourceThenAdoptsOnlyRegisteredTarget(t *tes
 		t.Fatal(err)
 	}
 	op, _ = phase("recovering")
+	// Registration starts a fresh idle window, even for a previously idle source.
+	registered, err := time.Parse(time.RFC3339, w.Status.LastWakeAt)
+	if err != nil || time.Since(registered) > time.Minute {
+		t.Fatalf("expected a fresh wake on target adoption, got %q", w.Status.LastWakeAt)
+	}
+	w.Status.Phase, w.Status.AgentStatus = "Running", "idle"
+	w.Status.RunningTaskCount = new(int)
+	w.Status.LastActiveAt = registered.Add(-time.Hour).Format(time.RFC3339)
+	now := registered.Add(time.Minute)
+	sleep := AutoSleepController{Now: func() time.Time { return now }}
+	if sleep.canSleep(w, "30m") {
+		t.Fatal("target inherited the source's expired idle window")
+	}
+	now = registered.Add(31 * time.Minute)
+	if !sleep.canSleep(w, "30m") {
+		t.Fatal("target did not resume normal idle policy")
+	}
 	if op.Target == nil || *op.Target != target || len(b.Calls.Create) != 1 {
 		t.Fatalf("target generation or creation count lost: %+v calls=%v", op, b.Calls.Create)
 	}

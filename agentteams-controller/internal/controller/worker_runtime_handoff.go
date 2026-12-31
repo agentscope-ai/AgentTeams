@@ -268,6 +268,9 @@ func (r *WorkerReconciler) reconcileHandoffTarget(ctx context.Context, w *v1beta
 	// status write and be deleted again by the ordinary spec-change path.
 	if status.HandoffSpecHash != "" && w.Status.SpecHash != status.HandoffSpecHash {
 		w.Status.SpecHash = status.HandoffSpecHash
+		// Grant the registered target one idle window for account login.
+		// LastActiveAt may still describe the source. Do not renew on each poll.
+		w.Status.LastWakeAt = time.Now().UTC().Format(time.RFC3339)
 		return wait, nil
 	}
 	if op.Target == nil || *op.Target != start {

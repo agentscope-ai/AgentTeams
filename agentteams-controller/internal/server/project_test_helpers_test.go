@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"context"
 	"testing"
 
@@ -101,4 +102,9 @@ func (s *stubTaskForgeReader) GetProjectHistory(_ context.Context, uid string) (
 	s.historyCalls++
 	s.lastHistoryUID = uid
 	return s.history, s.historyErr
+}
+
+func putProject(store *ossfake.Memory, key string, meta map[string]any) {
+	data, _ := json.Marshal(meta)
+	_ = store.PutObject(context.Background(), key, data)
 }

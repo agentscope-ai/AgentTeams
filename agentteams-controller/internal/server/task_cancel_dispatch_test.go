@@ -8,7 +8,7 @@ import (
 )
 
 func TestMainTaskCancelForRequest(t *testing.T) {
-	h := &ProjectHandler{}
+	h := &TaskHandler{}
 	reader := &stubTaskForgeReader{task: []byte(`{"task_kind":"main"}`)}
 	h.SetTaskForgeReader(reader, "audience")
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/t1/cancel", nil)

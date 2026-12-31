@@ -187,7 +187,7 @@ func TestTaskPlanRejectsExternalAgentOutsideOwnerTeam(t *testing.T) {
 func TestExternalAgentMetaAssignmentAuthority(t *testing.T) {
 	owner := externalAssignmentOwner("alpha")
 	agent := externalAssignmentAgent(v1beta1.ExternalAgentRoleAssistant)
-	h := NewProjectHandler(fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithRuntimeObjects(owner, agent).Build(), "default", ossfake.NewMemory())
+	h := NewTaskHandler(fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithRuntimeObjects(owner, agent).Build(), "default", ossfake.NewMemory())
 	check := func(caller *authpkg.CallerIdentity, teamName string) bool {
 		body, _ := json.Marshal(map[string]any{"assigned_to": "assistant"})
 		var next map[string]json.RawMessage

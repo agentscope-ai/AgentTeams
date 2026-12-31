@@ -636,6 +636,21 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/managers/{name}/plugins", mw.RequireAuthz(authpkg.ActionGet, "manager", nameFn)(http.HandlerFunc(rh.GetManagerPlugins(deps.KubeMode, deps.ResourcePrefix))))
 	mux.Handle("POST /api/v1/managers/{name}/plugins/install", mw.RequireAuthz(authpkg.ActionUpdate, "manager", nameFn)(http.HandlerFunc(rh.InstallManagerPlugin(deps.KubeMode, deps.ResourcePrefix))))
 
+	// --- Loop control plane (#1402: pause state lives in the task meta) ---
+	// Pause/resume project the source into the task's loop.pause_sources;
+	// the Loop CRD is only read to resolve team/task and never patched.
+	// The middleware cannot resolve loop -> team, so the handler is the real
+	// team-scope boundary (same pattern as the task endpoints).
+	// under routes cutover the loop write surface moves to the task
+	// service (registerTaskForgeGateway registers the same external paths
+	// forward to the service); registering both would panic the mux.
+	if !taskForgeOwnsLegacyRoutes(deps) {
+		looph := NewLoopHandler(deps.Client, deps.Namespace, deps.OSS)
+		loopNameFn := func(r *http.Request) string { return r.PathValue("name") }
+		mux.Handle("POST /api/v1/loops/{name}/pause", mw.RequireAuthz(authpkg.ActionUpdate, "loop", loopNameFn)(http.HandlerFunc(looph.PauseLoop)))
+		mux.Handle("POST /api/v1/loops/{name}/resume", mw.RequireAuthz(authpkg.ActionUpdate, "loop", loopNameFn)(http.HandlerFunc(looph.ResumeLoop)))
+	}
+
 	// --- Audit (read-only view of the durable audit store, #1220 §8) ---
 	audh := NewAuditHandler(deps.OSS)
 	mux.Handle("GET /api/v1/audit", mw.RequireAuthz(authpkg.ActionGet, "audit", nil)(http.HandlerFunc(audh.List)))
@@ -658,6 +673,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	// --- Tasks ---
 	taskHandler := NewTaskHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixClient)
+	taskHandler.requireMatrixReady = deps.TaskDispatchRequireMatrixReady
 	roomFiles := taskHandler.roomFiles(deps.MatrixConfig.ServerURL)
 	mux.HandleFunc("POST /api/v1/room-files", roomFiles)
 	mux.HandleFunc("GET /api/v1/room-files/{scope}/{id}", roomFiles)
@@ -929,13 +945,14 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/members/{name}/config/rollback", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(mch.rollbackConfig)))
 
 	taskNameFn := func(r *http.Request) string { return r.PathValue("id") }
-	mux.Handle("GET /api/v1/tasks/{id}", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetTaskResource)))
-	mux.Handle("GET /api/v1/tasks/{id}/files", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetTaskFiles)))
-	mux.Handle("GET /api/v1/tasks/{id}/traces", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetMainTaskTraces)))
-	mux.Handle("POST /api/v1/tasks/{id}/files", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.PublishTaskFile)))
-	mux.Handle("POST /api/v1/tasks/{id}/complete", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.CompleteTask)))
-	mux.Handle("GET /api/v1/tasks/persist/active", mw.RequireAuthz(authpkg.ActionList, "task", nil)(http.HandlerFunc(taskHandler.ActivePersist)))
-	mux.Handle("POST /api/v1/tasks/{id}/persist", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.SetPersist)))
+	if !taskForgeOwnsLegacyRoutes(deps) {
+		mux.Handle("GET /api/v1/tasks/{id}", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetTaskResource)))
+		mux.Handle("GET /api/v1/tasks/{id}/files", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetTaskFiles)))
+		mux.Handle("GET /api/v1/tasks/{id}/traces", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetMainTaskTraces)))
+		mux.Handle("POST /api/v1/tasks/{id}/files", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.PublishTaskFile)))
+		mux.Handle("GET /api/v1/tasks/persist/active", mw.RequireAuthz(authpkg.ActionList, "task", nil)(http.HandlerFunc(taskHandler.ActivePersist)))
+		mux.Handle("POST /api/v1/tasks/{id}/persist", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.SetPersist)))
+	}
 	if !taskForgeOwnsLegacyRoutes(deps) {
 		mux.Handle("POST /api/v1/tasks/{id}/cancel", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.CancelMainTask)))
 			mux.Handle("POST /api/v1/tasks/{id}/recover-review", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewIntervention("recover-review")))
@@ -947,13 +964,18 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 			mux.Handle("POST /api/v1/tasks/{id}/plan", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.PlanTask)))
 			mux.Handle("POST /api/v1/tasks/{id}/reject", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewTask(false)))
 			mux.Handle("POST /api/v1/tasks/{id}/submit", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.SubmitTask)))
+			mux.Handle("POST /api/v1/tasks/{id}/complete", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.CompleteTask)))
 	}
 	mux.Handle("POST /api/v1/tasks/{id}/begin", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.BeginTask)))
 	mux.Handle("POST /api/v1/tasks/{id}/branch", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.ReportTaskBranch)))
-	mux.Handle("POST /api/v1/tasks/{id}/amend", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.AmendTask)))
-	mux.Handle("POST /api/v1/tasks/{id}/rework", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.ReworkTask)))
-	mux.Handle("GET /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetTaskMeta)))
-	mux.Handle("PUT /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.PutTaskMeta)))
+	if !taskForgeOwnsLegacyRoutes(deps) {
+			mux.Handle("POST /api/v1/tasks/{id}/amend", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.AmendTask)))
+		mux.Handle("POST /api/v1/tasks/{id}/rework", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.ReworkTask)))
+		mux.Handle("GET /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetTaskMeta)))
+	}
+	if !taskForgeOwnsLegacyRoutes(deps) {
+		mux.Handle("PUT /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.PutTaskMeta)))
+	}
 
 	// --- Gateway ---
 	mux.Handle("GET /api/v1/gateway/model-probe-policy", mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(http.HandlerFunc(rh.GetModelProbePolicy)))

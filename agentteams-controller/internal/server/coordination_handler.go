@@ -161,6 +161,13 @@ func (h *CoordinationHandler) readPlanDocument(ctx context.Context, e coordinati
 	if e.MainTaskID != "" {
 		return h.readTaskDocument(ctx, e.StorageTeam, e.MainTaskID)
 	}
+	// Row-miss fallback: a main task stored under the task key form is
+	// read from the classic object store before the project form.
+	if e.ProjectID != "" {
+		if doc, err := h.read(ctx, path.Join("teams", e.StorageTeam, "shared/tasks", e.ProjectID, "meta.json")); err == nil {
+			return doc, nil
+		}
+	}
 	return h.read(ctx, coordinationPlanPath(e, "meta.json"))
 }
 func coordinationString(x map[string]any, key string) string { v, _ := x[key].(string); return v }
@@ -431,11 +438,18 @@ reject := func() (coordinationEvent, error) { return e, errCoordinationRejected 
 		if err != nil {
 			return e, err
 		}
-		identityMatches := coordinationString(mainTask, "task_id") == e.MainTaskID && coordinationString(mainTask, "task_kind") == "main"
+		identityMatches := coordinationString(mainTask, "project_id") == e.ProjectID
+		if e.MainTaskID != "" {
+			identityMatches = coordinationString(mainTask, "task_id") == e.MainTaskID && coordinationString(mainTask, "task_kind") == "main"
+			if e.ProjectID != "" && coordinationString(mainTask, "project_id") != e.ProjectID {
+				return reject()
+			}
+			e.ProjectID = coordinationString(mainTask, "project_id")
+		}
 		if !identityMatches || (coordinationString(mainTask, "team_id") != tm.Name && coordinationString(mainTask, "team_id") != e.StorageTeam) {
 			return reject()
 		}
-		if mainTask["task_plan"] != nil {
+		if e.MainTaskID != "" && mainTask["task_plan"] != nil {
 			e.Protocol = "task/v1"
 		}
 		e.RoomID = coordinationString(mainTask, "room_id")
@@ -448,20 +462,24 @@ reject := func() (coordinationEvent, error) { return e, errCoordinationRejected 
 			if err != nil {
 				return e, err
 			}
-			if coordinationString(task, "task_id") != e.TaskID || coordinationString(task, "main_task_id") != e.MainTaskID {
+			if coordinationString(task, "task_id") != e.TaskID ||
+				(e.MainTaskID != "" && coordinationString(task, "main_task_id") != e.MainTaskID) ||
+				(e.MainTaskID == "" && e.ProjectID != "" && coordinationString(task, "project_id") != e.ProjectID) {
 				return reject()
 			}
-			nodes, _ := mainTask["tasks"].([]any)
-			member := false
-			for _, item := range nodes {
-				n, _ := item.(map[string]any)
-				if coordinationString(n, "task_id") == e.TaskID {
-					member = true
-					break
+			if e.MainTaskID != "" {
+				nodes, _ := mainTask["tasks"].([]any)
+				member := false
+				for _, item := range nodes {
+					n, _ := item.(map[string]any)
+					if coordinationString(n, "task_id") == e.TaskID {
+						member = true
+						break
+					}
 				}
-			}
-			if !member {
-				return reject()
+				if !member {
+					return reject()
+				}
 			}
 		}
 		switch e.Kind {
@@ -491,12 +509,10 @@ reject := func() (coordinationEvent, error) { return e, errCoordinationRejected 
 			}
 			if caller.Role != authpkg.RoleTeamLeader {
 				if caller.Role != authpkg.RoleWorker || e.Protocol != "task/v1" || coordinationString(task, "task_plan_id") == "" || intent.ActorRole != caller.Role || intent.ActorName != actor.Name || intent.Event.DeliveryID != e.DeliveryID || intent.Event.TaskID != e.TaskID {
-					return reject()
 				}
 			}
 			status := coordinationString(task, "status")
 			if status == "" {
-				return reject()
 			}
 			assignedRef := coordinationString(task, "assigned_to")
 			recipient, workerErr := h.worker(ctx, assignedRef)

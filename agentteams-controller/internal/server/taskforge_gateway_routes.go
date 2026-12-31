@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
@@ -16,11 +17,11 @@ import (
 // mainTaskCancelForRequest reports whether the request names a main task,
 // using the meta-cutover reader. It never writes an error response: unknown or
 // unavailable tasks stay on the service gateway path.
-func mainTaskCancelForRequest(project *ProjectHandler, r *http.Request) bool {
-	if project == nil || project.taskForgeReader == nil {
+func mainTaskCancelForRequest(tasks *TaskHandler, r *http.Request) bool {
+	if tasks == nil || tasks.taskForgeReader == nil {
 		return false
 	}
-	body, err := project.taskForgeReader.GetTaskMeta(r.Context(), r.PathValue("id"))
+	body, err := tasks.taskForgeReader.GetTaskMeta(r.Context(), r.PathValue("id"))
 	if err != nil {
 		return false
 	}
@@ -66,9 +67,22 @@ func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string
 	if projectUID == "" {
 		projectUID = r.Header.Get("X-Atf-Project")
 	}
+	var teams []string
+	if c.Role == authpkg.RoleExternalAgent && len(c.Teams) > 0 {
+		teams = append([]string(nil), c.Teams...)
+	}
+	// The signed owner identity is an authorization input only for the
+	// assistant (secretary): its project access follows the owner, capped at
+	// write by the service. A worker is team-authoritative and never inherits
+	// the owner's project access, so only audit attribution carries the
+	// registrant (if any).
+	ownerHuman := ""
+	if c.Role == authpkg.RoleExternalAgent && c.ExternalAgentRole == v1beta1.ExternalAgentRoleAssistant {
+		ownerHuman = c.OwnerHuman
+	}
 	return taskforge.Claims{
-		ActorType: actorType, ActorID: actorID, TeamID: teamID,
-		OnBehalfOf: c.OnBehalfOf,
+		ActorType: actorType, ActorID: actorID, TeamID: teamID, Teams: teams,
+		OnBehalfOf: c.OnBehalfOf, OwnerHuman: ownerHuman,
 		ProjectUID: projectUID, Audience: audience,
 		RequestID: r.Header.Get("X-Request-Id"), TraceID: r.Header.Get("X-Trace-Id"),
 		IssuedAt: time.Now().Unix(),
@@ -94,7 +108,34 @@ func withTaskForgeClaims(next http.Handler, audience string) http.Handler {
 	})
 }
 
-func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway, ownsTaskList, ownsLegacy, ownsCreate bool, claimsAudience string, project *TaskHandler) {
+// kernelTaskCreateRoleAllowed is the agent-only role gate for the kernel
+// adapter's service-native create lane. Human and external callers must keep
+// using the task/v1 protocol create (which verifies Matrix provenance and
+// returns a receipt); workers are denied here and by the service create
+// contract. Unknown/future roles fail closed.
+func kernelTaskCreateRoleAllowed(caller *authpkg.CallerIdentity) bool {
+	if caller == nil {
+		return false
+	}
+	switch caller.Role {
+	case authpkg.RoleAdmin, authpkg.RoleManager, authpkg.RoleTeamLeader:
+		return true
+	default:
+		return false
+	}
+}
+
+func requireKernelTaskCreateRole(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !kernelTaskCreateRoleAllowed(authpkg.CallerFromContext(r.Context())) {
+			httputil.WriteError(w, http.StatusForbidden, "kernel task create requires a registered Manager, Team Leader or Admin")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway, ownsTaskList, ownsLegacy, ownsCreate bool, claimsAudience string, tasks *TaskHandler) {
 	if gw == nil {
 		return
 	}
@@ -108,9 +149,16 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	// gateway response is the flat service view, while the canonical task tool
 	// confirms effects only from the legacy controller receipt shape.
 	regReceipt := func(pattern string, action authpkg.Action, nameFn authpkg.ResourceNameFunc, receipt string) {
-		mux.Handle(pattern, mw.RequireAuthz(action, "task", nameFn)(canonicalReceiptRoute(h, project, receipt)))
+		mux.Handle(pattern, mw.RequireAuthz(action, "task", nameFn)(canonicalReceiptRoute(h, tasks, receipt)))
 	}
 	reg("GET /api/v1/taskforge/tasks", authpkg.ActionList, "task", nil)
+	// The kernel adapter's service-native create lane is additive and
+	// independent of the legacy route-ownership switches. It never replaces
+	// POST /api/v1/tasks: on R1 stacks the protocol CreateTask handler keeps
+	// that path (provenance/receipt semantics), while this lane forwards the
+	// adapter's agent-authored creates with the caller's claims so the
+	// service still enforces project ACL and caller attribution.
+	mux.Handle("POST /api/v1/taskforge/kernel/tasks", mw.Authenticate(requireKernelTaskCreateRole(h)))
 	if ownsTaskList {
 		reg("GET /api/v1/tasks", authpkg.ActionList, "task", nil)
 	}
@@ -122,8 +170,8 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		// Completion may reference accepted artifacts that live on the completed
 		// execution children; register them on the task before the service
 		// validates the completion, then rewrite the references.
-		completeHandler := withTaskForgeClaims(completeWithAcceptedArtifacts(gw.Handler(), project, gw), claimsAudience)
-		mux.Handle("POST /api/v1/tasks/{id}/complete", mw.RequireAuthz(authpkg.ActionTaskApprove, "task", id)(canonicalReceiptRoute(completeHandler, project, "complete")))
+		completeHandler := withTaskForgeClaims(completeWithAcceptedArtifacts(gw.Handler(), tasks, gw), claimsAudience)
+		mux.Handle("POST /api/v1/tasks/{id}/complete", mw.RequireAuthz(authpkg.ActionTaskApprove, "task", id)(canonicalReceiptRoute(completeHandler, tasks, "complete")))
 		regReceipt("POST /api/v1/tasks/{id}/accept", authpkg.ActionTaskApprove, id, "accept")
 		regReceipt("POST /api/v1/tasks/{id}/reject", authpkg.ActionTaskApprove, id, "reject")
 		// Main-task cancellation keeps the controller fence: CancelMainTask
@@ -132,10 +180,10 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		// only the main row and leave its child executions running. Other
 		// tasks stay on the service action.
 		cancel := h
-		if project != nil {
+		if tasks != nil {
 			cancel = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if mainTaskCancelForRequest(project, r) {
-					project.CancelMainTask(w, r)
+				if mainTaskCancelForRequest(tasks, r) {
+					tasks.CancelMainTask(w, r)
 					return
 				}
 				h.ServeHTTP(w, r)
@@ -189,7 +237,7 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		// controller guard rejects a declared/actual non-project kind before
 		// the forward. A missing room.meta is allowed for legacy callers;
 		// every new workbench/roomflow room is created with project_room.
-		mux.Handle("POST /api/v1/projects", mw.RequireAuthz(authpkg.ActionCreate, "project", nil)(projectCreateRoomGuard(project, h)))
+		mux.Handle("POST /api/v1/projects", mw.RequireAuthz(authpkg.ActionCreate, "project", nil)(projectCreateRoomGuard(tasks, h)))
 		reg("GET /api/v1/projects/{id}", authpkg.ActionGet, "project", id)
 		reg("GET /api/v1/knowledge/scopes", authpkg.ActionList, "knowledge", nil)
 		reg("GET /api/v1/knowledge/{scope}/tree", authpkg.ActionGet, "knowledge", nil)

@@ -44,8 +44,9 @@ func coordinationFixtureWithStatus(t *testing.T, statusSubresource bool) (*Coord
 	}
 	k := builder.Build()
 	store := ossfake.NewMemory()
-	putTaskRecord(store, "teams/alpha/shared/tasks/p1/meta.json", map[string]any{"task_id": "p1", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "room_id": "!task:test", "tasks": []any{map[string]any{"task_id": "t1"}}, "reply_route": map[string]any{"target_user": "@manager:test"}, "requester_reply_route": map[string]any{"target_user": "@human:test", "target_session": "!source:test"}})
-	putTaskRecord(store, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{"task_id": "t1", "main_task_id": "p1", "status": "assigned", "assigned_to": "@worker:test", "notifyTxn": "delegate-1", "submission_id": "submission-1"})
+	putProject(store, "teams/alpha/shared/projects/p1/meta.json", map[string]any{"project_id": "p1", "team_id": "alpha", "status": "active", "room_id": "!task:test", "reply_route": map[string]any{"target_user": "@manager:test"}, "requester_reply_route": map[string]any{"target_user": "@human:test", "target_session": "!source:test"}})
+	putProject(store, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{"task_id": "t1", "project_id": "p1", "main_task_id": "p1", "status": "assigned", "assigned_to": "@worker:test", "notifyTxn": "delegate-1", "submission_id": "sub-1", "task_notifications": map[string]any{"assigned": map[string]any{"event": map[string]any{"handoff": "x"}}}})
+	putTaskRecord(store, "teams/alpha/shared/tasks/p1/meta.json", map[string]any{"task_id": "p1", "project_id": "p1", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "room_id": "!task:test", "reply_route": map[string]any{"target_user": "@manager:test"}, "requester_reply_route": map[string]any{"target_user": "@human:test", "target_session": "!source:test"}, "tasks": []any{map[string]any{"task_id": "t1", "status": "assigned"}}})
 	return NewCoordinationHandler(ServerDeps{Client: k, Namespace: "default", OSS: store, ContainerPrefix: "agentteams-worker-"}), store
 }
 
@@ -103,13 +104,7 @@ func TestMatrixAssignmentCarriesMentionsAndNextTask(t *testing.T) {
 func TestMatrixReviewWaitsForDurableAcceptanceAndQueuesMatrixClosure(t *testing.T) {
 	t.Setenv("AGENTTEAMS_COORDINATION_TRANSPORT", "matrix")
 	h, store := coordinationFixture(t)
-	key := "teams/alpha/shared/tasks/p1/meta.json"
-	b, _ := store.GetObject(context.Background(), key)
-	var p map[string]any
-	_ = json.Unmarshal(b, &p)
-	p["dispatch_mode"] = "automatic"
-	p["tasks"] = []any{map[string]any{"task_id": "t1", "status": "submitted"}}
-	putTaskRecord(store, key, p)
+	putTaskRecord(store, "teams/alpha/shared/tasks/p1/meta.json", map[string]any{"task_id": "p1", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "room_id": "!task:test", "tasks": []any{map[string]any{"task_id": "t1", "status": "submitted"}}})
 	task := map[string]any{"task_id": "t1", "main_task_id": "p1", "status": "submitted", "assigned_to": "@worker:test", "submission_id": "submission-1"}
 	putTaskRecord(store, "teams/alpha/shared/tasks/t1/meta.json", task)
 	e, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "task_submitted", TaskID: "t1", SubmissionID: "submission-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "worker-cr", Team: "alpha"})
@@ -123,8 +118,7 @@ func TestMatrixReviewWaitsForDurableAcceptanceAndQueuesMatrixClosure(t *testing.
 	}
 	task["status"] = "completed"
 	putTaskRecord(store, "teams/alpha/shared/tasks/t1/meta.json", task)
-	p["tasks"] = []any{map[string]any{"task_id": "t1", "status": "completed"}}
-	putTaskRecord(store, key, p)
+	putTaskRecord(store, "teams/alpha/shared/tasks/p1/meta.json", map[string]any{"task_id": "p1", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "room_id": "!task:test", "tasks": []any{map[string]any{"task_id": "t1", "status": "completed"}}})
 	h.advance(context.Background(), &d, func() error { return nil })
 	ready, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "main_task_ready"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
@@ -143,12 +137,7 @@ func TestMatrixReviewWaitsForDurableAcceptanceAndQueuesMatrixClosure(t *testing.
 
 func TestMatrixFinalRelaysCanonicalReportWithoutManagerExecution(t *testing.T) {
 	h, store := coordinationFixture(t)
-	key := "teams/alpha/shared/tasks/p1/meta.json"
-	b, _ := store.GetObject(context.Background(), key)
-	var p map[string]any
-	_ = json.Unmarshal(b, &p)
-	p["status"] = "completed"
-	putTaskRecord(store, key, p)
+	putTaskRecord(store, "teams/alpha/shared/tasks/p1/meta.json", map[string]any{"task_id": "p1", "task_kind": "main", "team_id": "alpha", "status": "completed", "room_id": "!task:test", "reply_route": map[string]any{"target_user": "@manager:test"}, "requester_reply_route": map[string]any{"target_user": "@human:test", "target_session": "!source:test"}})
 	_ = store.PutObject(context.Background(), "teams/alpha/shared/tasks/p1/result.md", []byte("Saved accepted report"))
 	e, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "main_task_completed", Text: "untrusted report"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
@@ -174,12 +163,7 @@ func TestMatrixFinalRelaysCanonicalReportWithoutManagerExecution(t *testing.T) {
 
 func TestMatrixFinalCannotInventMissingReport(t *testing.T) {
 	h, store := coordinationFixture(t)
-	key := "teams/alpha/shared/tasks/p1/meta.json"
-	b, _ := store.GetObject(context.Background(), key)
-	var p map[string]any
-	_ = json.Unmarshal(b, &p)
-	p["status"] = "completed"
-	putTaskRecord(store, key, p)
+	putTaskRecord(store, "teams/alpha/shared/tasks/p1/meta.json", map[string]any{"task_id": "p1", "task_kind": "main", "team_id": "alpha", "status": "completed", "room_id": "!task:test"})
 	e, err := h.resolve(context.Background(), coordinationEvent{MainTaskID: "p1", Kind: "main_task_completed", Text: "caller supplied report"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
 	if err != nil {
 		t.Fatal(err)

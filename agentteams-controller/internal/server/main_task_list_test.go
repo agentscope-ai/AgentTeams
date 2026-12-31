@@ -61,7 +61,7 @@ func TestMainTaskPlanWritesAndMembershipAreProtected(t *testing.T) {
 	main := []byte(`{"task_id":"main","task_kind":"main","status":"in_progress"}`)
 	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Team: "alpha"}
 	lead := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Team: "alpha"}
-	h := &ProjectHandler{}
+	h := &TaskHandler{}
 	req := httptest.NewRequest("POST", "/api/v1/tasks/main/meta", nil)
 	if h.validateMainTaskAuthority(httptest.NewRecorder(), req, "alpha", nil, main, worker) {
 		t.Fatal("execution Worker created a coordinating plan")

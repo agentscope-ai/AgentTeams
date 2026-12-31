@@ -38,6 +38,9 @@ type TaskHandler struct {
 	runFailures         *lru.Cache
 	taskRooms           *lru.Cache
 	settledTaskMu       sync.Mutex
+	// requireMatrixReady gates task handoff creation on the Team Leader
+	// Harness having reported matrixSyncReady for its current runtime start.
+	requireMatrixReady  bool
 	settledTaskScan     uint64
 	persistKeys         map[string]bool
 	settledTaskVersions map[string]string
@@ -118,6 +121,11 @@ func NewTaskHandler(c client.Client, namespace string, o oss.StorageClient, m ..
 	if len(m) > 0 {
 		h.matrix = m[0]
 	}
+	// The file backend resolves its storage client at call time (h.oss) so
+	// the task-state path and the handler's direct h.oss surface always
+	// address the same store — including fault-injection tests that swap
+	// h.oss after construction. In production h.oss never changes.
+	h.taskState = newLiveFileTaskStateBackend(func() oss.StorageClient { return h.oss })
 	return h
 }
 
@@ -145,10 +153,13 @@ type taskCancellationDecision struct {
 }
 
 func metaKeyFromListResult(prefix, child string) (string, bool) {
-	if !strings.HasSuffix(child, "/") {
-		return "", false
+	if strings.HasSuffix(child, "/") {
+		return prefix + child + "meta.json", true
 	}
-	return prefix + child + "meta.json", true
+	if strings.HasSuffix(child, "/meta.json") {
+		return prefix + child, true
+	}
+	return "", false
 }
 func (h *TaskHandler) checkTaskTeamAccess(caller *authpkg.CallerIdentity, team string, crToEffective map[string]string) error {
 	if caller == nil || (caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleHuman) {

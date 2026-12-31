@@ -10,6 +10,50 @@ import (
 	"time"
 )
 
+func TestMatrixAssignmentReceiptPrecedesWorkerClaim(t *testing.T) {
+	h, store, _, _ := taskPlanFixture(t)
+	event := coordinationEvent{Kind: "task_assigned", ID: "delivery", TaskID: "child"}
+	body, _ := json.Marshal(map[string]any{"status": "assigned", "task_id": "child", "task_plan_id": "plan",
+		"task_notifications": map[string]any{"assigned": taskNotificationIntent{Event: event, EventID: event.ID, Status: "queued"}}})
+	var task map[string]json.RawMessage
+	json.Unmarshal(body, &task)
+	key := coordinationPending + event.ID + ".json"
+	for _, tc := range []struct {
+		receipt string
+		visible bool
+	}{{"", false}, {"$mention", true}} {
+		putTask(store, key, map[string]any{"transport": "matrix", "event": event, "matrix_event_id": tc.receipt})
+		if h.recovery.assignmentVisible(t.Context(), task) != tc.visible {
+			t.Fatalf("unexpected visibility for %q", tc.receipt)
+		}
+	}
+}
+
+func TestContinuationAcceptsSavedReplyWithoutExtraNotice(t *testing.T) {
+	h, _, _, _ := taskPlanFixture(t)
+	e := coordinationEvent{Protocol: "task/v1", Kind: "task_assigned", ActorRole: authpkg.RoleTeamLeader, MainTaskID: "main", Actor: "@lead:test", ActorName: "lead-cr", RoomID: "!planned:test"}
+	child := map[string]any{"continuation_id": "round", "continuation_run": "turn"}
+	mx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			t.Error("duplicate continuation notice")
+		}
+		w.Write([]byte(`{"chunk":[{"type":"m.room.message","sender":"@lead:test","event_id":"$reply","content":{"msgtype":"m.text","org.agentteams.progress_only":true,"org.agentteams.run_id":"turn","org.agentteams.reply_txn":"matrix-reply:txn","m.relates_to":{"m.in_reply_to":{"event_id":"$source"}}}}]}`))
+	}))
+	defer mx.Close()
+	h.coordination.deps.MatrixConfig.ServerURL = mx.URL
+	if !h.coordination.continuationAnnounced(t.Context(), e, nil, child, time.Now()) {
+		t.Fatal("durable reply ignored")
+	}
+	child["continuation_run"] = "different"
+	if !h.coordination.continuationAnnounced(t.Context(), e, nil, child, time.Now().Add(-time.Minute)) {
+		t.Fatal("missing timeout fallback")
+	}
+	e.Kind, e.Recipient, e.RecipientRuntime = "main_task_ready", e.Actor, "codex"
+	if (coordinationDelivery{}).notificationEventType(e) != "org.agentteams.coordination" {
+		t.Fatal("unexpected visible self-mention")
+	}
+}
+
 func TestContinuationFollowsLeaderReply(t *testing.T) {
 	h, _, _, _ := taskPlanFixture(t)
 	e := coordinationEvent{Kind: "task_assigned", ActorRole: authpkg.RoleTeamLeader, MainTaskID: "main", Actor: "@lead:test", ActorName: "lead-cr", RoomID: "!planned:test", RecipientName: "writer", TaskID: "child", ID: "delivery"}

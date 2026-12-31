@@ -799,7 +799,8 @@ func supportsInternalTaskWake(runtime string) bool {
 
 func (d coordinationDelivery) notificationEventType(e coordinationEvent) string {
 	// A previous dispatch already notified the room. Only wake the restarted recipient.
-	if (d.Replays > 0 || e.Kind == "task_persist") && e.Protocol == "task/v1" && supportsInternalTaskWake(e.RecipientRuntime) {
+	selfCheck := e.Kind == "main_task_ready" && e.Actor != "" && e.Actor == e.Recipient
+	if (d.Replays > 0 || e.Kind == "task_persist" || selfCheck) && e.Protocol == "task/v1" && supportsInternalTaskWake(e.RecipientRuntime) {
 		return "org.agentteams.coordination"
 	}
 	return "m.room.message"
@@ -920,13 +921,20 @@ func (h *CoordinationHandler) continuationAnnounced(ctx context.Context, e coord
 	if run != "" {
 		for _, event := range h.recentTaskMessages(ctx, e.RoomID, e.ActorRole, e.ActorName, e.Actor) {
 			c := event.Content
-			if event.Sender == e.Actor && event.Type == "m.room.message" && strings.HasPrefix(event.ID, "$") && c.Msg == "m.text" && !c.Progress && c.Run == run {
+			// Coordination replies suppress agent fan-out via progress_only even
+			// on the final message. Only the durable reply has a transaction.
+			final := !c.Streaming && (!c.Progress || (strings.HasPrefix(c.ReplyTxn, "matrix-reply:") && strings.HasPrefix(c.Relation.Reply.ID, "$")))
+			if event.Sender == e.Actor && event.Type == "m.room.message" && strings.HasPrefix(event.ID, "$") && c.Msg == "m.text" && final && c.Run == run {
 				return true
 			}
 		}
 		if time.Since(created) < 30*time.Second {
 			return false
 		}
+	}
+	// The immediately following directed assignment is the fallback notice.
+	if e.Protocol == "task/v1" {
+		return true
 	}
 	text := "已安排续派「" + coordinationTaskTitle(e, main) + "」，由 " + e.RecipientName + " 继续处理。"
 	_, err := h.sendMatrixContent(ctx, e.ActorRole, e.ActorName, e.RoomID, "continuation-"+e.ID, taskBusinessText(text, ""), true)

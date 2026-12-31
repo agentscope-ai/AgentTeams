@@ -68,6 +68,17 @@ type Config struct {
 	// ServiceURL is the agentteams-service root used for observation
 	// writeback. Empty disables the status pusher.
 	ServiceURL string
+	// ReMeServiceURL is the agentteams-service root used only by the
+	// controller-side ReMe replay injection (doc 10 §5.3). Kept separate
+	// from ServiceURL: setting ServiceURL switches the unified-entry /api
+	// route to the service, which changes gateway routing for every API
+	// route the service does not serve itself.
+	ReMeServiceURL string
+	// ReMeAutoProvision makes worker creation provision a platform ReMe
+	// agent row for DSH workers that have none (doc 10 §5.3). Default
+	// false: only agents explicitly declared "this agent uses central
+	// ReMe" (an existing row) get wired.
+	ReMeAutoProvision bool
 	// ServiceManagerCutover routes the public Manager CRUD/read endpoints
 	// through the agentteams-service API. The controller keeps its auth
 	// middleware and other Manager operational endpoints. Off by default so
@@ -155,6 +166,7 @@ type Config struct {
 	TaskForgeDualWriteRequired bool
 	// TaskForgeStopMetaWrites freezes task meta commits (stop window,).
 	TaskForgeStopMetaWrites bool
+	TaskDispatchRequireMatrixReady bool
 	// AuditDenyEnabled installs the controller authorization-deny audit hook
 	// (audit action "authz_deny"). Off by default: denials keep their existing
 	// 403 response and no audit write happens unless explicitly enabled.

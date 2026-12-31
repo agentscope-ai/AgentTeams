@@ -43,6 +43,59 @@ type TaskHandler struct {
 	settledTaskVersions map[string]string
 }
 
+// readTaskVersioned reads a task meta document through the task-state
+// backend when wired, falling back to the object store otherwise.
+func (h *TaskHandler) readTaskVersioned(ctx context.Context, key string) ([]byte, string, error) {
+	if h.taskState != nil {
+		return h.taskState.ReadTask(ctx, key)
+	}
+	data, err := h.oss.GetObject(ctx, key)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, contentETag(data), nil
+}
+
+// commitTaskMetaVersioned commits a task meta document with a strict
+// conditional write through the task-state backend when wired, falling
+// back to the object store's strict write otherwise.
+func (h *TaskHandler) commitTaskMetaVersioned(ctx context.Context, key string, next []byte, expectedVersion string) (string, error) {
+	if h.taskState != nil {
+		return h.taskState.CommitTaskMeta(ctx, key, next, expectedVersion)
+	}
+	strict, ok := h.oss.(conditionalWriter)
+	if !ok {
+		return "", oss.ErrConditionalUnsupported
+	}
+	if err := strict.PutObjectIfMatchStrict(ctx, key, next, expectedVersion); err != nil {
+		if errors.Is(err, oss.ErrPreconditionFailed) {
+			return "", ErrTaskVersionConflict
+		}
+		return "", err
+	}
+	return contentETag(next), nil
+}
+
+// createTaskMetaVersioned creates a task meta document with strict
+// create-if-absent semantics through the task-state backend when wired,
+// falling back to the object store otherwise.
+func (h *TaskHandler) createTaskMetaVersioned(ctx context.Context, key string, next []byte) (string, error) {
+	if h.taskState != nil {
+		return h.taskState.CreateTaskMeta(ctx, key, next)
+	}
+	create, ok := h.oss.(createIfAbsentWriter)
+	if !ok {
+		return "", oss.ErrConditionalUnsupported
+	}
+	if err := create.PutObjectIfNoneMatchStrict(ctx, key, next); err != nil {
+		if errors.Is(err, oss.ErrPreconditionFailed) {
+			return "", ErrTaskVersionConflict
+		}
+		return "", err
+	}
+	return contentETag(next), nil
+}
+
 // SetTaskForgeReader installs the Meta-cutover reader (nil disables
 // it). claimsAudience scopes the v1 claims derived from the caller.
 func (h *TaskHandler) SetTaskForgeReader(r TaskForgeReader, claimsAudience string) {

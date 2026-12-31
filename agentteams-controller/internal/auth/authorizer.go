@@ -257,14 +257,6 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 		} // Handler filters the accessible storage prefixes.
 		return deny(caller, req)
 
-	case "project-read":
-		// Legacy project-scoped read routes: the handler asks the service
-		// project ACL with the caller's real claims. This layer only carries
-		// the read action; project writes stay on the "project" matrix above.
-		if req.Action == ActionGet {
-			return nil
-		}
-		return deny(caller, req)
 
 	case "project-read":
 		// Legacy project-scoped read routes: the handler asks the service
@@ -486,14 +478,6 @@ func (a *Authorizer) authorizeTeamLeader(caller *CallerIdentity, req AuthzReques
 		} // Handler filters the accessible storage prefixes.
 		return deny(caller, req)
 
-	case "project-read":
-		// Legacy project-scoped read routes: the handler's service project ACL
-		// gate is authoritative. Keep the controller-side role/team boundary
-		// (a team-less leader cannot pass requireSameTeam).
-		if req.Action == ActionGet {
-			return a.requireSameTeam(caller, req)
-		}
-		return deny(caller, req)
 
 	case "project-read":
 		// Legacy project-scoped read routes: the handler's service project ACL

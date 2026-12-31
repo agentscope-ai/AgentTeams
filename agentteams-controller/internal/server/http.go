@@ -99,7 +99,6 @@ type ServerDeps struct {
 	// ServiceModelAccessTableCutover forwards ModelAccessTable CRUD/read to
 	// the service API.
 	ServiceModelAccessTableCutover bool
-	InternalToken string
 	// ReMeServiceURL + InternalToken together (plus a usable object store)
 	// enable the creation-time ReMe replay injection (doc 10 §5.3):
 	// CreateWorker merges the reme-memory loader entry into the worker's
@@ -170,6 +169,7 @@ type ServerDeps struct {
 	TaskForgeDualWriteRequired bool
 	// TaskForgeStopMetaWrites freezes project and task meta writes .
 	TaskForgeStopMetaWrites bool
+	TaskDispatchRequireMatrixReady bool
 	// TaskForgeRoutesCutover moves project/task business routes to the task
 	// module (cutover).
 	TaskForgeRoutesCutover bool

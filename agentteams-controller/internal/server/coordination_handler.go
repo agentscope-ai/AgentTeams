@@ -124,7 +124,6 @@ func (h *CoordinationHandler) readTaskDocument(ctx context.Context, storageTeam,
 	key := path.Join("teams", storageTeam, "shared/tasks", taskID, "meta.json")
 	if h.deps.TaskStateBackend != nil {
 		data, _, err := h.deps.TaskStateBackend.ReadTask(ctx, key)
-		println("DEBUG readTaskDocument key=", key, "err=", fmt.Sprint(err))
 		switch {
 		case err == nil:
 			var doc map[string]any
@@ -262,7 +261,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 	}
 	e.Protocol = ""   // Rebuild protocol authority from registered tasks, never caller input.
 	e.Artifacts = nil // Final file authority is rebuilt from the completed Task snapshot.
-	reject := func() (coordinationEvent, error) { return e, errCoordinationRejected }
+reject := func() (coordinationEvent, error) { return e, errCoordinationRejected }
 	if caller == nil || (caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleWorker) {
 		return reject()
 	}
@@ -363,7 +362,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		}
 		fence = e.OriginEventID + "\x00" + e.Recipient
 	} else {
-		if caller.Role == authpkg.RoleManager || !coordinationSafeID.MatchString(e.MainTaskID) || (e.TaskID != "" && !coordinationSafeID.MatchString(e.TaskID)) {
+		if caller.Role == authpkg.RoleManager || (e.ProjectID == "" && e.MainTaskID == "") || (e.ProjectID != "" && !coordinationSafeID.MatchString(e.ProjectID)) || (e.MainTaskID != "" && !coordinationSafeID.MatchString(e.MainTaskID)) || (e.TaskID != "" && !coordinationSafeID.MatchString(e.TaskID)) {
 			return reject()
 		}
 		actor, err := h.worker(ctx, caller.Username)
@@ -406,7 +405,6 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		var task map[string]any
 		if e.TaskID != "" {
 			task, err = h.readTaskDocument(ctx, e.StorageTeam, e.TaskID)
-			println("DEBUG assigned readTaskDocument err=", fmt.Sprint(err), "task=", fmt.Sprint(task))
 			if err != nil {
 				return e, err
 			}

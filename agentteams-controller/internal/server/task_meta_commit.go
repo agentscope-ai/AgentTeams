@@ -419,7 +419,7 @@ func (h *TaskHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 	}
 	statusCanonical := !bodyStatusPresent || canonicalTaskStatus(bodyStatus)
 
-	current, _, readErr := h.taskState.ReadTask(r.Context(), key)
+	current, _, readErr := h.readTaskVersioned(r.Context(), key)
 	switch {
 	case readErr == nil:
 	case errors.Is(readErr, os.ErrNotExist):
@@ -526,7 +526,7 @@ func (h *TaskHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 	// project meta commit: a backend whose If-Match can degrade to
 	// compare-then-put — or that does not implement it — is rejected with
 	// 503, never an unconditional write.
-	newVersion, err := h.taskState.CommitTaskMeta(r.Context(), key, body, ifMatch)
+	newVersion, err := h.commitTaskMetaVersioned(r.Context(), key, body, ifMatch)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrTaskVersionConflict):
@@ -657,7 +657,7 @@ func (h *TaskHandler) putTaskMetaCreateIfAbsent(
 	// The unified exit is the STRICT create-if-absent write, exactly like
 	// the update path's strict If-Match write: a backend without it is
 	// rejected with 503, never a check-then-create.
-	newVersion, err := h.taskState.CreateTaskMeta(ctx, key, body)
+	newVersion, err := h.createTaskMetaVersioned(ctx, key, body)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrTaskVersionConflict):

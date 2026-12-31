@@ -202,7 +202,7 @@ func TestTaskPlanStoresWholeDAGAndDispatchesOnlyReadyNodes(t *testing.T) {
 		t.Fatalf("retry duplicated room or plan: %d %s rooms=%d", retry.Code, retry.Body.String(), mx.creates)
 	}
 	for _, room := range mx.rooms {
-		if room.Name != "TASK：main" {
+		if room.Name != "任务：Original title · main" {
 			t.Fatalf("task room lost its visible task identity: %s", room.Name)
 		}
 	}

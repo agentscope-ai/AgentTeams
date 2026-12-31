@@ -1714,7 +1714,7 @@ func TestPutTaskMeta_FirstTimeMainTaskBinding(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h := newTaskTestHandler(t, store, team("alpha-team"))
 	owner := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
 	stranger := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-test", Team: "alpha-team"}
 	manager := &authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "manager", Team: "alpha-team"}

@@ -312,3 +312,20 @@ func TestRuntimeHandoffSourceLostRequiresBackendExitOnly(t *testing.T) {
 		t.Fatalf("verified exit was not enough to stop: %+v %v", state, err)
 	}
 }
+
+func TestHandoffRotatedAccountImage(t *testing.T) {
+	op := &service.WorkerHandoff{TargetRuntime: backend.RuntimeChatGPT, TargetImage: "old-image"}
+	if got := handoffCreateImage("k8s", "", op); got != "" {
+		t.Fatalf("stale default sent to account backend: %q", got)
+	}
+	if got := handoffCreateImage("k8s", "old-image", op); got != "old-image" {
+		t.Fatal("explicit image lost")
+	}
+	if got := handoffCreateImage("docker", "", op); got != "old-image" {
+		t.Fatal("Docker image changed")
+	}
+	op.TargetRuntime = backend.RuntimeCodex
+	if got := handoffCreateImage("k8s", "", op); got != "old-image" {
+		t.Fatal("gateway image changed")
+	}
+}

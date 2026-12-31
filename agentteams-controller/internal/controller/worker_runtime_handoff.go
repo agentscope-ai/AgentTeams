@@ -192,6 +192,16 @@ func (r *WorkerReconciler) applyHandoffTargetSpec(ctx context.Context, w *v1beta
 	return r.Patch(ctx, w, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 }
 
+// A pending switch may outlive a rotation of the trusted account image.
+// Leave the default unset so the backend validates and selects its current
+// image. An explicit image remains pinned and is subject to both checks.
+func handoffCreateImage(kind, explicit string, op *service.WorkerHandoff) string {
+	if kind == "k8s" && explicit == "" && backend.IsSubscription(op.TargetRuntime) {
+		return ""
+	}
+	return op.TargetImage
+}
+
 // Never call the ordinary spec-change deletion path on the newly created
 // target. Adopt a surviving Create only when its handoff label matches.
 func (r *WorkerReconciler) reconcileHandoffTarget(ctx context.Context, w *v1beta1.Worker, d MemberDeps, m MemberContext, state *MemberState, op *service.WorkerHandoff, etag string) (reconcile.Result, error) {
@@ -219,7 +229,7 @@ func (r *WorkerReconciler) reconcileHandoffTarget(ctx context.Context, w *v1beta
 				return wait, nil
 			}
 		}
-		m.Spec.Image = op.TargetImage
+		m.Spec.Image = handoffCreateImage(wb.Name(), w.Spec.Image, op)
 		m.PodLabels = maps.Clone(m.PodLabels)
 		if m.PodLabels == nil {
 			m.PodLabels = make(map[string]string)

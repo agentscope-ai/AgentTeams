@@ -75,6 +75,17 @@ func TestMainTaskSessionUsesItsTeamScopedReceipt(t *testing.T) {
 	}
 }
 
+func TestHumanFeedbackAssignmentMentionsNextVersion(t *testing.T) {
+	e := coordinationEvent{Kind: "task_assigned", ActorRole: authpkg.RoleTeamLeader, TaskID: "v2", Recipient: "@arch:test"}
+	node := map[string]any{"task_id": "v2", "revision_of": "v1", "decision_class": "r1", "title": "方案"}
+	p := map[string]any{"tasks": []any{node}, "task_attempts": map[string]any{"v1": map[string]any{}, "other": map[string]any{}}}
+	content := coordinationMatrixAssignment(e, p)
+	if content["body"] != "@arch:test 请根据刚才的补充修改「方案」，发第 2 版到群里。" ||
+		coordinationMap(content, "m.mentions")["user_ids"].([]string)[0] != e.Recipient {
+		t.Fatalf("missing revision handoff: %v", content)
+	}
+}
+
 func TestMatrixAssignmentCarriesMentionsAndNextTask(t *testing.T) {
 	e := coordinationEvent{MainTaskID: "p1", Kind: "task_assigned", TaskID: "dev", DeliveryID: "d1", Recipient: "@worker:test", Actor: "@lead:test", RoomID: "!task:test"}
 	p := map[string]any{"tasks": []any{map[string]any{"task_id": "analysis", "title": "需求分析"}, map[string]any{"task_id": "dev", "title": "开发 <CSV>", "depends_on": []any{"analysis"}}}}

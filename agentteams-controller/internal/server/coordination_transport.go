@@ -405,8 +405,10 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				d.Status, d.Error = "completed", ""
 				return
 			}
-			if !h.continuationAnnounced(ctx, e, p, t, d.Created) {
-				return
+			// A plan update and its mentions share one publishing order, even
+			// when the outbox runs before the next room-update retry scan.
+			if e.Kind == "task_assigned" && h.taskNotifications != nil && d.Replays == 0 {
+				h.taskNotifications.publishPlanMessages(ctx, coordinationPlanPath(e, "meta.json"), p)
 			}
 			// Matrix transaction IDs make an uncertain send safe to retry.
 			// The wire payload carries only the receipt pointer; the full
@@ -690,6 +692,9 @@ func coordinationMatrixAssignment(e coordinationEvent, p map[string]any) map[str
 		}
 		if coordinationString(n, "revision_of") != "" && e.ActorRole == authpkg.RoleTeamLeader {
 			caption = "请按审核意见修改「" + title + "」。"
+			if n["decision_class"] == "r1" || n["decisionClass"] == "r1" {
+				caption = fmt.Sprintf("请根据刚才的补充修改「%s」，发第 %d 版到群里。", title, taskRevisionRound(p, n))
+			}
 		} else if lenAny(n["depends_on"]) > 0 {
 			caption = "接下来请你负责「" + title + "」。"
 		}
@@ -796,7 +801,8 @@ func supportsInternalTaskWake(runtime string) bool {
 
 func (d coordinationDelivery) notificationEventType(e coordinationEvent) string {
 	// A previous dispatch already notified the room. Only wake the restarted recipient.
-	if (d.Replays > 0 || e.Kind == "task_persist") && e.Protocol == "task/v1" && supportsInternalTaskWake(e.RecipientRuntime) {
+	selfCheck := e.Kind == "main_task_ready" && e.Actor != "" && e.Actor == e.Recipient
+	if (d.Replays > 0 || e.Kind == "task_persist" || selfCheck) && e.Protocol == "task/v1" && supportsInternalTaskWake(e.RecipientRuntime) {
 		return "org.agentteams.coordination"
 	}
 	return "m.room.message"
@@ -900,32 +906,4 @@ func (h *CoordinationHandler) projectApprovals(ctx context.Context, e coordinati
 			d.Approvals[id] = status
 		}
 	}
-}
-
-// A correction can be queued while the Leader is still composing its room
-// reply. Wait for the actual business message, never a streaming preview.
-// Unattended continuations and missing replies use a stable Matrix transaction.
-func (h *CoordinationHandler) continuationAnnounced(ctx context.Context, e coordinationEvent, main, child map[string]any, created time.Time) bool {
-	round := coordinationString(child, "continuation_id")
-	if e.Kind != "task_assigned" || e.ActorRole != authpkg.RoleTeamLeader || e.MainTaskID == "" || round == "" {
-		return true
-	}
-	run := coordinationString(coordinationMap(coordinationMap(main, "task_plan_amendments"), round), "run_id")
-	if run == "" {
-		run = coordinationString(child, "continuation_run")
-	}
-	if run != "" {
-		for _, event := range h.recentTaskMessages(ctx, e.RoomID, e.ActorRole, e.ActorName, e.Actor) {
-			c := event.Content
-			if event.Sender == e.Actor && event.Type == "m.room.message" && strings.HasPrefix(event.ID, "$") && c.Msg == "m.text" && !c.Progress && c.Run == run {
-				return true
-			}
-		}
-		if time.Since(created) < 30*time.Second {
-			return false
-		}
-	}
-	text := "已安排续派「" + coordinationTaskTitle(e, main) + "」，由 " + e.RecipientName + " 继续处理。"
-	_, err := h.sendMatrixContent(ctx, e.ActorRole, e.ActorName, e.RoomID, "continuation-"+e.ID, taskBusinessText(text, ""), true)
-	return err == nil
 }

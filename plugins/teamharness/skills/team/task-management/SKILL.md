@@ -318,7 +318,11 @@ and statuses. Preserve the main Task, approvals and completed work.
   For reassignment or restructuring before submission use `replacementNodes`
   after resolving in-flight effects. Follow the replacements.
 - Append missing work on the main ID with `spec` and `replacementNodes`,
-  including at final acceptance or after completion. Use fresh local IDs and
+  including at final acceptance or after completion. Write `note` as a short
+  reply to the Human explaining what you understood and what changes next.
+  The room publishes it once before the individual mentions. Keep private
+  implementation details in `spec` and do not repeat the announcement.
+  Use fresh local IDs and
   local dependencies only. Only here can each node select completed execution IDs
   in `acceptedInputIds` for frozen inputs. `[]` selects none. Omission inherits
   all on entries and none elsewhere. These inputs add no edges. Rework makes

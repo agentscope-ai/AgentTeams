@@ -60,10 +60,10 @@ func (h *TaskHandler) publishTaskRoomUpdate(ctx context.Context, key string, mai
 	return false
 }
 
-func (h *TaskHandler) publishTaskOverview(ctx context.Context, key string, main map[string]any, plan taskPlan) {
-	h.publishTaskRoomUpdate(ctx, key, main, taskRoomUpdate{
-		actor: plan.ActorName, txn: "task-plan-overview:" + plan.ID,
-		content: taskBusinessText(plan.Request.Overview, plan.RunID),
+func (h *TaskHandler) publishTaskOverview(ctx context.Context, key string, main, plan map[string]any, overview string) bool {
+	return h.publishTaskRoomUpdate(ctx, key, main, taskRoomUpdate{
+		actor: coordinationString(plan, "actor_name"), txn: "task-plan-overview:" + coordinationString(plan, "id"),
+		content: taskBusinessText(overview, coordinationString(plan, "run_id")),
 		acknowledge: func(saved map[string]any, event string) bool {
 			if coordinationString(saved, "overview_event_id") != "" {
 				return false
@@ -98,5 +98,46 @@ func (h *TaskHandler) publishTaskReview(ctx context.Context, key string, main, c
 	})
 	if sent {
 		delete(pending, id)
+	}
+}
+
+// Publish plan changes in commit order using the same retry mechanism as
+// the initial overview. Only the announcement is retried on a lost response.
+func (h *TaskHandler) publishPlanMessages(ctx context.Context, key string, main map[string]any) {
+	saved := coordinationMap(main, "task_plan")
+	overview := coordinationString(coordinationMap(saved, "request"), "overview")
+	actor := coordinationString(saved, "actor_name")
+	if overview != "" && coordinationString(saved, "overview_event_id") == "" {
+		if !h.publishTaskOverview(ctx, key, main, saved, overview) {
+			return
+		}
+	}
+	rounds, _ := saved["pending_amendments"].([]any)
+	for _, raw := range rounds {
+		round, _ := raw.(string)
+		change := coordinationMap(coordinationMap(main, "task_plan_amendments"), round)
+		note := coordinationString(change, "note")
+		if note == "" {
+			return
+		}
+		sent := h.publishTaskRoomUpdate(ctx, key, main, taskRoomUpdate{
+			actor: actor, txn: "task-amendment:" + round,
+			content: taskBusinessText(note, coordinationString(change, "run_id")),
+			acknowledge: func(saved map[string]any, _ string) bool {
+				pending, _ := saved["pending_amendments"].([]any)
+				if len(pending) == 0 || pending[0] != round {
+					return false
+				}
+				if len(pending) == 1 {
+					delete(saved, "pending_amendments")
+				} else {
+					saved["pending_amendments"] = pending[1:]
+				}
+				return true
+			},
+		})
+		if !sent {
+			return
+		}
 	}
 }

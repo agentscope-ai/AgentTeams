@@ -270,7 +270,7 @@ func TestLeaderAcceptanceDoesNotPublishStageFiles(t *testing.T) {
 			t.Errorf("unexpected file or upload: %s", r.URL)
 		}
 		switch {
-		case strings.Contains(r.URL.Path, "/rooms/!task:test/send/m.room.message/"):
+		case strings.Contains(r.URL.Path, "/rooms/!task:test/send/org.agentteams.coordination/"):
 			notices++
 			_, _ = w.Write([]byte(`{"event_id":"$ready"}`))
 		case strings.Contains(r.URL.Path, "/rooms/!source:test/send/m.room.message/") && body["msgtype"] == "m.text" && body["body"] == "All checks passed":

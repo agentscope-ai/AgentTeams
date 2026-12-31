@@ -65,9 +65,6 @@ func NewTaskHandler(c client.Client, namespace string, o oss.StorageClient, m ..
 	if len(m) > 0 {
 		h.matrix = m[0]
 	}
-	if backend, err := NewTaskStateBackend("file", o, nil); err == nil {
-		h.taskState = backend
-	}
 	return h
 }
 

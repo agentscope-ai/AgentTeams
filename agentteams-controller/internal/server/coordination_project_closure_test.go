@@ -24,17 +24,18 @@ func TestProjectRoomID(t *testing.T) {
 
 func TestExplicitProjectMainOnlyReady(t *testing.T) {
 	p := map[string]any{
-		"status": "active",
+		"task_kind": "main",
+		"status":    "in_progress",
 		"tasks": []any{
 			map[string]any{"task_id": "main-1", "status": "completed"},
 		},
 	}
 	if !coordinationReady(p) {
-		t.Fatal("main-only completed project should be ready")
+		t.Fatal("main-only completed task should be ready")
 	}
 	p["tasks"] = []any{map[string]any{"task_id": "main-1", "status": "in_progress"}}
 	if coordinationReady(p) {
-		t.Fatal("in-progress main-only project must not be ready")
+		t.Fatal("in-progress main-only task must not be ready")
 	}
 }
 

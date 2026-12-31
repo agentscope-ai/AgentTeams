@@ -383,39 +383,6 @@ func (h *TaskRecoveryHandler) leaderCheck(ctx context.Context, key string, task 
 	return nil
 }
 
-// A polling Worker can discover a new assignment while its Matrix mention
-// is still queued behind the Leader's reply. Use the outbox receipt for both
-// discovery and direct claims. Existing executions keep their recovery path.
-func (h *TaskRecoveryHandler) assignmentVisible(ctx context.Context, task map[string]json.RawMessage) bool {
-	if string(task["status"]) != `"assigned"` || len(task["task_notifications"]) == 0 || len(task["task_plan_id"]) == 0 {
-		return true
-	}
-	var intents map[string]taskNotificationIntent
-	if json.Unmarshal(task["task_notifications"], &intents) != nil {
-		return false
-	}
-	intent, ok := intents["assigned"]
-	if !ok || intent.Status == "delivered" {
-		return true
-	}
-	if intent.Status != "queued" || !isSafeTaskID(intent.EventID) {
-		return false
-	}
-	for _, prefix := range []string{coordinationPending, coordinationDone} {
-		data, err := h.tasks.oss.GetObject(ctx, prefix+intent.EventID+".json")
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		var d coordinationDelivery
-		if err != nil || json.Unmarshal(data, &d) != nil || d.Event.ID != intent.EventID ||
-			d.Event.Kind != "task_assigned" || d.Event.TaskID != intent.Event.TaskID {
-			return false
-		}
-		return d.Transport != "matrix" || strings.HasPrefix(d.MatrixEventID, "$")
-	}
-	return false
-}
-
 func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg.CallerIdentity, checks *[]leaderTaskCheck, targetID, targetTeam string) ([]taskRecoveryItem, error) {
 	prefixes, aliases, err := h.tasks.taskMetaPrefixes(ctx)
 	if err != nil {
@@ -468,7 +435,7 @@ func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg
 					*checks = append(*checks, *check)
 				}
 			}
-			if !recoveryStatus(task) || !taskAssignedTo(task, owners...) || !h.assignmentVisible(ctx, task) {
+			if !recoveryStatus(task) || !taskAssignedTo(task, owners...) {
 				continue
 			}
 			superseded, err := h.tasks.checkTaskExecution(ctx, key, task, requiresActiveTask(task))
@@ -562,10 +529,6 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		return
 	}
 	starting := (input.Action == "claim" || input.Action == "resume_interrupted") && requiresActiveTask(task)
-	if starting && !h.assignmentVisible(r.Context(), task) {
-		writeError(w, 409, "waiting for assignment delivery")
-		return
-	}
 	if superseded, err := h.tasks.checkTaskExecution(r.Context(), key, task, starting); errors.Is(err, errMainPaused) {
 		writeError(w, 409, err.Error())
 		return

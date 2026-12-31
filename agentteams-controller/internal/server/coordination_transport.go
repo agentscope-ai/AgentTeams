@@ -908,7 +908,7 @@ func (h *CoordinationHandler) projectApprovals(ctx context.Context, e coordinati
 
 // A correction can be queued while the Leader is still composing its room
 // reply. Wait for the actual business message, never a streaming preview.
-// Unattended continuations and missing replies use a stable Matrix transaction.
+// On timeout the directed assignment itself is the only visible notification.
 func (h *CoordinationHandler) continuationAnnounced(ctx context.Context, e coordinationEvent, main, child map[string]any, created time.Time) bool {
 	round := coordinationString(child, "continuation_id")
 	if e.Kind != "task_assigned" || e.ActorRole != authpkg.RoleTeamLeader || e.MainTaskID == "" || round == "" {
@@ -932,11 +932,5 @@ func (h *CoordinationHandler) continuationAnnounced(ctx context.Context, e coord
 			return false
 		}
 	}
-	// The immediately following directed assignment is the fallback notice.
-	if e.Protocol == "task/v1" {
-		return true
-	}
-	text := "已安排续派「" + coordinationTaskTitle(e, main) + "」，由 " + e.RecipientName + " 继续处理。"
-	_, err := h.sendMatrixContent(ctx, e.ActorRole, e.ActorName, e.RoomID, "continuation-"+e.ID, taskBusinessText(text, ""), true)
-	return err == nil
+	return true
 }

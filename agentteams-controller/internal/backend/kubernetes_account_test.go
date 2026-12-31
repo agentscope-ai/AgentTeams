@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
@@ -388,6 +389,19 @@ func TestK8sCodexAuthenticationSwitch(t *testing.T) {
 		r.Runtime, r.Subscription = pair[0], pair[1]
 		if _, err := k.Create(ctx, r); err == nil {
 			t.Fatalf("accepted invalid or mismatched identity %v", pair)
+		}
+	}
+}
+
+func TestK8sAccountSetupErrors(t *testing.T) {
+	for _, tc := range []struct{ image, class, size, want string }{
+		{"", "private", "1Gi", "Harness image"},
+		{"trusted", "  ", "1Gi", "AGENTTEAMS_K8S_ACCOUNT_STORAGE_CLASS"},
+		{"trusted", "private", "0Gi", "AGENTTEAMS_K8S_ACCOUNT_SIZE"},
+	} {
+		k := &K8sBackend{config: K8sConfig{CodexWorkerImage: tc.image, AccountStorageClass: tc.class, AccountSize: tc.size}}
+		if err := k.validateAccountImage(RuntimeChatGPT, ""); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("want %q, got %v", tc.want, err)
 		}
 	}
 }

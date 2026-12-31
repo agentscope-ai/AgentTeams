@@ -110,3 +110,47 @@ func TestSubscriptionImageChange(t *testing.T) {
 	}
 	call("PUT", `{"runtime":"codex","model":"gateway-model"}`, 200)
 }
+
+func TestK8sWorkerSubscriptionStorage(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		scheme := newServerTestScheme(t)
+		const image = "trusted/codex:release"
+		member := &v1.Worker{}
+		member.Namespace, member.Name = "default", "leader"
+		member.Spec.Runtime, member.Spec.Image, member.Spec.Model = "codex", image, "gateway-model"
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(member).Build()
+		key := client.ObjectKeyFromObject(member)
+		if err := c.Get(t.Context(), key, member); err != nil {
+			t.Fatal(err)
+		}
+		rv := member.ResourceVersion
+		update := func(class string) *httptest.ResponseRecorder {
+			cfg := backend.K8sConfig{Namespace: member.Namespace, CodexWorkerImage: image, AccountStorageClass: class, AccountSize: "1Gi"}
+			k := backend.NewK8sBackendWithClient(nil, cfg, "", scheme)
+			h := NewResourceHandler(c, member.Namespace, backend.NewRegistry([]backend.WorkerBackend{k}), "", nil)
+			fields := `"runtime":"codex","subscription":"chatgpt"`
+			if explicit {
+				fields += `,"image":"` + image + `"`
+			}
+			req := httptest.NewRequest("PUT", "/", strings.NewReader("{"+fields+"}"))
+			req.SetPathValue("name", member.Name)
+			rec := httptest.NewRecorder()
+			h.UpdateWorker(rec, req)
+			if err := c.Get(t.Context(), key, member); err != nil {
+				t.Fatal(err)
+			}
+			return rec
+		}
+		rec := update("")
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "AGENTTEAMS_K8S_ACCOUNT_STORAGE_CLASS") || strings.Contains(rec.Body.String(), "image") {
+			t.Fatalf("explicit image %v: got %d %s", explicit, rec.Code, rec.Body.String())
+		}
+		if member.ResourceVersion != rv || member.Spec.Model != "gateway-model" || member.Spec.Subscription != "" {
+			t.Fatal("rejected subscription changed Worker")
+		}
+		rec = update("private-rwo")
+		if rec.Code != http.StatusOK || member.Spec.Subscription != "chatgpt" || member.Spec.Model != "" {
+			t.Fatalf("explicit image %v: retry failed: %d %s", explicit, rec.Code, rec.Body.String())
+		}
+	}
+}

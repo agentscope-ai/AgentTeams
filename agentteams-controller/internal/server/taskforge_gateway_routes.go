@@ -134,8 +134,8 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		// Completion may reference accepted artifacts that live on the completed
 		// execution children; register them on the task before the service
 		// validates the completion, then rewrite the references.
-		completeHandler := withTaskForgeClaims(completeWithAcceptedArtifacts(gw.Handler(), project, gw), claimsAudience)
-		mux.Handle("POST /api/v1/tasks/{id}/complete", mw.RequireAuthz(authpkg.ActionUpdate, "task", id)(canonicalReceiptRoute(completeHandler, project, "complete")))
+		completeHandler := withTaskForgeClaims(completeWithAcceptedArtifacts(gw.Handler(), tasks, gw), claimsAudience)
+		mux.Handle("POST /api/v1/tasks/{id}/complete", mw.RequireAuthz(authpkg.ActionUpdate, "task", id)(canonicalReceiptRoute(completeHandler, tasks, "complete")))
 		regReceipt("POST /api/v1/tasks/{id}/accept", authpkg.ActionUpdate, id, "accept")
 		regReceipt("POST /api/v1/tasks/{id}/reject", authpkg.ActionUpdate, id, "reject")
 		reg("POST /api/v1/tasks/{id}/cancel", authpkg.ActionUpdate, "task", id)

@@ -47,8 +47,8 @@ func (d *discardResponseWriter) Write([]byte) (int, error) { return 0, nil }
 func (d *discardResponseWriter) WriteHeader(int)           {}
 
 // completeWithAcceptedArtifacts wraps the gateway's completion handler.
-func completeWithAcceptedArtifacts(next http.Handler, project *ProjectHandler, gw *taskforge.Gateway) http.Handler {
-	if project == nil || gw == nil || gw.Client == nil {
+func completeWithAcceptedArtifacts(next http.Handler, tasks *TaskHandler, gw *taskforge.Gateway) http.Handler {
+	if tasks == nil || gw == nil || gw.Client == nil {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +76,7 @@ func completeWithAcceptedArtifacts(next http.Handler, project *ProjectHandler, g
 			next.ServeHTTP(w, r)
 			return
 		}
-		rewritten, err := rewriteCompletionArtifacts(r, project, gw, claims, r.PathValue("id"), body, payload.Artifacts)
+		rewritten, err := rewriteCompletionArtifacts(r, tasks, gw, claims, r.PathValue("id"), body, payload.Artifacts)
 		if err != nil || len(rewritten) == 0 {
 			// Best effort: an unresolvable artifact keeps the previous behavior
 			// (the service rejects the reference), never a half-registered one.
@@ -93,7 +93,7 @@ func completeWithAcceptedArtifacts(next http.Handler, project *ProjectHandler, g
 // rewriteCompletionArtifacts returns the completion body with accepted-artifact
 // references replaced by the artifact ids registered on the task. It returns
 // (nil, nil) when nothing could be rewritten.
-func rewriteCompletionArtifacts(r *http.Request, h *ProjectHandler, gw *taskforge.Gateway, claims taskforge.Claims, id string, body []byte, refs []string) ([]byte, error) {
+func rewriteCompletionArtifacts(r *http.Request, h *TaskHandler, gw *taskforge.Gateway, claims taskforge.Claims, id string, body []byte, refs []string) ([]byte, error) {
 	accepted, err := h.acceptedChildArtifacts(r, id)
 	if err != nil || len(accepted) == 0 {
 		return nil, err
@@ -151,7 +151,7 @@ func rewriteCompletionArtifacts(r *http.Request, h *ProjectHandler, gw *taskforg
 // acceptedChildArtifacts resolves the accepted artifacts of a main task's
 // completed execution children, keyed by public artifact id. It mirrors the
 // legacy completion path's evidence resolution and only reads task records.
-func (h *ProjectHandler) acceptedChildArtifacts(r *http.Request, id string) (map[string]acceptedChildArtifact, error) {
+func (h *TaskHandler) acceptedChildArtifacts(r *http.Request, id string) (map[string]acceptedChildArtifact, error) {
 	if !isSafeTaskID(id) {
 		return nil, errors.New("invalid task id")
 	}

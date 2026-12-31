@@ -125,6 +125,7 @@ func (h *CoordinationHandler) readTaskDocument(ctx context.Context, storageTeam,
 	key := path.Join("teams", storageTeam, "shared/tasks", taskID, "meta.json")
 	if h.deps.TaskStateBackend != nil {
 		data, _, err := h.deps.TaskStateBackend.ReadTask(ctx, key)
+		println("DEBUG readTaskDocument key=", key, "err=", fmt.Sprint(err))
 		switch {
 		case err == nil:
 			var doc map[string]any
@@ -420,6 +421,7 @@ behavior behind cutover flags)
 		var task map[string]any
 		if e.TaskID != "" {
 			task, err = h.readTaskDocument(ctx, e.StorageTeam, e.TaskID)
+			println("DEBUG assigned readTaskDocument err=", fmt.Sprint(err), "task=", fmt.Sprint(task))
 			if err != nil {
 				return e, err
 			}

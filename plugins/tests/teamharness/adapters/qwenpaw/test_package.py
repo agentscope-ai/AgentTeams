@@ -83,6 +83,8 @@ def test_build_qwenpaw_native_plugin_package(tmp_path: Path) -> None:
             assert exposed_task_skill == task_skill
         repository_skill = archive.read(f"{root}/teamharness/qwenpaw-skills/repository-changes/SKILL.md").decode("utf-8")
         assert "name: teamharness-repository-changes" in repository_skill
+        assert "Branch reporting is optional" in repository_skill
+        assert "Git bundle" in repository_skill
         assert "`teamharness-repository-changes`" in task_skill
         for token in ("agt task branch", "--watch-for", "--watch-diff", "--include-diff"):
             assert token not in task_skill

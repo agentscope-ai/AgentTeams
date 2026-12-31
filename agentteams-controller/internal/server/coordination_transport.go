@@ -690,6 +690,9 @@ func coordinationMatrixAssignment(e coordinationEvent, p map[string]any) map[str
 		}
 		if coordinationString(n, "revision_of") != "" && e.ActorRole == authpkg.RoleTeamLeader {
 			caption = "请按审核意见修改「" + title + "」。"
+			if n["decision_class"] == "r1" || n["decisionClass"] == "r1" {
+				caption = fmt.Sprintf("请根据刚才的补充修改「%s」，发第 %d 版到群里。", title, taskRevisionRound(p, n))
+			}
 		} else if lenAny(n["depends_on"]) > 0 {
 			caption = "接下来请你负责「" + title + "」。"
 		}

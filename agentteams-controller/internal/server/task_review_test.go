@@ -359,6 +359,21 @@ func TestTaskReviewRecoveryRespectsFreezeBeforeProjectingAcceptedDecision(t *tes
 	}
 }
 
+func TestHumanFeedbackRevisionIsConversation(t *testing.T) {
+	node := map[string]any{"task_id": "v1", "decision_class": "r1", "result_status": "SUCCESS"}
+	review := taskReview{Status: "revision", RunID: "turn", Note: "我会把管理员的审批权也写进方案。", ReplacementSpec: "private instructions"}
+	content := taskReviewContent(nil, node, review)
+	run := coordinationMap(content, "org.agentteams.run")
+	if content["body"] != review.Note || run["run_id"] != "turn" || run["blocks"].([]any)[0].(map[string]any)["type"] != "text" {
+		t.Fatalf("feedback should be plain text: %v", content)
+	}
+	node["result_status"] = "REVISION_NEEDED"
+	run = coordinationMap(taskReviewContent(nil, node, review), "org.agentteams.run")
+	if run["blocks"].([]any)[0].(map[string]any)["type"] != "review.report" {
+		t.Fatal("independent findings must keep their report")
+	}
+}
+
 func TestTaskReviewCardFollowsOnlyItsOwnRevisionChain(t *testing.T) {
 	main := map[string]any{"project_id": "project", "task_attempts": map[string]any{
 		"a": map[string]any{}, "b": map[string]any{"revision_of": "a"}, "unrelated": map[string]any{},

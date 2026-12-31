@@ -484,17 +484,7 @@ func (h *TaskHandler) projectTaskOutcome(ctx context.Context, key string, child 
 	return nil, oss.ErrPreconditionFailed
 }
 
-// A rejected candidate is one actionable finding. Keep successful reviews
-// as text when there are no issues to select in the review card.
-func taskReviewContent(main, node map[string]any, review taskReview) map[string]any {
-	content := taskBusinessText(review.Note, review.RunID)
-	if review.Accepted {
-		return content
-	}
-	verdict := "revision_needed"
-	if review.Status == "blocked" {
-		verdict = "blocked"
-	}
+func taskRevisionRound(main, node map[string]any) int {
 	attempts := coordinationMap(main, "task_attempts")
 	round := 1
 	for previous := coordinationString(node, "revision_of"); previous != "" && round <= len(attempts); {
@@ -505,12 +495,28 @@ func taskReviewContent(main, node map[string]any, review taskReview) map[string]
 		round++
 		previous = coordinationString(ancestor, "revision_of")
 	}
+	return round
+}
+
+func taskReviewContent(main, node map[string]any, review taskReview) map[string]any {
+	content := taskBusinessText(review.Note, review.RunID)
+	// A human can refine a successful proposal before approving it. Preserve
+	// the full decision in storage without turning their feedback into a defect.
+	if review.Accepted || (review.Status == "revision" && review.ReplacementSpec != "" &&
+		(node["decision_class"] == "r1" || node["decisionClass"] == "r1") &&
+		taskReviewCanAcceptResult(coordinationString(node, "result_status"))) {
+		return content
+	}
+	verdict := "revision_needed"
+	if review.Status == "blocked" {
+		verdict = "blocked"
+	}
 	issue := map[string]any{
 		"id": review.ID, "severity": "blocker", "anchor": review.Note,
 		"owner_node": node["task_id"],
 	}
 	report := map[string]any{
-		"type": "review.report", "round": round, "verdict": verdict,
+		"type": "review.report", "round": taskRevisionRound(main, node), "verdict": verdict,
 		"issues": []any{issue},
 	}
 	run := coordinationMap(content, "org.agentteams.run")

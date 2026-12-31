@@ -380,6 +380,9 @@ func (g *Gateway) loopOccurrenceStatus(w http.ResponseWriter, r *http.Request) {
 // "%!s(MISSING)" internal path and a permanent service-side 404.
 func (g *Gateway) forward(method, pattern string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if method == http.MethodGet && strings.HasSuffix(pattern, "/meta") {
+			w.Header().Set("X-Workflow-Source", "service")
+		}
 		vars := patternVars(r.Pattern)
 		if !strings.Contains(pattern, "%s") {
 			// Path values are not part of the internal path (e.g. the

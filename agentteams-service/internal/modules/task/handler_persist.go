@@ -14,22 +14,33 @@ import (
 // setPersist serves POST /tasks/{id}/persist. If-Match (decimal version)
 // is required, mirroring the meta-commit CAS; a missing header is 428.
 func (h *Handler) setPersist(w http.ResponseWriter, r *http.Request) {
+	var in PersistInput
+	if err := decodeBodyLimit(r, &in, 16384); err != nil {
+		writeTaskError(w, err)
+		return
+	}
 	v := strings.TrimSpace(r.Header.Get("If-Match"))
 	if v == "" {
-		writeJSON(w, http.StatusPreconditionRequired, map[string]string{
-			"code":    "precondition_required",
-			"message": "If-Match with the task version is required",
-		})
-		return
+		// Clearing (mode=off) is idempotent and safe without a version
+		// precondition: the legacy controller handler accepted it, and the
+		// cutover gateway forwards caller requests verbatim.
+		if in.Mode != "off" {
+			writeJSON(w, http.StatusPreconditionRequired, map[string]string{
+				"code":    "precondition_required",
+					"message": "If-Match with the task version is required",
+				})
+			return
+		}
+		t, err := h.Store.Get(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeTaskError(w, err)
+			return
+		}
+		v = strconv.FormatInt(t.Version, 10)
 	}
 	expectedVersion, err := strconv.ParseInt(strings.Trim(v, `"`), 10, 64)
 	if err != nil || expectedVersion < 0 {
 		writeTaskError(w, invalidRequest("task: invalid If-Match"))
-		return
-	}
-	var in PersistInput
-	if err := decodeBodyLimit(r, &in, 16384); err != nil {
-		writeTaskError(w, err)
 		return
 	}
 	c := CallerFromRequest(r)
@@ -67,6 +78,10 @@ func persistActorAllowed(c Caller, a Actor) bool {
 // gateway-authenticated; upstream's leader-team scoping has no service
 // equivalent yet (documented gap).
 func (h *Handler) activePersist(w http.ResponseWriter, r *http.Request) {
+	if CallerFromRequest(r).ActorType != "leader" {
+		writeTaskError(w, ErrForbidden)
+		return
+	}
 	tasks, err := h.Store.ActivePersist(r.Context())
 	if err != nil {
 		writeTaskError(w, err)

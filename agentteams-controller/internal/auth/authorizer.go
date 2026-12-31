@@ -172,7 +172,22 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 		return nil // read-only cluster info
 
 	case "task":
-		if req.Action == ActionList {
+		switch caller.Role {
+		case RoleManager:
+			if req.Action == ActionGet || req.Action == ActionList {
+				return nil
+			}
+		case RoleHuman, RoleTeamLeader:
+			switch req.Action {
+			case ActionGet, ActionList, ActionCreate, ActionUpdate:
+				return a.requireSameTeam(caller, req)
+			}
+		case RoleWorker:
+			if req.Action == ActionGet || req.Action == ActionList || req.Action == ActionUpdate {
+				return a.requireSameTeam(caller, req)
+			}
+		}
+		return deny(caller, req)
 	case "memory":
 		// Memory content authorization is the service Actor policy
 		// (own human + claimed team/project; never another human/agent).

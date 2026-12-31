@@ -409,3 +409,11 @@ func intFromAny(v any) int {
 	}
 	return 0
 }
+
+func attentionNMH(v any) map[string]any {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) == 0 {
+		return nil
+	}
+	return m
+}

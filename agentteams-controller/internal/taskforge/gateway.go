@@ -73,6 +73,8 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/accept", g.forwardBody("POST", "/internal/v1/tasks/%s/accept", publicTransitionBody))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/reject", g.forwardBody("POST", "/internal/v1/tasks/%s/reject", publicTransitionBody))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", g.forward("POST", "/internal/v1/tasks/%s/cancel"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/persist", g.forward("POST", "/internal/v1/tasks/%s/persist"))
+	mux.HandleFunc("GET /api/v1/tasks/persist/active", g.forward("GET", "/internal/v1/tasks/persist/active"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/block", g.forward("POST", "/internal/v1/tasks/%s/block"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/unblock", g.forward("POST", "/internal/v1/tasks/%s/unblock"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/approvals", g.forward("POST", "/internal/v1/tasks/%s/approvals"))
@@ -160,6 +162,10 @@ func (g *Gateway) Handler() http.Handler {
 	// service-forward branch on the cutover stack (BUG-②: every write
 	// 404'd for service-first tasks).
 	mux.HandleFunc("PUT /api/v1/tasks/{id}/meta", g.forward("PUT", "/internal/v1/tasks/%s/meta"))
+	// task meta read (detail cutover): the service row is authoritative;
+	// the legacy GetTaskMeta registration in http.go is skipped under
+	// cutover so the mux never sees both owners of the route.
+	mux.HandleFunc("GET /api/v1/tasks/{id}/meta", g.forward("GET", "/internal/v1/tasks/%s"))
 	mux.HandleFunc("POST /api/v1/tasks", g.forward("POST", "/internal/v1/tasks"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/prepare", g.forward("POST", "/internal/v1/tasks/%s/prepare"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/assign", g.forward("POST", "/internal/v1/tasks/%s/assign"))

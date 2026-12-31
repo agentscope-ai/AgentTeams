@@ -102,6 +102,8 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		regReceipt("POST /api/v1/tasks/{id}/reject", authpkg.ActionUpdate, id, "reject")
 		reg("POST /api/v1/tasks/{id}/cancel", authpkg.ActionUpdate, "task", id)
 	}
+		reg("POST /api/v1/tasks/{id}/persist", authpkg.ActionUpdate, "task", id)
+		reg("GET /api/v1/tasks/persist/active", authpkg.ActionList, "task", nil)
 	reg("POST /api/v1/tasks/{id}/claim", authpkg.ActionUpdate, "task", id)
 	reg("POST /api/v1/tasks/{id}/block", authpkg.ActionUpdate, "task", id)
 	reg("POST /api/v1/tasks/{id}/unblock", authpkg.ActionUpdate, "task", id)
@@ -182,6 +184,10 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		// PutTaskMeta registration in http.go is skipped under cutover
 		// (pattern) so the mux never sees both owners of the route.
 		reg("PUT /api/v1/tasks/{id}/meta", authpkg.ActionUpdate, "task", id)
+		// task meta read (detail cutover): mirrors the PUT forward above;
+		// the legacy GetTaskMeta registration in http.go is skipped under
+		// cutover so the mux never sees both owners of the route.
+		reg("GET /api/v1/tasks/{id}/meta", authpkg.ActionGet, "task", id)
 		// switchover (task/v1 design,): on R1-backend
 		// stacks the protocol CreateTask handler (http.go) owns
 		// POST /api/v1/tasks and writes through the state backend; the

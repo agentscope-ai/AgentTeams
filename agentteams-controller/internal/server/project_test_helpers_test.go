@@ -27,7 +27,7 @@ func newProjectTestHandler(t *testing.T, store *ossfake.Memory, teams ...*v1beta
 		objs = append(objs, tm)
 	}
 	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(objs...).Build()
-	var o oss.StorageClient = store
+	var o oss.StorageClient = &mcLikeOSS{Memory: store}
 	h := NewTaskHandler(k8s, "default", o)
 	backend, err := NewTaskStateBackend("file", o, nil)
 	if err != nil {

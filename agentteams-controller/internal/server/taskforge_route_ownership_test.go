@@ -77,7 +77,6 @@ func testRouteOwnership(t *testing.T, gwOn, routesOn, listOn, r1 bool) {
 	listOwner := gwOn && (routesOn || listOn)
 	createOwner := gwOn && routesOn && !r1
 	metaOwner := gwOn && routesOn
-	loopOwner := gwOn && routesOn
 
 	type routeCase struct {
 		name     string
@@ -97,8 +96,8 @@ func testRouteOwnership(t *testing.T, gwOn, routesOn, listOn, r1 bool) {
 		{name: "list", method: http.MethodGet, path: "/api/v1/tasks", gateway: listOwner, upstream: "/internal/v1/tasks"},
 		{name: "create", method: http.MethodPost, path: "/api/v1/tasks", body: `{}`, gateway: createOwner, upstream: "/internal/v1/tasks"},
 		{name: "task meta write", method: http.MethodPut, path: "/api/v1/tasks/t1/meta", body: `{}`, gateway: metaOwner, upstream: "/internal/v1/tasks/t1/meta"},
-		{name: "loop pause", method: http.MethodPost, path: "/api/v1/loops/l1/pause", body: `{}`, gateway: loopOwner, upstream: "/internal/v1/loops/l1/pause"},
-		{name: "loop resume", method: http.MethodPost, path: "/api/v1/loops/l1/resume", body: `{}`, gateway: loopOwner, upstream: "/internal/v1/loops/l1/resume"},
+		// Loop pause/resume are retired with the Loop handler upstream
+		// (#2121); they are served only through the gateway cutover.
 	}
 
 	for _, tc := range cases {

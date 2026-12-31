@@ -107,7 +107,7 @@ func (h *TaskHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Request)
 		Actor: actor, Status: "revision", Note: input.Reason,
 		RetryExecution: true, RetryInstructions: input.Instructions, ReplacementSpec: "Retry the existing assignment",
 	}
-	body, version, err := h.taskState.ReadTask(r.Context(), key)
+	body, version, err := h.readTaskVersioned(r.Context(), key)
 	var task map[string]any
 	if err != nil || json.Unmarshal(body, &task) != nil {
 		writeError(w, 503, "execution snapshot unavailable")
@@ -186,7 +186,7 @@ func (h *TaskHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Request)
 		}
 		// Compete with the Worker's submission/checkpoint on the exact same bytes.
 		// Never apply stale operator consent to a newer snapshot after a conflict.
-		if _, err := h.taskState.CommitTaskMeta(r.Context(), key, next, version); err != nil {
+		if _, err := h.commitTaskMetaVersioned(r.Context(), key, next, version); err != nil {
 			if errors.Is(err, ErrTaskVersionConflict) {
 				writeError(w, 409, "execution changed; refresh before retrying")
 			} else {

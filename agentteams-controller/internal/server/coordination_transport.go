@@ -56,7 +56,10 @@ func coordinationScopeID(e coordinationEvent) string {
 	return e.MainTaskID
 }
 func coordinationPlanPath(e coordinationEvent, file string) string {
-	return path.Join("teams", e.StorageTeam, "shared/tasks", e.MainTaskID, file)
+	if e.MainTaskID != "" {
+		return path.Join("teams", e.StorageTeam, "shared/tasks", e.MainTaskID, file)
+	}
+	return path.Join("teams", e.StorageTeam, "shared/projects", e.ProjectID, file)
 }
 func coordinationClosing(kind string) bool {
 	return kind == "main_task_ready"

@@ -248,7 +248,7 @@ func (h *TaskHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		body, bodyVersion, err := h.taskState.ReadTask(r.Context(), key)
+		body, bodyVersion, err := h.readTaskVersioned(r.Context(), key)
 		var main map[string]any
 		if err != nil || json.Unmarshal(body, &main) != nil {
 			writeError(w, 503, "main task snapshot unavailable")
@@ -315,7 +315,7 @@ func (h *TaskHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 413, "plan exceeds task record limit")
 			return
 		}
-		if _, err := h.taskState.CommitTaskMeta(r.Context(), key, next, bodyVersion); err != nil {
+		if _, err := h.commitTaskMetaVersioned(r.Context(), key, next, bodyVersion); err != nil {
 			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}

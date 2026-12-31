@@ -106,7 +106,7 @@ func (h *TaskHandler) advanceMainTaskExecution(ctx context.Context, childKey str
 	}
 	key := path.Join(path.Dir(path.Dir(childKey)), id, "meta.json")
 	for attempt := 0; attempt < 3; attempt++ {
-		raw, version, err := h.taskState.ReadTask(ctx, key)
+		raw, version, err := h.readTaskVersioned(ctx, key)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		} // Legacy tasks may lack a coordinating record.
@@ -164,7 +164,7 @@ func (h *TaskHandler) advanceMainTaskExecution(ctx context.Context, childKey str
 				"action": "execution_" + nextStatus, "actor": "controller", "ts": time.Now().UTC().Format(time.RFC3339)})
 		}
 		updated, _ := json.Marshal(main)
-		if _, err := h.taskState.CommitTaskMeta(ctx, key, updated, version); err != nil {
+		if _, err := h.commitTaskMetaVersioned(ctx, key, updated, version); err != nil {
 			if !errors.Is(err, ErrTaskVersionConflict) {
 				return err
 			}

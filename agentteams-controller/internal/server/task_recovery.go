@@ -22,6 +22,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // Execution is part of the task CAS, never the notification outbox lease.
@@ -402,10 +403,42 @@ func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg
 		return nil, err
 	}
 	tasks := []taskRecoveryItem{}
+	seen := map[string]bool{}
 	for _, prefix := range prefixes {
 		team := candidateTeam(prefix)
 		if !callerMatchesStorageTeam(caller, team, aliases) {
 			continue
+		}
+		if h.recoveryCutover() {
+			// the recovery cutover staged cutover: task documents come from the state backend
+			// (service task rows on the service-authoritative stack). A listing
+			// failure must never blind discovery — fall through to the classic
+			// object scan for this scope.
+			refs, lerr := h.deps.TaskStateBackend.ListTaskDocs(ctx, team)
+			println("DBG ListTaskDocs team=", team, "refs=", len(refs), "err=", fmt.Sprint(lerr))
+			if lerr == nil {
+				for _, ref := range refs {
+					if seen[ref.Key] {
+						continue
+					}
+					seen[ref.Key] = true
+					var task map[string]json.RawMessage
+					if json.Unmarshal(ref.Data, &task) != nil {
+						return nil, errors.New("task snapshot unavailable")
+					}
+					var taskID string
+					_ = json.Unmarshal(task["task_id"], &taskID)
+					if taskID != path.Base(path.Dir(ref.Key)) {
+						return nil, errors.New("task identity does not match storage scope")
+					}
+					if !recoveryStatus(task) || !taskAssignedTo(task, owners...) {
+						continue
+					}
+					tasks = append(tasks, taskRecoveryItem{Team: team, Task: task, ETag: ref.Version})
+				}
+				continue
+			}
+			log.Log.WithName("task-recovery").Info("recovery cutover: backend listing failed, falling back to object scan", "team", team, "error", lerr.Error())
 		}
 		// A native hook already knows its task. Resolve only inside trusted
 		// prefixes and share all recovery, ownership and plan checks below.
@@ -417,12 +450,14 @@ func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg
 			children = []string{targetID + "/"}
 		} else {
 			children, err = h.tasks.oss.ListObjects(ctx, prefix)
+			println("DBG scan prefix=", prefix, "children=", len(children), "err=", fmt.Sprint(err))
 			if err != nil {
 				return nil, errors.New("task discovery unavailable")
 			}
 		}
 		for _, child := range children {
 			key, ok := metaKeyFromListResult(prefix, child)
+			println("DBG child=", child, "key=", key, "ok=", fmt.Sprint(ok))
 			if !ok {
 				continue
 			}
@@ -513,13 +548,34 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	data, err := h.tasks.oss.GetObject(r.Context(), key)
+	var data []byte
+	var version string
+	var err error
+	if h.recoveryCutover() {
+		// the recovery cutover: the backend version token is the domain CAS token (file
+		// backend: content ETag — the legacy check below stays byte-identical;
+		// r1 backend: tasks.version rendered as a base-10 string).
+		data, version, err = h.deps.TaskStateBackend.ReadTask(r.Context(), key)
+		if err != nil {
+			writeError(w, 503, "task snapshot unavailable")
+			return
+		}
+	} else {
+		data, err = h.tasks.oss.GetObject(r.Context(), key)
+		if err != nil {
+			writeError(w, 503, "task snapshot unavailable")
+			return
+		}
+	}
 	var task map[string]json.RawMessage
 	if json.Unmarshal(data, &task) != nil {
 		writeError(w, 503, "task snapshot unavailable")
 		return
 	}
-	if r.Header.Get("If-Match") != contentETag(data) {
+	if version == "" {
+		version = contentETag(data)
+	}
+	if r.Header.Get("If-Match") != version {
 		writeMetaConflict(w)
 		return
 	}
@@ -865,18 +921,36 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	}
 	task["execution"], _ = json.Marshal(execution)
 	body, _ := json.Marshal(task)
-	strict, ok := h.tasks.oss.(conditionalWriter)
-	if !ok {
-		writeError(w, 503, "strict conditional storage required")
-		return
-	}
-	if err := strict.PutObjectIfMatchStrict(r.Context(), key, body, contentETag(data)); err != nil {
-		if errors.Is(err, oss.ErrPreconditionFailed) {
+	var committedETag string
+	if h.recoveryCutover() {
+		// the recovery cutover: the commit CASes against the backend version token — the file
+		// backend performs the same strict If-Match write the legacy path did;
+		// the r1 backend commits through the service's meta CAS.
+		newVersion, cerr := h.deps.TaskStateBackend.CommitTaskMeta(r.Context(), key, body, version)
+		if errors.Is(cerr, ErrTaskVersionConflict) {
 			writeMetaConflict(w)
-		} else {
-			writeError(w, 503, "execution commit failed")
+			return
 		}
-		return
+		if cerr != nil {
+			writeError(w, 503, "execution commit failed")
+			return
+		}
+		committedETag = newVersion
+	} else {
+		strict, ok := h.tasks.oss.(conditionalWriter)
+		if !ok {
+			writeError(w, 503, "strict conditional storage required")
+			return
+		}
+		if err := strict.PutObjectIfMatchStrict(r.Context(), key, body, contentETag(data)); err != nil {
+			if errors.Is(err, oss.ErrPreconditionFailed) {
+				writeMetaConflict(w)
+			} else {
+				writeError(w, 503, "execution commit failed")
+			}
+			return
+		}
+		committedETag = contentETag(body)
 	}
 	if releaseHandoff {
 		var child map[string]any
@@ -887,8 +961,8 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	if admission == "claim" && !handoffClaimStillOpen(w, r, h.tasks.oss, name, start) {
 		return
 	}
-	w.Header().Set("ETag", contentETag(body))
-	httputil.WriteJSON(w, 200, map[string]any{"task": task, "execution": execution, "etag": contentETag(body), "spec": string(spec), "saved_result": savedResult})
+	w.Header().Set("ETag", committedETag)
+	httputil.WriteJSON(w, 200, map[string]any{"task": task, "execution": execution, "etag": committedETag, "spec": string(spec), "saved_result": savedResult})
 }
 
 func (h *TaskHandler) validateExecutionCommit(w http.ResponseWriter, r *http.Request, current, body []byte) bool {
@@ -955,7 +1029,7 @@ func (h *TaskRecoveryHandler) RequestSubmissionCheck(w http.ResponseWriter, r *h
 		writeError(w, 503, "leader unavailable")
 		return
 	}
-	data, err := h.tasks.oss.GetObject(ctx, key)
+	data, version, err := h.tasks.readTaskVersioned(ctx, key)
 	var task map[string]json.RawMessage
 	if err != nil || json.Unmarshal(data, &task) != nil {
 		writeError(w, 503, "task unavailable")
@@ -964,7 +1038,7 @@ func (h *TaskRecoveryHandler) RequestSubmissionCheck(w http.ResponseWriter, r *h
 	if !taskAssignedTo(task, owners...) {
 		if current := h.leaderCheck(ctx, key, task, owners); current != nil && *current == expected {
 			var intents map[string]taskNotificationIntent
-			if json.Unmarshal(task["task_notifications"], &intents) != nil || !h.tasks.checkPendingSubmission(ctx, key, data, task, intents, current) {
+			if json.Unmarshal(task["task_notifications"], &intents) != nil || !h.tasks.checkPendingSubmission(ctx, key, data, version, task, intents, current) {
 				writeError(w, 409, "task changed or check unavailable")
 				return
 			}

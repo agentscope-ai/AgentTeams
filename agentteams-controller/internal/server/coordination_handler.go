@@ -162,7 +162,11 @@ func (h *CoordinationHandler) readPlanDocument(ctx context.Context, e coordinati
 	if e.MainTaskID != "" {
 		return h.readTaskDocument(ctx, e.StorageTeam, e.MainTaskID)
 	}
-	return h.read(ctx, coordinationPlanPath(e, "meta.json"))
+	doc, err := h.read(ctx, coordinationPlanPath(e, "meta.json"))
+	if errors.Is(err, os.ErrNotExist) && e.ProjectID != "" {
+		return h.readTaskDocument(ctx, e.StorageTeam, e.ProjectID)
+	}
+	return doc, err
 }
 func coordinationString(x map[string]any, key string) string { v, _ := x[key].(string); return v }
 func coordinationMap(x map[string]any, key string) map[string]any {
@@ -263,7 +267,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 	}
 	e.Protocol = ""   // Rebuild protocol authority from registered tasks, never caller input.
 	e.Artifacts = nil // Final file authority is rebuilt from the completed Task snapshot.
-	reject := func() (coordinationEvent, error) { return e, errCoordinationRejected }
+reject := func() (coordinationEvent, error) { return e, errCoordinationRejected }
 	if caller == nil || (caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleWorker) {
 		return reject()
 	}
@@ -378,7 +382,7 @@ behavior behind cutover flags)
 		}
 		fence = e.OriginEventID + "\x00" + e.Recipient
 	} else {
-		if caller.Role == authpkg.RoleManager || !coordinationSafeID.MatchString(e.MainTaskID) || (e.TaskID != "" && !coordinationSafeID.MatchString(e.TaskID)) {
+		if caller.Role == authpkg.RoleManager || (e.ProjectID == "" && e.MainTaskID == "") || (e.ProjectID != "" && !coordinationSafeID.MatchString(e.ProjectID)) || (e.MainTaskID != "" && !coordinationSafeID.MatchString(e.MainTaskID)) || (e.TaskID != "" && !coordinationSafeID.MatchString(e.TaskID)) {
 			return reject()
 		}
 		actor, err := h.worker(ctx, caller.Username)
@@ -407,7 +411,17 @@ behavior behind cutover flags)
 		if err != nil {
 			return e, err
 		}
-		identityMatches := coordinationString(mainTask, "task_id") == e.MainTaskID && coordinationString(mainTask, "task_kind") == "main"
+		identityMatches := coordinationString(mainTask, "project_id") == e.ProjectID
+		if e.MainTaskID != "" {
+			identityMatches = coordinationString(mainTask, "task_id") == e.MainTaskID && coordinationString(mainTask, "task_kind") == "main"
+			if e.ProjectID != "" && coordinationString(mainTask, "project_id") != e.ProjectID {
+				return reject()
+			}
+			e.ProjectID = coordinationString(mainTask, "project_id")
+		} else if e.ProjectID != "" {
+			// Project form: the ProjectID names the main task record.
+			identityMatches = coordinationString(mainTask, "task_id") == e.ProjectID && coordinationString(mainTask, "task_kind") == "main"
+		}
 		if !identityMatches || (coordinationString(mainTask, "team_id") != tm.Name && coordinationString(mainTask, "team_id") != e.StorageTeam) {
 			return reject()
 		}
@@ -421,11 +435,14 @@ behavior behind cutover flags)
 		var task map[string]any
 		if e.TaskID != "" {
 			task, err = h.readTaskDocument(ctx, e.StorageTeam, e.TaskID)
-			println("DEBUG assigned readTaskDocument err=", fmt.Sprint(err), "task=", fmt.Sprint(task))
 			if err != nil {
 				return e, err
 			}
-			if coordinationString(task, "task_id") != e.TaskID || coordinationString(task, "main_task_id") != e.MainTaskID {
+			mainTaskID := e.MainTaskID
+			if mainTaskID == "" {
+				mainTaskID = e.ProjectID
+			}
+			if coordinationString(task, "task_id") != e.TaskID || coordinationString(task, "main_task_id") != mainTaskID {
 				return reject()
 			}
 			nodes, _ := mainTask["tasks"].([]any)

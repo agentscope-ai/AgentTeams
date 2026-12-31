@@ -853,73 +853,12 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		taskForgeClient = client
 		taskForgeGateway = taskforge.NewGateway(client)
 	}
-	var workflowRead server.WorkflowReadFunc
-	if a.cfg.TaskForgeReadCutover && taskForgeClient != nil {
-		audience := a.cfg.TaskForgeClaimsAudience
-		serverWorkflowRead := func(ctx context.Context, projectUID string) (*server.DBWorkflowView, error) {
-			cl := taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller", Audience: audience, IssuedAt: time.Now().Unix()}
-			wf, err := taskForgeClient.GetWorkflow(ctx, cl, projectUID)
-			if err != nil {
-				return nil, err
-			}
-			view := &server.DBWorkflowView{InstanceID: wf.InstanceID, Status: wf.Status, Version: wf.Version}
-			for _, n := range wf.Nodes {
-				view.Nodes = append(view.Nodes, server.DBWorkflowNode{NodeKey: n.NodeKey, Title: n.Title, Status: n.Status})
-			}
-			for _, e := range wf.Edges {
-				view.Edges = append(view.Edges, server.DBWorkflowEdge{From: e.From, To: e.To})
-			}
-			return view, nil
-		}
-		workflowRead = serverWorkflowRead
-	}
 	// Meta cutover: /projects/{id}/meta + /tasks/{id}/meta from service
 	// rows (fallback = legacy meta object; X-Workflow-Source reports the
 	// source). Nil keeps the legacy behavior byte-for-byte.
 	var taskForgeMetaReader server.TaskForgeReader
 	if a.cfg.TaskForgeMetaCutover && taskForgeClient != nil {
 		taskForgeMetaReader = &appTaskForgeMetaReader{client: taskForgeClient, audience: a.cfg.TaskForgeClaimsAudience}
-	}
-	// signal outbox mirror: controller-emitted signal events are also
-	// published into the task module's transactional outbox when dual write
-	// is on (the OSS signal file stays the legacy source of truth).
-	var signalOutbox server.SignalOutboxFunc
-	if a.cfg.TaskForgeDualWrite && taskForgeClient != nil {
-		audience := a.cfg.TaskForgeClaimsAudience
-		signalOutbox = func(ctx context.Context, eventKind, projectUID, taskID string, payload map[string]any) error {
-			cl := taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller-signal", Audience: audience, IssuedAt: time.Now().Unix()}
-			return taskForgeClient.PublishEvent(ctx, cl, taskforge.PublishEventRequest{
-				EventKind: eventKind, ProjectUID: projectUID, TaskID: taskID,
-				Payload: payload, Source: "controller-signal",
-			})
-		}
-	}
-	// Dry-run reconciliation: read-only meta vs task-module
-	// comparison served by GET /projects/{id}/meta:reconcile. The mirror
-	// write was removed in a later cutover — the task module is the write authority.
-	var taskReconcile server.TaskReconcileFunc
-	if taskForgeClient != nil {
-		audience := a.cfg.TaskForgeClaimsAudience
-		claims := func() taskforge.Claims {
-			return taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller-reconcile", Audience: audience, IssuedAt: time.Now().Unix()}
-		}
-		taskReconcile = func(ctx context.Context, snap server.TaskSyncSnapshot) (server.TaskReconcileReport, error) {
-			report, err := taskForgeClient.ReconcileProjectTasks(ctx, claims(), toProjectSnapshot(snap))
-			if err != nil {
-				return server.TaskReconcileReport{}, err
-			}
-			out := server.TaskReconcileReport{
-				ProjectUID: report.ProjectUID, InSync: report.InSync,
-				Expected: report.Expected, Mirrored: report.Mirrored,
-				MissingTasks: report.MissingTasks, ExtraTasks: report.ExtraTasks,
-			}
-			for _, m := range report.ParentMismatches {
-				out.ParentMismatches = append(out.ParentMismatches, server.TaskReconcileMismatch{
-					TaskID: m.TaskID, MetaParent: m.MetaParent, ServiceParent: m.ServiceParent,
-				})
-			}
-			return out, nil
-		}
 	}
 
 	// task/v1 protocol state backend selection (task/v1 design): an invalid
@@ -979,10 +918,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		TaskStateBackendIsR1:           server.TaskStateBackendNameIsR1(a.cfg.TaskForgeTaskV1Backend),
 		TaskForgeTaskListCutover:       a.cfg.TaskForgeTaskListCutover,
 		TaskForgeClaimsAudience:        a.cfg.TaskForgeClaimsAudience,
-		TaskReconcile:                  taskReconcile,
 		TaskForgeMetaReader:            taskForgeMetaReader,
-		SignalOutbox:                   signalOutbox,
-		WorkflowRead:                   workflowRead,
 		TaskForgeRoutesCutover:         a.cfg.TaskForgeRoutesCutover,
 		TaskForgeRecoveryCutover:       a.cfg.TaskForgeRecoveryCutover,
 		TaskForgeDualWriteRequired:     a.cfg.TaskForgeDualWriteRequired,
@@ -1313,18 +1249,4 @@ func (a *appTaskForgeMetaReader) GetProjectEvents(ctx context.Context, uid strin
 
 func (a *appTaskForgeMetaReader) GetProjectHistory(ctx context.Context, uid string) ([]byte, error) {
 	return a.client.GetProjectHistory(ctx, a.claims(ctx), uid)
-}
-
-func toProjectSnapshot(snap server.TaskSyncSnapshot) taskforge.ProjectSnapshot {
-	mirror := taskforge.ProjectSnapshot{
-		ProjectUID: snap.ProjectUID, ProjectKey: snap.ProjectKey, Title: snap.Title,
-		TeamID: snap.TeamID, Status: snap.Status, Tasks: make([]taskforge.TaskSnapshot, 0, len(snap.Tasks)),
-	}
-	for _, t := range snap.Tasks {
-		mirror.Tasks = append(mirror.Tasks, taskforge.TaskSnapshot{
-			TaskID: t.TaskID, ParentTaskID: t.ParentTaskID, Title: t.Title,
-			AssigneeID: t.AssigneeID, DependsOn: append([]string(nil), t.DependsOn...), Status: t.Status,
-		})
-	}
-	return mirror
 }

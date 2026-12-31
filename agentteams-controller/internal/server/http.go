@@ -292,8 +292,6 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// changes) and approval OFF transitions append to the same durable trail.
 	auditClient := audit.NewClient(deps.OSS)
 	rh := NewResourceHandler(deps.Client, deps.Namespace, deps.Backend, deps.ControllerName, auditClient).WithOSS(deps.OSS).WithAPIReader(deps.APIReader).WithTaskForgeClient(deps.TaskForgeClient, deps.TaskForgeClaimsAudience)
-	if deps.ServiceURL != "" && deps.InternalToken != "" && deps.OSS != nil {
-		rh.remeReplayer = NewReMeReplayer(deps.ServiceURL, deps.InternalToken, deps.OSS, deps.ReMeAutoProvision, nil)
 	if deps.ReMeServiceURL != "" && deps.InternalToken != "" && deps.OSS != nil {
 		rh.remeReplayer = NewReMeReplayer(deps.ReMeServiceURL, deps.InternalToken, deps.OSS, deps.ReMeAutoProvision, nil)
 	}

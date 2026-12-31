@@ -67,6 +67,14 @@ type coordinationEvent struct {
 	PlanType          string              `json:"-"`
 	DispatchMode      string              `json:"-"`
 
+	// ProjectTasks/ProjectRoomID carry a controller-built project snapshot
+	// for explicit-project closure. They are never parsed from the wire;
+	// resolve() uses them instead of re-reading a project meta document
+	// that task/v1 projects do not maintain.
+	ProjectTasks  []any  `json:"project_tasks,omitempty"`
+	ProjectRoomID string `json:"project_room_id,omitempty"`
+	ProjectID     string `json:"project_id,omitempty"`
+
 	// Only the current resolution can authorize a wake. Never persist a CR.
 	recipientWorker *v1beta1.Worker
 }

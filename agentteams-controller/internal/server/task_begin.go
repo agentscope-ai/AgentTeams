@@ -13,7 +13,6 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 )
 
 type taskInputContext struct {

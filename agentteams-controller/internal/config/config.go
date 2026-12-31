@@ -828,7 +828,6 @@ func (c *Config) K8sConfig() backend.K8sConfig {
 		QwenPawWorkerImage:         envOrDefault("AGENTTEAMS_QWENPAW_WORKER_IMAGE", "agentteams/agentteams-harness-qwenpaw:latest"),
 		DeepSeekHarnessWorkerImage: envOrDefault("AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_IMAGE", "agentteams/agentteams-harness-deepseek:v0.1.2"),
 		CodexWorkerImage:           c.codexWorkerImage(),
-		PIWorkerImage:              envOrDefault("AGENTTEAMS_PI_WORKER_IMAGE", "agentteams/agentteams-harness-pi:latest"),
 		OpenCodeWorkerImage:        envOrDefault("AGENTTEAMS_OPENCODE_WORKER_IMAGE", ""),
 		ClaudeCodeWorkerImage:      os.Getenv("AGENTTEAMS_CLAUDECODE_WORKER_IMAGE"),
 		WorkerCPU:                  c.K8sWorkerCPU,

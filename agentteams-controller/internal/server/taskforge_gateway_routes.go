@@ -72,7 +72,7 @@ func withTaskForgeClaims(next http.Handler, audience string) http.Handler {
 	})
 }
 
-func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway, ownsTaskList, ownsLegacy, ownsCreate bool, claimsAudience string, project *ProjectHandler) {
+func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway, ownsTaskList, ownsLegacy, ownsCreate bool, claimsAudience string, project *TaskHandler) {
 	if gw == nil {
 		return
 	}
@@ -292,7 +292,7 @@ func legacyImportAdminOnly(next http.Handler) http.Handler {
 // Matrix room.meta before the service create transaction. A runtime room
 // (team_room/worker_room/direct_room) is never a project room; a missing
 // room.meta is allowed for legacy callers (migration/backfill owns those).
-func projectCreateRoomGuard(project *ProjectHandler, next http.Handler) http.Handler {
+func projectCreateRoomGuard(project *TaskHandler, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 		if err != nil {

@@ -22,7 +22,6 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // Execution is part of the task CAS, never the notification outbox lease.
@@ -367,7 +366,7 @@ func (h *TaskRecoveryHandler) leaderCheck(ctx context.Context, key string, task 
 	if json.Unmarshal(task["task_plan_id"], &planID) != nil || planID == "" || json.Unmarshal(task["room_id"], &room) != nil || room == "" {
 		return nil
 	}
-	main, plan, _, err := h.tasks.readTaskPlan(ctx, path.Join(path.Dir(path.Dir(key)), ev.MainTaskID, "meta.json"), planID)
+	main, plan, _, _, err := h.tasks.readTaskPlan(ctx, path.Join(path.Dir(path.Dir(key)), ev.MainTaskID, "meta.json"), planID)
 	if err != nil || main["status"] != "in_progress" || main["task_id"] != ev.MainTaskID || main["task_cancellation"] != nil || plan.RoomID != room ||
 		coordinationMap(coordinationMap(main, "task_attempts"), ev.TaskID) != nil {
 		return nil
@@ -403,7 +402,6 @@ func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg
 		return nil, err
 	}
 	tasks := []taskRecoveryItem{}
-	seen := map[string]bool{}
 	for _, prefix := range prefixes {
 		team := candidateTeam(prefix)
 		if !callerMatchesStorageTeam(caller, team, aliases) {
@@ -521,10 +519,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		writeError(w, 503, "task snapshot unavailable")
 		return
 	}
-	if version == "" {
-		version = contentETag(data)
-	}
-	if r.Header.Get("If-Match") != version {
+	if r.Header.Get("If-Match") != contentETag(data) {
 		writeMetaConflict(w)
 		return
 	}
@@ -878,28 +873,10 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	if err := strict.PutObjectIfMatchStrict(r.Context(), key, body, contentETag(data)); err != nil {
 		if errors.Is(err, oss.ErrPreconditionFailed) {
 			writeMetaConflict(w)
-			return
-		}
-		if cerr != nil {
+		} else {
 			writeError(w, 503, "execution commit failed")
-			return
 		}
-		committedETag = newVersion
-	} else {
-		strict, ok := h.project.oss.(conditionalWriter)
-		if !ok {
-			writeError(w, 503, "strict conditional storage required")
-			return
-		}
-		if err := strict.PutObjectIfMatchStrict(r.Context(), key, body, contentETag(data)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
-				writeMetaConflict(w)
-			} else {
-				writeError(w, 503, "execution commit failed")
-			}
-			return
-		}
-		committedETag = contentETag(body)
+		return
 	}
 	if releaseHandoff {
 		var child map[string]any
@@ -910,8 +887,8 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	if admission == "claim" && !handoffClaimStillOpen(w, r, h.tasks.oss, name, start) {
 		return
 	}
-	w.Header().Set("ETag", committedETag)
-	httputil.WriteJSON(w, 200, map[string]any{"task": task, "execution": execution, "etag": committedETag, "spec": string(spec), "saved_result": savedResult})
+	w.Header().Set("ETag", contentETag(body))
+	httputil.WriteJSON(w, 200, map[string]any{"task": task, "execution": execution, "etag": contentETag(body), "spec": string(spec), "saved_result": savedResult})
 }
 
 func (h *TaskHandler) validateExecutionCommit(w http.ResponseWriter, r *http.Request, current, body []byte) bool {

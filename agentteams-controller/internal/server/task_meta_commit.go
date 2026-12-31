@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"os"
 	"reflect"
@@ -17,7 +16,6 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -190,10 +188,18 @@ func (h *TaskHandler) resolveTaskRecord(w http.ResponseWriter, r *http.Request, 
 		// Seam probe (-fix): the file backend stats the object (unchanged
 		// semantics); the R1 backend probes the service row by task id, so
 		// records whose object never existed in OSS resolve as well.
-		exists, err := h.taskState.ExistsTask(ctx, candidateKey)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "stat task meta: "+err.Error())
-			return "", "", false
+		var exists bool
+		if h.taskState != nil {
+			var err error
+			exists, err = h.taskState.ExistsTask(ctx, candidateKey)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "stat task meta: "+err.Error())
+				return "", "", false
+			}
+		} else {
+			if _, err := h.oss.StatMeta(ctx, candidateKey); err == nil {
+				exists = true
+			}
 		}
 		if !exists {
 			continue
@@ -320,40 +326,9 @@ func (h *TaskHandler) GetTaskMeta(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "task id is required")
 		return
 	}
-	// Meta cutover (task detail): the service row is authoritative when
-	// the reader is installed; the service gates the read on the caller's
-	// claims, so trying it first does not bypass the team-scoped 404 hiding.
-	// Only a service 404 falls back to the legacy meta.json, whose resolver
-	// re-applies the access boundary below; a denial or service fault fails
-	// closed instead.
-	metaSource := false
-	if h.taskForgeReader != nil {
-		if caller := authpkg.CallerFromContext(r.Context()); caller != nil {
-			ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
-			svc, rerr := h.taskForgeReader.GetTaskMeta(ctx, taskID)
-			if rerr == nil {
-				etag := contentETag(svc)
-				w.Header().Set("Content-Type", "application/json; charset=utf-8")
-				w.Header().Set("ETag", etag)
-				w.Header().Set("X-Workflow-Source", "service")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(svc)
-				return
-			}
-			if !serviceReadMayFallBack(rerr) {
-				slog.Warn("U4-3 meta cutover: task service read failed; failing closed", "task", taskID, "err", rerr)
-				writeServiceReadFailure(w, rerr, "task not found")
-				return
-			}
-			metaSource = true
-		}
-	}
 	key, _, ok := h.resolveTaskMetaCommitKey(w, r, taskID)
 	if !ok {
 		return
-	}
-	if metaSource {
-		w.Header().Set("X-Workflow-Source", "meta")
 	}
 	data, version, err := h.taskState.ReadTask(r.Context(), key)
 	if err != nil {

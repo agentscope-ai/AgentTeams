@@ -74,7 +74,7 @@ type internalAPI struct {
 	taskReader     TaskForgeReader
 	claimsAudience string
 	notified       sync.Map
-	project        *ProjectHandler
+	project        *TaskHandler
 
 	// TaskForge proxy (P0 foundation): /internal/v1/taskforge/* pass-through.
 	// taskforgeEnabled mirrors the derived config flag (URL non-empty) and is
@@ -85,7 +85,7 @@ type internalAPI struct {
 	taskforgeClient  *http.Client
 }
 
-func registerInternalRoutes(mux *http.ServeMux, deps ServerDeps, project *ProjectHandler) {
+func registerInternalRoutes(mux *http.ServeMux, deps ServerDeps, project *TaskHandler) {
 	// The internal service API requires its own bearer. Some embedded stacks
 	// only provision the taskforge internal token; it is the same service
 	// shared secret, so the notification webhook can still authenticate while

@@ -338,7 +338,7 @@ func (h *TaskHandler) nativeOperationScope(w http.ResponseWriter, r *http.Reques
 			})
 			if input.Mode == "begin" {
 				mainKey := path.Join(path.Dir(path.Dir(key)), task.MainTaskID, "meta.json")
-				main, _, _, err := h.readTaskPlan(r.Context(), mainKey, "")
+				main, _, _, _, err := h.readTaskPlan(r.Context(), mainKey, "")
 				var child map[string]any
 				if err != nil || main["task_id"] != task.MainTaskID || json.Unmarshal(raw, &child) != nil {
 					writeError(w, 503, "current plan unavailable")
@@ -986,7 +986,7 @@ func (h *TaskHandler) retireUncommittedChange(r *http.Request, store conditional
 	if !validArtifactDigest(oldID) || !validArtifactDigest(newID) || oldID == newID {
 		return false
 	}
-	main, _, body, err := h.readTaskPlan(r.Context(), key, "")
+	main, _, _, body, err := h.readTaskPlan(r.Context(), key, "")
 	if err != nil || main["task_id"] != mainID || main["team_id"] != saved.Team || main["task_deleting"] == true || main["status"] != "in_progress" {
 		return false
 	}
@@ -1035,4 +1035,148 @@ func rejectSupersededChange(w http.ResponseWriter, main map[string]any, id strin
 	}
 	httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "message": "This request was superseded. Read the current plan instead of replaying it."})
 	return true
+}
+
+// canonicalResultTask normalizes one canonical Tool receipt task. The legacy
+// controller receipt wraps it as result.task (camelCase taskResource); under the
+// R1 cutover the CLI returns the flat service task view (snake_case). Callers
+// must not depend on which backend produced the receipt.
+func canonicalResultTask(result map[string]any) map[string]any {
+	if task := coordinationMap(result, "task"); len(task) > 0 {
+		return task
+	}
+	id := coordinationString(result, "id")
+	if id == "" {
+		return nil
+	}
+	first := func(keys ...string) string {
+		for _, key := range keys {
+			if value := coordinationString(result, key); value != "" {
+				return value
+			}
+		}
+		return ""
+	}
+	return map[string]any{
+		"id":           id,
+		"status":       coordinationString(result, "status"),
+		"kind":         first("kind", "task_kind"),
+		"submissionId": first("submissionId", "submission_id"),
+		"completionId": first("completionId", "completion_id"),
+		"mainTaskId":   first("mainTaskId", "main_task_id"),
+	}
+}
+
+// canonicalServiceTaskView is the receipt the controller returns from the
+// authoritative R1 task row when a canonical mutation's effect is proven
+// applied. It carries only identities the row actually holds.
+func canonicalServiceTaskView(task taskResource) map[string]any {
+	view := map[string]any{"id": task.ID, "status": task.Status}
+	for key, value := range map[string]string{
+		"kind": task.Kind, "submissionId": task.SubmissionID, "mainTaskId": task.MainTaskID,
+	} {
+		if value != "" {
+			view[key] = value
+		}
+	}
+	return map[string]any{"ok": true, "task": view}
+}
+
+// canonicalAppliedReceipt returns a durable receipt when the authoritative Task
+// proves the uncertain mutation already committed. It is the symmetric half of
+// the retryBegin/retryAccept reopening: without it an applied-but-unconfirmed
+// canonical call stays fenced forever and later admissions answer mode=verify
+// even though the effect is visible on the Task.
+func canonicalAppliedReceipt(action, submission string, task taskResource) map[string]any {
+	if task.ID == "" || task.Status == "" {
+		return nil
+	}
+	matchesCandidate := submission == "" || task.SubmissionID == submission
+	switch action {
+	case "submit":
+		if (task.Status == "submitted" || task.Status == "completed") && task.SubmissionID != "" {
+			return canonicalServiceTaskView(task)
+		}
+	case "accept":
+		if task.Status == "completed" && task.SubmissionID != "" && matchesCandidate {
+			return canonicalServiceTaskView(task)
+		}
+	case "reject":
+		if (task.Status == "revision" || task.Status == "blocked") && task.SubmissionID != "" && matchesCandidate {
+			return canonicalServiceTaskView(task)
+		}
+	case "complete":
+		if task.Status == "completed" {
+			return canonicalServiceTaskView(task)
+		}
+	case "cancel":
+		if task.Status == "cancelled" {
+			return canonicalServiceTaskView(task)
+		}
+	}
+	return nil
+}
+
+// canonicalServiceDecisionApplied is the R1 receipt proof for accept/reject:
+// the authoritative service row shows the decision on the same candidate even
+// though the protocol review residual is not reconstructed there. Unknown or
+// mismatched identities keep the fence (fail closed).
+
+// canonicalServiceDecisionReceipt recognizes the controller-synthesized R1
+// decision receipt. The R1 gateway replies with the legacy envelope but the
+// service row carries no protocol review residual, so review.id is the
+// synthesized identity "service-<action>:<submission>". Accept it only for the
+// exact candidate, only with the matching decision/status, and only when the
+// authoritative task view shows the decided state (candidate matching is never
+// weakened).
+func canonicalServiceDecisionReceipt(action, submission string, review, actual map[string]any) bool {
+	if len(review) == 0 || submission == "" || (action != "accept" && action != "reject") {
+		return false
+	}
+	if coordinationString(review, "id") != "service-"+action+":"+submission ||
+		coordinationString(review, "submissionId") != submission {
+		return false
+	}
+	accepted, _ := review["accepted"].(bool)
+	if accepted != (action == "accept") {
+		return false
+	}
+	actualSubmission := coordinationString(actual, "submissionId")
+	if actualSubmission == "" {
+		actualSubmission = coordinationString(actual, "submission_id")
+	}
+	if actualSubmission != submission {
+		return false
+	}
+	status := coordinationString(actual, "status")
+	if coordinationString(review, "status") != status {
+		return false
+	}
+	if action == "accept" {
+		return status == "completed"
+	}
+	return status == "revision" || status == "blocked"
+}
+
+func canonicalServiceDecisionApplied(action, submission string, receipt, actual map[string]any) bool {
+	if submission == "" {
+		return false
+	}
+	for _, view := range []map[string]any{receipt, actual} {
+		candidate := coordinationString(view, "submissionId")
+		if candidate == "" {
+			candidate = coordinationString(view, "submission_id")
+		}
+		if candidate != submission {
+			return false
+		}
+	}
+	switch action {
+	case "accept":
+		return coordinationString(actual, "status") == "completed"
+	case "reject":
+		status := coordinationString(actual, "status")
+		return status == "revision" || status == "blocked"
+	}
+	return false
 }

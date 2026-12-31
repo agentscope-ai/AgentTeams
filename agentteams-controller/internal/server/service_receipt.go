@@ -45,7 +45,7 @@ func (w *serviceReceiptResponse) flush() {
 
 // canonicalReceiptRoute wraps one transition gateway route with the legacy
 // receipt adapter.
-func canonicalReceiptRoute(next http.Handler, project *ProjectHandler, action string) http.Handler {
+func canonicalReceiptRoute(next http.Handler, project *TaskHandler, action string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The completion projection must persist the leader-submitted final report;
 		// the R1 service row exposes no result_json, so the request body is the
@@ -85,7 +85,7 @@ func serviceCompletionID(taskID string) string { return "service-complete:" + ta
 // authoritative service task view of one applied transition. It returns false
 // when the view cannot honestly prove the effect (fail closed: the raw service
 // response is passed through and the client keeps its verification fence).
-func legacyReceiptEnvelope(ctx context.Context, project *ProjectHandler, action string, status int, raw, requestBody []byte, caller *authpkg.CallerIdentity) (map[string]any, bool) {
+func legacyReceiptEnvelope(ctx context.Context, project *TaskHandler, action string, status int, raw, requestBody []byte, caller *authpkg.CallerIdentity) (map[string]any, bool) {
 	if status < 200 || status >= 300 || len(bytes.TrimSpace(raw)) == 0 {
 		return nil, false
 	}
@@ -212,7 +212,7 @@ func legacyReceiptEnvelope(ctx context.Context, project *ProjectHandler, action 
 // admits it to the coordination outbox, so the saved final report actually
 // returns to the original conversation. Best effort: the mutation already
 // succeeded, and the caller fails closed when no durable notification exists.
-func (p *ProjectHandler) projectServiceCompletion(ctx context.Context, view map[string]any, caller *authpkg.CallerIdentity, report string) (taskNotificationStatus, bool) {
+func (p *TaskHandler) projectServiceCompletion(ctx context.Context, view map[string]any, caller *authpkg.CallerIdentity, report string) (taskNotificationStatus, bool) {
 	if p == nil || p.taskState == nil || p.coordination == nil {
 		return taskNotificationStatus{}, false
 	}

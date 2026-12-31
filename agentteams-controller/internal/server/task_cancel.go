@@ -125,7 +125,7 @@ func (h *TaskHandler) CancelMainTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *TaskHandler) reconcileTaskCancellation(ctx context.Context, key string) error {
-	strict, ok := h.oss.(conditionalWriter)
+	_, ok := h.oss.(conditionalWriter)
 	if !ok {
 		return fmt.Errorf("conditional task storage required")
 	}

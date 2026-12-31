@@ -31,6 +31,10 @@ type TaskHandler struct {
 	taskAssigned        func()        // local queue hint after a durable assignment commit
 	recovery            *TaskRecoveryHandler
 	coordination        *CoordinationHandler
+	taskState           TaskStateBackend
+	stopMetaWrites      bool
+	taskForgeReader     TaskForgeReader
+	taskForgeClaimsAudience string
 	runFailures         *lru.Cache
 	taskRooms           *lru.Cache
 	settledTaskMu       sync.Mutex
@@ -39,10 +43,30 @@ type TaskHandler struct {
 	settledTaskVersions map[string]string
 }
 
+// SetTaskForgeReader installs the Meta-cutover reader (nil disables
+// it). claimsAudience scopes the v1 claims derived from the caller.
+func (h *TaskHandler) SetTaskForgeReader(r TaskForgeReader, claimsAudience string) {
+	h.taskForgeReader = r
+	h.taskForgeClaimsAudience = claimsAudience
+}
+
+// SetStopMetaWrites enables the stop window on task meta commits.
+func (h *TaskHandler) SetStopMetaWrites(stop bool) { h.stopMetaWrites = stop }
+
+// SetMetaWritePolicy sets the meta write policy (dualWriteRequired is
+// currently a no-op; stopMetaWrites freezes task meta writes).
+func (h *TaskHandler) SetMetaWritePolicy(dualWriteRequired, stopMetaWrites bool) {
+	_ = dualWriteRequired
+	h.stopMetaWrites = stopMetaWrites
+}
+
 func NewTaskHandler(c client.Client, namespace string, o oss.StorageClient, m ...matrix.Client) *TaskHandler {
 	h := &TaskHandler{runFailures: lru.New(appserviceDedupMaxEntries), taskRooms: lru.New(4096), client: c, configReader: c, namespace: namespace, oss: o}
 	if len(m) > 0 {
 		h.matrix = m[0]
+	}
+	if backend, err := NewTaskStateBackend("file", o, nil); err == nil {
+		h.taskState = backend
 	}
 	return h
 }

@@ -646,7 +646,7 @@ func (h *CoordinationHandler) queueClosure(ctx context.Context, e coordinationEv
 	}
 	ready, err := h.resolve(ctx, coordinationEvent{Kind: "main_task_ready", MainTaskID: e.MainTaskID}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: e.RecipientName, Team: e.Team})
 	if err != nil {
-		log.Printf("closure resolve %s project=%s leader=%s: %v", kind, e.ProjectID, e.RecipientName, err)
+		log.Printf("closure resolve main_task_ready project=%s leader=%s: %v", e.ProjectID, e.RecipientName, err)
 		return fmt.Errorf("closure recipient unavailable")
 	}
 	if _, err = h.deps.OSS.GetObject(ctx, coordinationDone+ready.ID+".json"); err == nil {

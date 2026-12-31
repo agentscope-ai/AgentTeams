@@ -55,7 +55,7 @@ func taskCreateDigest(source, user, room, leader, title, spec, projectID string,
 // retried create can replay it instead of creating another Task. A storage
 // failure must not fail a Task that is already registered; the caller simply
 // loses the replay guarantee for that request.
-func (h *ProjectHandler) storeTaskCreateReceipt(ctx context.Context, key, digest string, status int, response any) {
+func (h *TaskHandler) storeTaskCreateReceipt(ctx context.Context, key, digest string, status int, response any) {
 	if h.oss == nil {
 		return
 	}

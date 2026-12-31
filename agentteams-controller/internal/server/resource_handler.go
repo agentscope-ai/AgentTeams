@@ -2947,6 +2947,8 @@ func patchRuntime(current, runtime string, subscription *string) (string, error)
 		return "", fmt.Errorf("this runtime requires an account service")
 	}
 	return v1beta1.ResolveProfile(runtime, *subscription)
+}
+
 const labelCreatedBy = "agentteams.io/created-by"
 
 // checkL2CreateQuota counts active resources labelled as created by the L2

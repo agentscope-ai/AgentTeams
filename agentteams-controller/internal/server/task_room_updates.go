@@ -19,7 +19,7 @@ type taskRoomUpdate struct {
 }
 
 func (h *TaskHandler) publishTaskRoomUpdate(ctx context.Context, key string, main map[string]any, update taskRoomUpdate) bool {
-	strict, ok := h.oss.(conditionalWriter)
+	_, ok := h.oss.(conditionalWriter)
 	if !ok || h.coordination == nil || main["status"] == "cancelled" {
 		return false
 	}

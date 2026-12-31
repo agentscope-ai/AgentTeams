@@ -603,21 +603,6 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/managers/{name}/plugins", mw.RequireAuthz(authpkg.ActionGet, "manager", nameFn)(http.HandlerFunc(rh.GetManagerPlugins(deps.KubeMode, deps.ResourcePrefix))))
 	mux.Handle("POST /api/v1/managers/{name}/plugins/install", mw.RequireAuthz(authpkg.ActionUpdate, "manager", nameFn)(http.HandlerFunc(rh.InstallManagerPlugin(deps.KubeMode, deps.ResourcePrefix))))
 
-	// --- Loop control plane (#1402: pause state lives in the project meta) ---
-	// Pause/resume project the source into the project's loop.pause_sources;
-	// the Loop CRD is only read to resolve team/project and never patched.
-	// The middleware cannot resolve loop -> team, so the handler is the real
-	// team-scope boundary (same pattern as the project endpoints).
-	// under routes cutover the loop write surface moves to the task
-	// service (registerTaskForgeGateway registers the same external paths
-	// forward to the service); registering both would panic the mux.
-	if !taskForgeOwnsLegacyRoutes(deps) {
-		looph := NewLoopHandler(deps.Client, deps.Namespace, deps.OSS)
-		loopNameFn := func(r *http.Request) string { return r.PathValue("name") }
-		mux.Handle("POST /api/v1/loops/{name}/pause", mw.RequireAuthz(authpkg.ActionUpdate, "loop", loopNameFn)(http.HandlerFunc(looph.PauseLoop)))
-		mux.Handle("POST /api/v1/loops/{name}/resume", mw.RequireAuthz(authpkg.ActionUpdate, "loop", loopNameFn)(http.HandlerFunc(looph.ResumeLoop)))
-	}
-
 	// --- Audit (read-only view of the durable audit store, #1220 §8) ---
 	audh := NewAuditHandler(deps.OSS)
 	mux.Handle("GET /api/v1/audit", mw.RequireAuthz(authpkg.ActionGet, "audit", nil)(http.HandlerFunc(audh.List)))
@@ -644,6 +629,12 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.HandleFunc("POST /api/v1/room-files", roomFiles)
 	mux.HandleFunc("GET /api/v1/room-files/{scope}/{id}", roomFiles)
 	taskHandler.archives = archives
+	if deps.TaskStateBackend != nil {
+		taskHandler.taskState = deps.TaskStateBackend
+	}
+	taskHandler.stopMetaWrites = deps.TaskForgeStopMetaWrites
+	taskHandler.taskForgeReader = deps.TaskForgeMetaReader
+	taskHandler.taskForgeClaimsAudience = deps.TaskForgeClaimsAudience
 	taskHandler.coordination = s.coordination
 	s.coordination.taskNotifications = taskHandler
 	recovery := NewTaskRecoveryHandler(taskHandler, deps)
@@ -913,8 +904,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/tasks/persist/active", mw.RequireAuthz(authpkg.ActionList, "task", nil)(http.HandlerFunc(taskHandler.ActivePersist)))
 	mux.Handle("POST /api/v1/tasks/{id}/persist", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.SetPersist)))
 	if !taskForgeOwnsLegacyRoutes(deps) {
-		mux.Handle("GET /api/v1/tasks/{id}", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetTaskResource)))
-			mux.Handle("POST /api/v1/tasks/{id}/cancel", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.CancelMainTask)))
+		mux.Handle("POST /api/v1/tasks/{id}/cancel", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.CancelMainTask)))
 			mux.Handle("POST /api/v1/tasks/{id}/recover-review", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewIntervention("recover-review")))
 			mux.Handle("POST /api/v1/tasks/{id}/approve", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewIntervention("approve")))
 			mux.Handle("POST /api/v1/tasks/{id}/review-decision", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewIntervention("review-decision")))
@@ -924,7 +914,6 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 			mux.Handle("POST /api/v1/tasks/{id}/plan", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.PlanTask)))
 			mux.Handle("POST /api/v1/tasks/{id}/reject", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewTask(false)))
 			mux.Handle("POST /api/v1/tasks/{id}/submit", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.SubmitTask)))
-		mux.Handle("POST /api/v1/tasks/{id}/complete", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.CompleteTask)))
 	}
 	mux.Handle("POST /api/v1/tasks/{id}/begin", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.BeginTask)))
 	mux.Handle("POST /api/v1/tasks/{id}/branch", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.ReportTaskBranch)))
@@ -1001,8 +990,8 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// Registered after the public surface; never routed by Higress. The
 	// guard is the shared bearer + replay window, not the public claims
 	// chain.
-	registerTaskForgeGateway(mux, mw, deps.TaskForgeGateway, taskForgeOwnsTaskList(deps), taskForgeOwnsLegacyRoutes(deps), taskForgeOwnsTaskCreate(deps), deps.TaskForgeClaimsAudience, projh)
-	registerInternalRoutes(mux, deps, projh)
+	registerTaskForgeGateway(mux, mw, deps.TaskForgeGateway, taskForgeOwnsTaskList(deps), taskForgeOwnsLegacyRoutes(deps), taskForgeOwnsTaskCreate(deps), deps.TaskForgeClaimsAudience, taskHandler)
+	registerInternalRoutes(mux, deps, taskHandler)
 	// The controller owns the service notification route that feeds its internal
 	// webhook. Without it the service publisher falls back to its queue channel
 	// and service-side accept never projects into the main Task plan (dependents

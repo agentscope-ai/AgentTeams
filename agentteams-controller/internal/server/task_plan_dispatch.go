@@ -13,8 +13,8 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 )
 
-func (h *TaskHandler) readTaskPlan(ctx context.Context, key, planID string) (map[string]any, taskPlan, []byte, error) {
-	body, err := h.oss.GetObject(ctx, key)
+func (h *TaskHandler) readTaskPlan(ctx context.Context, key, planID string) (map[string]any, taskPlan, string, []byte, error) {
+	body, version, err := h.taskState.ReadTask(ctx, key)
 	var main map[string]any
 	var plan taskPlan
 	if err != nil || json.Unmarshal(body, &main) != nil {
@@ -31,7 +31,7 @@ func (h *TaskHandler) readTaskPlan(ctx context.Context, key, planID string) (map
 }
 
 func (h *TaskHandler) reconcileTaskPlan(ctx context.Context, key string) error {
-	strict, supported := h.oss.(conditionalWriter)
+	_, supported := h.oss.(conditionalWriter)
 	if !supported || h.coordination == nil {
 		return fmt.Errorf("task plan coordination unavailable")
 	}
@@ -105,10 +105,6 @@ func (h *TaskHandler) reconcileTaskPlan(ctx context.Context, key string) error {
 }
 
 func (h *TaskHandler) reconcileTaskPlanNode(ctx context.Context, key string, main map[string]any, plan taskPlan, node map[string]any, states map[string]string) error {
-	create, ok := h.oss.(createIfAbsentWriter)
-	if !ok {
-		return oss.ErrConditionalUnsupported
-	}
 	// A planned node already has a public identity. Persist its record before
 	// dependencies are ready so the Leader can inspect and amend future work.
 	id := coordinationString(node, "task_id")
@@ -140,8 +136,8 @@ func (h *TaskHandler) reconcileTaskPlanNode(ctx context.Context, key string, mai
 	return h.dispatchTaskPlanNode(ctx, key, plan, planned, dependencies)
 }
 
-func (h *TaskHandler) dispatchTaskPlanNode(ctx context.Context, mainKey string, plan taskPlan, node map[string]any, dependencies []string, create createIfAbsentWriter) error {
-	main, _, _, err := h.readTaskPlan(ctx, mainKey, plan.ID)
+func (h *TaskHandler) dispatchTaskPlanNode(ctx context.Context, mainKey string, plan taskPlan, node map[string]any, dependencies []string) error {
+	main, _, _, _, err := h.readTaskPlan(ctx, mainKey, plan.ID)
 	if err != nil {
 		return err
 	}
@@ -285,7 +281,6 @@ func (h *TaskHandler) dispatchTaskPlanNode(ctx context.Context, mainKey string, 
 }
 
 func (h *TaskHandler) assignTaskPlanNode(ctx context.Context, key, planID, id string) error {
-	strict := h.oss.(conditionalWriter)
 	for attempt := 0; attempt < 3; attempt++ {
 		main, _, version, _, err := h.readTaskPlan(ctx, key, planID)
 		if err != nil {

@@ -16,7 +16,7 @@ import (
 // service, so the controller has no review write path to update the stored
 // node state; without this projection the accepted node stays in_progress and
 // dependent nodes can never be dispatched.
-func (h *ProjectHandler) ProjectServiceAccept(ctx context.Context, taskID string) error {
+func (h *TaskHandler) ProjectServiceAccept(ctx context.Context, taskID string) error {
 	if h.taskForgeReader == nil || h.taskState == nil || h.coordination == nil {
 		return fmt.Errorf("task projection unavailable")
 	}

@@ -93,7 +93,7 @@ func (h *TaskHandler) checkPendingSubmission(ctx context.Context, key string, bo
 	if json.Unmarshal(task["task_plan_id"], &planID) != nil || planID == "" || json.Unmarshal(task["room_id"], &room) != nil {
 		return true
 	}
-	main, plan, _, _, err := h.readTaskPlan(ctx, mainKey, planID)
+	main, plan, version, _, err := h.readTaskPlan(ctx, mainKey, planID)
 	if err != nil {
 		return false
 	}

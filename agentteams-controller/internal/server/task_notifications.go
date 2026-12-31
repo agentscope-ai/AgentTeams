@@ -68,7 +68,15 @@ func (h *TaskHandler) flushTaskNotification(ctx context.Context, key, kind strin
 		// compares against (task/v1 designsection 2.2 CAS alignment;
 		// — re-deriving the digest from the document bytes
 		// never matched an R1 commit).
-		body, version, err := h.taskState.ReadTask(ctx, key)
+		var body []byte
+		var version string
+		var err error
+		if h.taskState != nil {
+			body, version, err = h.taskState.ReadTask(ctx, key)
+		} else {
+			body, err = h.oss.GetObject(ctx, key)
+			version = contentETag(body)
+		}
 		var task map[string]json.RawMessage
 		var intents map[string]taskNotificationIntent
 		if err != nil || json.Unmarshal(body, &task) != nil || json.Unmarshal(task["task_notifications"], &intents) != nil {
@@ -126,7 +134,7 @@ func (h *TaskHandler) flushTaskNotification(ctx context.Context, key, kind strin
 				return taskNotificationStatus{Status: "pending", Error: "assignment task snapshot unavailable"}
 			}
 			mainKey := path.Join(path.Dir(path.Dir(key)), intent.Event.MainTaskID, "meta.json")
-			main, plan, _, err := h.readTaskPlan(ctx, mainKey, coordinationString(execution, "task_plan_id"))
+			main, plan, _, _, err := h.readTaskPlan(ctx, mainKey, coordinationString(execution, "task_plan_id"))
 			if err != nil || persistPaused(main) || execution["room_id"] != plan.RoomID || taskStatusIsTerminal(coordinationString(main, "status")) {
 				return taskNotificationStatus{Status: "pending", Error: "assignment task room unavailable"}
 			}
@@ -327,7 +335,7 @@ func (h *TaskHandler) recoverTaskNotifications(ctx context.Context) {
 					}
 					continue
 				}
-				body, version, err := h.taskState.ReadTask(ctx, key)
+				body, _, err := h.taskState.ReadTask(ctx, key)
 				if err != nil {
 					continue
 				}
@@ -377,7 +385,7 @@ func (h *TaskHandler) recoverTaskNotifications(ctx context.Context) {
 				if h.reconcileVerification(ctx, key, body, task, time.Now().UTC()) {
 					continue
 				}
-				checked := h.checkTaskSubmission(ctx, key, body, version, task, intents)
+				checked := h.checkTaskSubmission(ctx, key, body, task, intents)
 				checked = h.checkStalledExecution(ctx, key, body, task, intents, time.Now()) && checked
 				if submitted, ok := intents["submitted"]; ok && (submitted.ReviewCard != nil || string(task["status"]) == `"submitted"` && (string(task["decision_class"]) == `"r1"` || string(task["decisionClass"]) == `"r1"`)) {
 					checked = h.reconcileReviewCard(ctx, key, body, submitted) && checked

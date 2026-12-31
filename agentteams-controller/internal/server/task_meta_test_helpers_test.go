@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
@@ -10,43 +9,10 @@ import (
 	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
-	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 
-	k8sruntime "k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
-
-// roleAuthenticator is a fake Authenticator returning a fixed identity.
-// The full-HTTP-chain tests need worker identities the way alwaysAdminAuth
-// (project_handler_test.go) provides admin.
-type roleAuthenticator struct{ identity *authpkg.CallerIdentity }
-
-func (a *roleAuthenticator) Authenticate(_ context.Context, _ string) (*authpkg.CallerIdentity, error) {
-	return a.identity, nil
-}
-
-func taskMeta(extra map[string]any) map[string]any {
-	meta := map[string]any{
-		"task_id":    "t1",
-		"project_id": "p1",
-		"status":     "in_progress",
-		"room_id":    "!room:example.org",
-	}
-	for key, value := range extra {
-		meta[key] = value
-	}
-	return meta
-}
-
-func taskMetaBody(meta map[string]any) string {
-	raw, err := json.Marshal(meta)
-	if err != nil {
-		panic(err)
-	}
-	return string(raw)
-}
 
 func taskMetaETag(t *testing.T, store *ossfake.Memory, key string) string {
 	t.Helper()
@@ -72,21 +38,6 @@ func metaCommitKey(teamID, projectID string) string {
 		return "shared/projects/" + projectID + "/meta.json"
 	}
 	return "teams/" + teamID + "/shared/projects/" + projectID + "/meta.json"
-}
-
-// newProjectTestHandlerWithOSS builds a handler with a custom StorageClient
-// (e.g. a wrapper that injects concurrent writes).
-func newProjectTestHandlerWithOSS(t *testing.T, o oss.StorageClient) *ProjectHandler {
-	t.Helper()
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).Build()
-	return NewProjectHandler(k8s, "default", o)
-}
-
-func newSnapshotTestHandler(t *testing.T, store *ossfake.Memory, objs ...k8sruntime.Object) *ProjectHandler {
-	t.Helper()
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(objs...).Build()
-	var o oss.StorageClient = &bareLikeOSS{Memory: store}
-	return NewProjectHandler(k8s, "default", o)
 }
 
 // freshnessScriptedOSS wraps mcLikeOSS to (a) override the StatMeta mtime

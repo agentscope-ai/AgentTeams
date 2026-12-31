@@ -122,6 +122,12 @@ def project(record, harness, worker, compatibility=None):
                   accessToken=credential("matrixTokenEnv", "AGENTTEAMS_WORKER_MATRIX_TOKEN", record.get("matrix", {}).get("accessToken")))
     if harness == "qoder" and os.getenv("AGENTTEAMS_QODER_SUBSCRIPTION") != "1":
         raise ValueError("Qoder requires qoder-subscription")
+    if harness == "codex" and os.getenv("AGENTTEAMS_CODEX_SUBSCRIPTION") == "1":
+        if member.get("subscription") != "chatgpt" or record.get("desired", {}).get("model") is not None:
+            raise ValueError("Codex subscription requires an isolated ChatGPT binding")
+        return {"channels": {"matrix": matrix}}
+    if harness == "codex" and member.get("subscription"):
+        raise ValueError("Codex gateway process cannot use a subscription binding")
     if harness in {"antigravity", "codex-chatgpt", "qoder"}:
         return {"channels": {"matrix": matrix}}
     output = copy.deepcopy(compatibility or {})

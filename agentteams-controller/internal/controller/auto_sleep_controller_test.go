@@ -108,6 +108,7 @@ func TestAutoSleepSkipsBusyOrUnmanagedWorkers(t *testing.T) {
 	scheme := newControllerTestScheme(t)
 	one, managed, edge := 1, false, v1beta1.DeployModeEdge
 	for name, change := range map[string]func(*v1beta1.Worker){
+		"pending-switch": func(w *v1beta1.Worker) { w.Status.Phase = "Pending" },
 		"manual-wake":    func(w *v1beta1.Worker) { w.Status.LastWakeAt = "2026-05-12T10:15:00Z" },
 		"unknown-status": func(w *v1beta1.Worker) { w.Status.AgentStatus = "" },
 		"unknown-count":  func(w *v1beta1.Worker) { w.Status.RunningTaskCount = nil },

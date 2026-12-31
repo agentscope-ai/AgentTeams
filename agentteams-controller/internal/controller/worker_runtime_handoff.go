@@ -214,7 +214,7 @@ func (r *WorkerReconciler) reconcileHandoffTarget(ctx context.Context, w *v1beta
 		if m.TeamName != "" && backend.UsesMemberRuntimeConfig(op.TargetRuntime) {
 			// TeamReconciler writes runtime.yaml after the Worker spec changes.
 			// A target started before that write can load the source config and exit.
-			if _, err := service.WorkerRuntimeConfigGeneration(ctx, r.RuntimeStore.Storage, w.Spec.EffectiveWorkerName(w.Name), op.TargetRuntime); err != nil {
+			if err := service.RequireHandoffRuntimeConfig(ctx, r.RuntimeStore.Storage, w.Spec.EffectiveWorkerName(w.Name), op.TargetRuntime); err != nil {
 				state.Message = "Waiting for the team runtime configuration for " + op.TargetRuntime
 				return wait, nil
 			}

@@ -82,6 +82,10 @@ func (c *AutoSleepController) defaultTimeout(ctx context.Context) (string, error
 }
 
 func (c *AutoSleepController) canSleep(w *v1beta1.Worker, fallback string) bool {
+	// The idle timestamp belongs to the previous process during a handoff.
+	if w.Status.Phase == "Pending" {
+		return false
+	}
 	if w.Annotations[v1beta1.WorkerAPIDomain] != "" {
 		return false
 	}

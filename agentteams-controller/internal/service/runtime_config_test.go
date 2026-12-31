@@ -440,6 +440,9 @@ func checkSubscriptionProjection(t *testing.T, runtime, selected string) {
 			if err := yaml.Unmarshal(raw, &doc); err != nil {
 				t.Fatal(err)
 			}
+			if name, sub := v1beta1.RuntimeFields(runtime); doc.Member.Runtime != name || doc.Member.Subscription != sub {
+				t.Fatalf("%s: expected separate Harness and subscription fields, got %q and %q", role, doc.Member.Runtime, doc.Member.Subscription)
+			}
 			if doc.Desired.Model != nil || doc.Desired.NativeModel != model || doc.Desired.NativeEffort != level {
 				t.Errorf("%s: wrong account projection for %q", role, model)
 			}
@@ -451,12 +454,35 @@ func TestWorkerHarnessRuntime(t *testing.T) {
 	for name, want := range map[string]string{
 		backend.RuntimeQwenChatGPT:     backend.RuntimeQwenPaw,
 		backend.RuntimeDSHChatGPT:      backend.RuntimeDeepSeekHarness,
-		backend.RuntimeChatGPT:         backend.RuntimeChatGPT,
+		backend.RuntimeChatGPT:         backend.RuntimeCodex,
 		backend.RuntimeQwenPaw:         backend.RuntimeQwenPaw,
 		backend.RuntimeDeepSeekHarness: backend.RuntimeDeepSeekHarness,
 	} {
 		if got := WorkerHarnessRuntime(name); got != want {
 			t.Errorf("worker runtime for %q: got %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestHandoffWaitsForMatchingAccountEvenOnSameHarness(t *testing.T) {
+	store := ossfake.NewMemory()
+	for _, profile := range []string{backend.RuntimeCodex, backend.RuntimeChatGPT} {
+		doc := memberRuntimeConfigDocument{APIVersion: "agentteams.io/v1beta1", Kind: memberRuntimeConfigKind}
+		doc.Member.RuntimeName = "leader"
+		doc.Member.Runtime, doc.Member.Subscription = v1beta1.RuntimeFields(profile)
+		doc.Storage.MemberPrefix = "agents/leader"
+		raw, err := yaml.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PutObject(t.Context(), memberRuntimeConfigObjectKey("leader"), raw); err != nil {
+			t.Fatal(err)
+		}
+		for _, target := range []string{backend.RuntimeCodex, backend.RuntimeChatGPT} {
+			err := RequireHandoffRuntimeConfig(t.Context(), store, "leader", target)
+			if (err == nil) != (profile == target) {
+				t.Fatalf("profile %q, target %q: %v", profile, target, err)
+			}
 		}
 	}
 }

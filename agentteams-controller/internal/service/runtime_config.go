@@ -41,6 +41,20 @@ func WorkerRuntimeConfigGeneration(ctx context.Context, store oss.StorageClient,
 	return doc.Metadata.Generation, err
 }
 
+// RequireHandoffRuntimeConfig waits for the new account mode even when
+// both the outgoing and incoming processes use the same Harness.
+func RequireHandoffRuntimeConfig(ctx context.Context, store oss.StorageClient, name, profile string) error {
+	doc, err := readWorkerRuntimeConfig(ctx, store, name, profile)
+	if err != nil {
+		return err
+	}
+	_, subscription := v1beta1.RuntimeFields(profile)
+	if doc.Member.Subscription != subscription {
+		return fmt.Errorf("target subscription configuration is not published")
+	}
+	return nil
+}
+
 // RequireWorkspacePromptRuntimeConfig prevents the replacement from starting
 // before the Team has published the workspace prompt selector.
 func RequireWorkspacePromptRuntimeConfig(ctx context.Context, store oss.StorageClient, name, runtime string) error {
@@ -174,6 +188,7 @@ type memberRuntimeConfigMember struct {
 	RuntimeName    string `json:"runtimeName"`
 	Role           string `json:"role,omitempty"`
 	Runtime        string `json:"runtime"`
+	Subscription   string `json:"subscription,omitempty"`
 	MatrixUserID   string `json:"matrixUserId,omitempty"`
 	PersonalRoomID string `json:"personalRoomId,omitempty"`
 }
@@ -495,6 +510,7 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 	if runtime == "" {
 		runtime = backend.ResolveRuntime("", "")
 	}
+	harness, subscription := v1beta1.RuntimeFields(runtime)
 	role := strings.TrimSpace(req.Role)
 	if role == "" {
 		role = "worker"
@@ -585,7 +601,8 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 			Name:           req.Name,
 			RuntimeName:    runtimeName,
 			Role:           role,
-			Runtime:        WorkerHarnessRuntime(runtime),
+			Runtime:        harness,
+			Subscription:   subscription,
 			MatrixUserID:   req.MatrixUserID,
 			PersonalRoomID: req.PersonalRoomID,
 		},
@@ -833,14 +850,9 @@ func (d *Deployer) preserveExistingRuntimeTeamContext(ctx context.Context, runti
 	}
 }
 
+// WorkerHarnessRuntime returns only the identity used for process registration.
+// Admission separately checks the account service and the new instance ID.
 func WorkerHarnessRuntime(runtime string) string {
-	switch runtime {
-	case backend.RuntimeQwenChatGPT:
-		return backend.RuntimeQwenPaw
-	case backend.RuntimeQoderSubscription:
-		return backend.RuntimeQoder
-	case backend.RuntimeDSHChatGPT:
-		return backend.RuntimeDeepSeekHarness
-	}
-	return runtime
+	harness, _ := v1beta1.RuntimeFields(runtime)
+	return harness
 }

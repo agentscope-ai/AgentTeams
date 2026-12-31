@@ -29,6 +29,20 @@ class WorkerRuntimeConfigTests(unittest.TestCase):
         with patch.dict("os.environ", {"TEST_MATRIX_BINDING": "current-matrix-token", "TEST_GATEWAY_BINDING": "current-model-key"}):
             return config.project(record, record["member"]["runtime"], "worker", legacy)
 
+    def test_codex_subscription_requires_both_launch_mode_and_account_selection(self):
+        data = self.record("codex")
+        data["member"]["subscription"] = "chatgpt"
+        with patch.dict("os.environ", {"AGENTTEAMS_CODEX_SUBSCRIPTION": "1"}):
+            with self.assertRaises(ValueError):
+                self.project(data)
+            del data["desired"]["model"]
+            self.assertEqual(set(self.project(data)), {"channels"})
+            with self.assertRaises(ValueError):
+                self.project(self.record("codex"))
+        with patch.dict("os.environ", {"AGENTTEAMS_CODEX_SUBSCRIPTION": "0"}):
+            with self.assertRaises(ValueError):
+                self.project(data)
+
     def test_same_format_projects_all_six_harnesses_without_native_files(self):
         for harness in ("claudecode", "codex", "hermes", "qwenpaw", "deepseek-harness", "openclaw", "openhuman"):
             with self.subTest(harness=harness):

@@ -18,7 +18,7 @@ type wakeHint struct {
 	until            time.Time
 }
 
-func (r *MessageWakeRouter) dynamicRoomLeader(ctx context.Context, room string, human *v1.Human, now time.Time) (*v1.Worker, error) {
+func (r *MessageWakeRouter) dynamicRecipient(ctx context.Context, room string, human *v1.Human, target *v1.Worker, now time.Time) (*v1.Worker, error) {
 	if r.matrix == nil || r.store == nil {
 		return nil, nil
 	}
@@ -31,7 +31,14 @@ func (r *MessageWakeRouter) dynamicRoomLeader(ctx context.Context, room string, 
 		return nil, err
 	}
 	team := &owners.Items[0]
-	w, err := r.leader(ctx, team)
+	// Explicit mentions retain their exact recipient. Only implicit Human
+	// messages route to the default Leader (including assistant topics).
+	w := target
+	if target == nil {
+		w, err = r.leader(ctx, team)
+	} else if hint.task == "" || wakeMember(team, target) == nil {
+		return nil, nil
+	}
 	if err != nil || !r.pending(w) {
 		return nil, err
 	}

@@ -98,7 +98,7 @@ func (r *MessageWakeRouter) Route(ctx context.Context, room, sender, target stri
 
 func (r *MessageWakeRouter) resolve(ctx context.Context, room, sender, target string, now time.Time) (*v1.Worker, error) {
 	if target != "" {
-		return r.mentionedWorker(ctx, room, target)
+		return r.mentionedWorker(ctx, room, target, now)
 	}
 	var humans v1.HumanList
 	if err := r.lookup(ctx, sender, &humans); err != nil || len(humans.Items) != 1 {
@@ -123,10 +123,10 @@ func (r *MessageWakeRouter) resolve(ctx context.Context, room, sender, target st
 		}
 		return nil, nil
 	}
-	return r.dynamicRoomLeader(ctx, room, human, now)
+	return r.dynamicRecipient(ctx, room, human, nil, now)
 }
 
-func (r *MessageWakeRouter) mentionedWorker(ctx context.Context, room, target string) (*v1.Worker, error) {
+func (r *MessageWakeRouter) mentionedWorker(ctx context.Context, room, target string, now time.Time) (*v1.Worker, error) {
 	var workers v1.WorkerList
 	if err := r.lookup(ctx, target, &workers); err != nil || len(workers.Items) != 1 {
 		return nil, err
@@ -139,20 +139,31 @@ func (r *MessageWakeRouter) mentionedWorker(ctx context.Context, room, target st
 		return w, nil
 	}
 	var teams v1.TeamList
-	if err := r.lookup(ctx, room, &teams); err != nil || len(teams.Items) != 1 {
+	if err := r.lookup(ctx, room, &teams); err != nil || len(teams.Items) > 1 {
 		return nil, err
 	}
-	t := &teams.Items[0]
-	if !isTeamMemberRef(t, w.Name) {
-		return nil, nil
+	if len(teams.Items) == 0 {
+		return r.dynamicRecipient(ctx, room, nil, w, now)
 	}
-	for _, m := range t.Status.Members {
-		if m.Name == w.Name && m.MatrixUserID == target && (m.Role == roleTeamWorker || m.Role == roleTeamLeader) &&
-			(room == m.RoomID || room == t.Status.TeamRoomID || (room == t.Status.LeaderDMRoomID && m.Role == roleTeamLeader)) {
-			return w, nil
-		}
+	t := &teams.Items[0]
+	m := wakeMember(t, w)
+	if m != nil && (room == m.RoomID || room == t.Status.TeamRoomID || (room == t.Status.LeaderDMRoomID && m.Role == roleTeamLeader)) {
+		return w, nil
 	}
 	return nil, nil
+}
+
+func wakeMember(team *v1.Team, target *v1.Worker) *v1.TeamMemberStatus {
+	if !isTeamMemberRef(team, target.Name) {
+		return nil
+	}
+	for i := range team.Status.Members {
+		m := &team.Status.Members[i]
+		if m.Name == target.Name && m.MatrixUserID == target.Status.MatrixUserID && (m.Role == roleTeamWorker || m.Role == roleTeamLeader) {
+			return m
+		}
+	}
+	return nil
 }
 
 // isTeamMemberRef reports whether name is a referenced member of the team

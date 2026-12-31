@@ -91,9 +91,13 @@ func TestIndexedWakeBurst(t *testing.T) {
 	team.Status.TeamRoomID, team.Status.LeaderDMRoomID = "!team:test", "!dm:test"
 	team.Status.AssistantRecipient = recipient
 	team.Status.Members = []v1.TeamMemberStatus{{Name: "lead", Role: "team_leader", MatrixUserID: "@lead:test"}}
+	dev := &v1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "default", UID: "dev-id"}}
+	dev.Status.MatrixUserID, dev.Spec.State = "@dev:test", &sleeping
+	team.Spec.WorkerMembers = append(team.Spec.WorkerMembers, v1.TeamWorkerRef{Name: "dev", Role: "worker"})
+	team.Status.Members = append(team.Status.Members, v1.TeamMemberStatus{Name: "dev", Role: "worker", MatrixUserID: "@dev:test"})
 	var stale atomic.Pointer[v1.Worker]
-	k := wakeTestClient(newAppserviceTestScheme(t)).WithStatusSubresource(worker).
-		WithObjects(team, human, worker).
+	k := wakeTestClient(newAppserviceTestScheme(t)).WithStatusSubresource(worker, dev).
+		WithObjects(team, human, worker, dev).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				if snapshot := stale.Load(); snapshot != nil {
@@ -119,9 +123,15 @@ func TestIndexedWakeBurst(t *testing.T) {
 	h := NewAppserviceHandler("token", service.NewMessageWakeRouter(k, "default", rooms, store))
 	now := time.Now()
 	h.now = func() time.Time { return now }
-	deliver := func(room, sender, id string, status int) {
+	deliver := func(room, sender, id string, status int, target ...string) {
 		event := matrixEvent{RoomID: room, Type: "m.room.message", Sender: sender, EventID: id}
 		event.Content.Body, event.Content.MsgType = "进度如何？", "m.text"
+		if len(target) > 0 {
+			event.Content.Mentions = &struct {
+				UserIDs []string `json:"user_ids"`
+				Room    bool     `json:"room,omitempty"`
+			}{UserIDs: target}
+		}
 		req := httptest.NewRequest("PUT", "/transactions/t", txnBody(t, []matrixEvent{event}))
 		req.Header.Set("Authorization", "Bearer token")
 		rec := httptest.NewRecorder()
@@ -198,5 +208,27 @@ func TestIndexedWakeBurst(t *testing.T) {
 		if writes.Load() != int32(3+i) {
 			t.Fatalf("missing wake for %s", room)
 		}
+	}
+
+	sleep()
+	deliver("!foreign:test", "@worker:test", "$foreign-mention", 200, "@lead:test")
+	deliver("!task:test", "@alice:test", "$other-target", 200, "@another:test")
+	if writes.Load() != 6 {
+		t.Fatal("explicit mention bypassed task ownership or changed the target")
+	}
+	deliver("!task:test", "@worker:test", "$handoff", 200, "@lead:test")
+	if writes.Load() != 7 {
+		t.Fatal("Worker handoff did not wake the mentioned task Leader")
+	}
+	sleep()
+	deliver("!task:test", "@alice:test", "$supplement", 200, "@lead:test")
+	if writes.Load() != 8 {
+		t.Fatal("explicit Human mention did not wake the task Leader")
+	}
+
+	sleep()
+	deliver("!task:test", "@lead:test", "$worker", 200, "@dev:test")
+	if err := k.Get(ctx, client.ObjectKeyFromObject(dev), dev); err != nil || dev.Spec.DesiredState() != "Running" || writes.Load() != 9 {
+		t.Fatal("directed task message must wake the named Worker only")
 	}
 }

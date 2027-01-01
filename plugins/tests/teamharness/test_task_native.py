@@ -1074,3 +1074,28 @@ def test_ready_event_uses_optional_short_read_without_changing_explicit_tool(bri
     assert "--artifact" in calls[1][0] and digest in calls[1][0]
     bridge.task_cli.run(dict(action="files_read", taskId="step", artifactId="art"))
     assert [timeout for _, timeout in calls] == [120, 2, 120]
+
+
+def test_scheduled_rework_requires_current_watch_and_parent(bridge, monkeypatch):
+    import task_canonical
+    monkeypatch.setattr(task_canonical, 'admit', lambda _: {'ok': True})
+    row = dict(id="step", mainTaskId="main", status="completed", submissionId="v1")
+    watch = dict(generation="g", delivery="d")
+    writes = []
+    def call(args):
+        if args["action"] == "get":
+            return {"task": dict(kind="main", id="main", persist=watch, acceptedResults=[row])}
+        writes.append(args["action"])
+        return {"ok": False, "effect": "none"}
+    payload = dict(operation="task", context=dict(role="leader", persistTurn=dict(taskId="main", generation="g"),
+                   context=dict(persist=dict(watch))), arguments=dict(action="rework", taskId="step",
+                   submissionId="v1", spec="Fix review", note="new comment"))
+    bridge.invoke(payload, call=call)
+    watch["delivery"] = "new"
+    with pytest.raises(ValueError, match="current main Task"):
+        bridge.invoke(payload, call=call)
+    watch["delivery"] = "d"
+    row["mainTaskId"] = "other"
+    with pytest.raises(ValueError, match="current main Task"):
+        bridge.invoke(payload, call=call)
+    assert writes == ["rework"]

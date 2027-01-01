@@ -681,6 +681,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/gateway/manager-mcp/mcpServer/consumers", managerMCPHandler)
 	mux.Handle("PUT /api/v1/gateway/manager-mcp/mcpServer/consumers", managerMCPHandler)
 	assets := &gatewayAssets{gateway: deps.Gateway, resources: rh, gatewayURL: deps.GatewayURL, workerKey: probe.key, modelProbeKey: managerProbe.key}
+	taskHandler.prRead = assets.readPR
 	secure := newSecureInputs(assets, assistant.reader(), deps.Namespace)
 	secure.prefix = authpkg.ResourcePrefix(deps.ResourcePrefix)
 	mux.Handle("GET /api/v1/native-models/{provider}/{name}", mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(http.HandlerFunc(secure.nativeModels)))

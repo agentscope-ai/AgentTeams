@@ -607,3 +607,15 @@ def test_refresh_reuses_verified_text_only_on_identical_task_submission_and_file
                   node if field in {"taskId", "submissionId"} else task)
         target[field] = "changed"
         assert context.reuse_ready_evidence(changed, ready) == changed
+
+
+def test_pr_focus_only_on_current_complete_observation():
+    nodes = [{"taskId": "done", "status": "completed"}]
+    observation = {"complete": True, "delivery": "d1", "unchanged": True}
+    def fact():
+        return scheduled_check(nodes, pullRequests=observation)["fact"]
+    assert "PR 状态无更新" in fact() and "action=rework" in fact()
+    observation["complete"] = False
+    assert "incomplete" in fact() and "PR 状态无更新" not in fact()
+    observation["delivery"] = "old"
+    assert "incomplete" not in fact()

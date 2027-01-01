@@ -478,6 +478,25 @@ func TestLeaderCompletionRecoveryAfterFinalReply(t *testing.T) {
 	if monitored := check(original); monitored.Status != "completed" || monitored.Replays != 0 {
 		t.Fatal("delivered acceptance question must not be replayed alongside a persist watch")
 	}
+	savedCP := *cp
+	cp.Delivery, cp.ReplyEvent = "pending", ""
+	cp.Result = &taskArtifact{Key: "silent", Size: 8, SHA256: "b07800ad4773f8feebc6d0467596ecdf82f855d96b1b1a860e4f51462d288f89"}
+	retry := func(expect bool) {
+		t.Helper()
+		write()
+		attempt := original
+		if queued, err := h.retryAfterNativeFailure(ctx, &attempt, attempt.NativeID); err != nil || queued != expect || (!expect && attempt.Status != "completed") {
+			t.Fatalf("retry=%v delivery=%+v err=%v", queued, attempt, err)
+		}
+	}
+	retry(false)
+	cp.Operation = &taskOperation{State: "started"}
+	retry(true)
+	cp.Operation = nil
+	cp.Result.SHA256 = "other"
+	retry(true)
+	*cp = savedCP
+	write()
 	delete(main, "persist")
 	putTaskRecord(store, mainKey, main)
 	d := check(original)

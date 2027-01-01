@@ -398,6 +398,15 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
         if context.get("completion"):
             candidates = (context.get("context") or {}).get("acceptedResults", [])
             matches = [child for child in candidates if child.get("mainTaskId") == context["completion"]]
+        elif identity and (turn := context.get("persistTurn")):
+            main = call({"action": "get", "taskId": turn["taskId"], **({"team": arguments["team"]} if arguments.get("team") else {})}).get("task") or {}
+            watch = main.get("persist") or {}
+            matches = []
+            if (main.get("kind") == "main" and main.get("id") == turn["taskId"]
+                    and watch.get("generation") and watch["generation"] == turn.get("generation")
+                    and watch.get("delivery") == ((context.get("context") or {}).get("persist") or {}).get("delivery")
+                    and watch.get("delivery") and watch.get("state") not in {"expired", "budget_reached", "usage_unavailable"}):
+                matches = [row for row in main.get("acceptedResults") or [] if row.get("mainTaskId") == main["id"]]
         elif identity and (room := _source_room(context)):
             child = call({"action": "get", "taskId": identity, **({"team": arguments["team"]} if arguments.get("team") else {})}).get("task") or {}
             matches = [child] if child.get("kind") == "execution" and child.get("roomId") == room else []

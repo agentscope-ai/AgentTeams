@@ -317,6 +317,15 @@ func (h *TaskHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 				task["task_notifications"] = notices
 			}
 			delivery := in.Generation + "-" + now.Format("20060102T150405.000000000")
+			if coordinationReady(task) {
+				h.observePRs(r.Context(), caller.Team, p, delivery)
+				if persistStopped(p, time.Now()) {
+					writeError(w, 409, "watch expired")
+					return
+				}
+			} else {
+				delete(p, "pullRequests")
+			}
 			p["delivery"], p["lastWake"] = delivery, now.Format(time.RFC3339)
 			notices["persist"] = taskNotificationIntent{Event: coordinationEvent{Kind: "task_persist", MainTaskID: id, DeliveryID: delivery}, ActorRole: caller.Role, ActorName: caller.Username, Team: caller.Team, Status: "pending"}
 		}

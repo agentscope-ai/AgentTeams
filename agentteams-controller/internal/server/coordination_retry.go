@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,18 +73,8 @@ func (h *CoordinationHandler) recoverUnfinishedPhase(ctx context.Context, d *coo
 		return
 	}
 	d.CompletionCheckAt = now.Add(time.Minute)
-	worker, err := h.worker(ctx, e.RecipientName)
-	if err != nil {
-		return
-	}
-	store := service.WorkerMatrixStore{Storage: h.deps.OSS}
-	input, err := store.Input(ctx, worker.Spec.EffectiveWorkerName(worker.Name), service.WorkerMatrixEventKey(e.RoomID, d.MatrixEventID))
-	if err != nil {
-		return
-	}
-	var run taskExecution
-	if json.Unmarshal(input.Execution, &run) != nil ||
-		run.InstanceID != d.NativeStart.InstanceID || run.ProcessID != d.NativeStart.ProcessID || run.Runtime != d.NativeStart.Runtime {
+	run, ok := h.phaseExecution(ctx, d, e)
+	if !ok {
 		return
 	}
 	cp := run.Checkpoint
@@ -125,6 +116,51 @@ func (h *CoordinationHandler) recoverUnfinishedPhase(ctx context.Context, d *coo
 	}
 }
 
+func (h *CoordinationHandler) phaseExecution(ctx context.Context, d *coordinationDelivery, e coordinationEvent) (taskExecution, bool) {
+	if d.NativeStart == nil || !strings.HasPrefix(d.MatrixEventID, "$") || d.NativeID != "matrix:"+d.MatrixEventID {
+		return taskExecution{}, false
+	}
+	worker, err := h.worker(ctx, e.RecipientName)
+	if err != nil {
+		return taskExecution{}, false
+	}
+	store := service.WorkerMatrixStore{Storage: h.deps.OSS}
+	input, err := store.Input(ctx, worker.Spec.EffectiveWorkerName(worker.Name), service.WorkerMatrixEventKey(e.RoomID, d.MatrixEventID))
+	if err != nil {
+		return taskExecution{}, false
+	}
+	var run taskExecution
+	if json.Unmarshal(input.Execution, &run) != nil ||
+		run.InstanceID != d.NativeStart.InstanceID || run.ProcessID != d.NativeStart.ProcessID || run.Runtime != d.NativeStart.Runtime {
+		return taskExecution{}, false
+	}
+	return run, true
+}
+
+// NO_REPLY is a saved decision to wait. Settle only this exact ready
+// notification, never the watched task or an unconfirmed operation.
+func (h *CoordinationHandler) waitingForWatch(ctx context.Context, d *coordinationDelivery) bool {
+	e := d.Event
+	if e.Kind != "main_task_ready" {
+		return false
+	}
+	main, _, err := h.state(ctx, e)
+	if err != nil || !persistRunnable(main) {
+		return false
+	}
+	run, ok := h.phaseExecution(ctx, d, e)
+	cp := run.Checkpoint
+	if !ok || (run.State != "active" && run.State != "completed") || cp == nil || cp.Result == nil || cp.Delivery != "pending" || cp.ReplyEvent != "" || len(cp.RemainingSteps) > 0 || unresolvedOperation(cp) {
+		return false
+	}
+	const silent = "NO_REPLY"
+	if cp.Result.Size != int64(len(silent)) || cp.Result.SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(silent))) {
+		return false
+	}
+	op, err := h.completionOperationState(ctx, e)
+	return err == nil && op != "started" && op != "unknown"
+}
+
 // retryAfterNativeFailure is called only after the framework has ended a turn
 // with a retryable Task-tool error. Polling an unfinished task is not this fact.
 // The caller must persist the changed delivery with its original CAS condition.
@@ -145,6 +181,10 @@ func (h *CoordinationHandler) retryAfterNativeFailure(ctx context.Context, d *co
 	}
 	if settled, err := h.settleHumanReview(ctx, d); err != nil || settled {
 		return false, err
+	}
+	if h.waitingForWatch(ctx, d) {
+		d.Status, d.Error = "completed", ""
+		return false, nil
 	}
 	return d.queueNativeRetry(), nil
 }

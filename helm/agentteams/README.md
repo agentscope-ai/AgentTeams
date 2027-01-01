@@ -206,7 +206,7 @@ controller:
 
 The next Pod creation mounts /opt/agent-data. Let busy Workers finish before
 replacing existing Pods. The init container prepares tools, cache and projects
-for the member UID 10302 without mounting login or API credentials. Keep
+for the member UID 10302 (10301 for Qoder) without mounting login or API credentials. Keep
 approved tools in tools/bin and separate incompatible toolchains by version
 and architecture. Go, npm, pip and uv use per-Worker cache defaults unless
 overridden. Harness sandbox permissions still apply. Task outputs stay in the

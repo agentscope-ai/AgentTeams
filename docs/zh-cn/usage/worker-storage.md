@@ -45,7 +45,7 @@ Controller 保留 Worker 显式设置的同名变量。磁盘不足时先执行 
 
 ## 管理员配置与排查
 
-适用于 Controller 管理的本地 Codex、QwenPaw、Hermes、DeepSeek Harness、OpenHuman、Claude Code 和 Antigravity Worker。远程 Worker、Manager 和独立沙箱不自动继承挂载。已有容器需要重建，建议等任务完成后再操作。原临时目录中的文件需要提前迁移。
+适用于 Controller 管理的本地 Codex、QwenPaw、Hermes、DeepSeek Harness、OpenHuman、Claude Code、Qoder 和 Antigravity Worker，包括 Codex、QwenPaw 和 DeepSeek 的 ChatGPT 订阅配置。远程 Worker、Manager 和独立沙箱不自动继承挂载。已有容器需要重建，建议等任务完成后再操作。原临时目录中的文件需要提前迁移。
 
 ### Docker
 
@@ -55,7 +55,7 @@ Controller 保留 Worker 显式设置的同名变量。磁盘不足时先执行 
 docker inspect --format '{{range .Mounts}}{{println .Name .Destination .RW}}{{end}}' "$CONTAINER"
 ```
 
-遇到 `WorkerVolumeCreateFailed` 时 Worker 可能在无卷状态启动，检查 Docker 磁盘及卷驱动后重建。已有同名文件或符号链接与三个目录冲突时，先备份再处理。普通卷沿用容器名，Antigravity 按成员 UID 命名。删除成员后检查残留卷，再将同名成员分配给其他人。
+遇到 `WorkerVolumeCreateFailed` 时 Worker 可能在无卷状态启动，检查 Docker 磁盘及卷驱动后重建。已有同名文件或符号链接与三个目录冲突时，先备份再处理。普通卷沿用容器名，订阅卷按登录配置和成员 UID 命名，Docker 切换登录配置时可能使用不同的卷。删除成员后检查残留卷，再将同名成员分配给其他人。
 
 ### Kubernetes
 
@@ -68,7 +68,7 @@ controller:
     AGENTTEAMS_K8S_WORKER_DATA_SIZE: 10Gi
 ```
 
-将 private-rwo 换成集群实际存储类，随现有 Helm 配置升级。初始化容器以 root 为成员 UID 10302 准备三个目录，权限 0750。默认使用 Controller 镜像，非 Helm 部署需设置 `AGENTTEAMS_K8S_WORKER_DATA_INIT_IMAGE` 为带有 sh、mkdir、chown、chmod 的可信镜像。
+将 private-rwo 换成集群实际存储类，随现有 Helm 配置升级。初始化容器以 root 为成员 UID 10302（Qoder 为 10301） 准备三个目录，权限 0750。默认使用 Controller 镜像，非 Helm 部署需设置 `AGENTTEAMS_K8S_WORKER_DATA_INIT_IMAGE` 为带有 sh、mkdir、chown、chmod 的可信镜像。
 
 ```sh
 kubectl -n "$NS" get pvc -l agentteams.io/worker-data=true

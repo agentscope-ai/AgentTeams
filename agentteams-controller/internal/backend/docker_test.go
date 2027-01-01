@@ -456,6 +456,7 @@ type capturedCreateBodies struct {
 	binds        [][]string
 	volumeNames  []string
 	dataArchives int
+	dataUID      int
 }
 
 func (c *capturedCreateBodies) lastImage() string {
@@ -467,7 +468,7 @@ func (c *capturedCreateBodies) lastImage() string {
 
 func captureCreateImagesServer(t *testing.T, volumeStatus int) *capturedCreateBodies {
 	t.Helper()
-	captured := &capturedCreateBodies{}
+	captured := &capturedCreateBodies{dataUID: 10302}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /images/", func(w http.ResponseWriter, _ *http.Request) {
@@ -505,7 +506,7 @@ func captureCreateImagesServer(t *testing.T, volumeStatus int) *capturedCreateBo
 		tr := tar.NewReader(r.Body)
 		for _, name := range []string{"tools", "cache", "projects"} {
 			h, err := tr.Next()
-			if err != nil || h.Name != name || h.Typeflag != tar.TypeDir || h.Mode != 0750 || h.Uid != 10302 || h.Gid != 10302 {
+			if err != nil || h.Name != name || h.Typeflag != tar.TypeDir || h.Mode != 0750 || h.Uid != captured.dataUID || h.Gid != captured.dataUID {
 				t.Errorf("invalid directory %v: %v", h, err)
 			}
 		}

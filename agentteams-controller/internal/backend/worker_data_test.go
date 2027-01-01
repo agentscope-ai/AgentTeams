@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -78,11 +79,51 @@ func TestWorkerDataDockerLive(t *testing.T) {
 	for _, script := range []string{`echo keep > "$dir/marker"`, `test "$(cat "$dir/marker")" = keep`} {
 		id := run("create", "--pull=never", "--network=none", "--user", "10302:10302", "-v", vol+":/opt/agent-data", "--entrypoint", "sh", image, "-ec", `cd /opt/agent-data; for dir in tools cache projects; do `+script+`; done; echo passed`)
 		defer run("rm", "-f", id)
-		if err := d.prepareWorkerData(t.Context(), id); err != nil {
+		if err := d.prepareWorkerData(t.Context(), id, workerDataUID(RuntimeHermes)); err != nil {
 			t.Fatal(err)
 		}
 		if run("start", "-a", id) != "passed" {
 			t.Fatal("Worker data check failed")
 		}
+	}
+}
+
+func TestWorkerDataSubscriptionProfiles(t *testing.T) {
+	for _, profile := range []string{RuntimeChatGPT, RuntimeQoderSubscription, RuntimeQwenChatGPT, RuntimeDSHChatGPT, RuntimeAntigravity} {
+		t.Run(profile, func(t *testing.T) {
+			k, f, _ := accountFixture(t)
+			k.config.WorkerDataStorageClass, k.config.WorkerDataSize, k.config.WorkerDataInitImage = "private", "10Gi", "init"
+			k.config.AntigravityImage, k.config.QoderSubscriptionImage, k.config.QwenChatGPTImage, k.config.DSHChatGPTImage = "anti", "qoder", "qwen", "deepseek"
+			r := accountRequest(profile, false)
+			if _, err := k.Create(t.Context(), r); err != nil {
+				t.Fatal(err)
+			}
+			pod := f.pods["test"][k.workerPodName(r.Name)]
+			uid := 10302
+			if profile == RuntimeQoderSubscription {
+				uid = 10301
+			}
+			found := false
+			for _, init := range pod.Spec.InitContainers {
+				if init.Name == "init-worker-data" && strings.Contains(strings.Join(init.Command, " "), fmt.Sprintf("chown %d:%d ", uid, uid)) {
+					found = true
+				}
+			}
+			if !found || !isolatedAccountPod(pod, profile, true) {
+				t.Fatal("missing private data init or invalid account isolation")
+			}
+			captured := captureCreateImagesServer(t, http.StatusCreated)
+			defer captured.srv.Close()
+			captured.dataUID = uid
+			d := newTestDockerBackend(t, captured.srv.URL)
+			d.config.AntigravityImage, d.config.QoderSubscriptionImage, d.config.QwenChatGPTImage, d.config.DSHChatGPTImage, d.config.CodexWorkerImage = "anti", "qoder", "qwen", "deepseek", "codex"
+			req := CreateRequest{Name: r.Name, Runtime: profile, Owner: r.Owner, Labels: map[string]string{"agentteams.io/worker": r.Name}}
+			if _, err := d.Create(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+			if captured.dataArchives != 1 || len(captured.binds[0]) != 2 || !strings.HasSuffix(captured.binds[0][1], "-volume:/opt/agent-data") {
+				t.Fatal("missing private data volume beside native login")
+			}
+		})
 	}
 }

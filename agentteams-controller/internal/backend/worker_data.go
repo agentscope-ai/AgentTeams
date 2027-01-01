@@ -21,4 +21,10 @@ func workerCacheEnv(existing map[string]string) map[string]string {
 
 var workerDataDirs = [...]string{"tools", "cache", "projects"}
 
-const workerDataUID = 10302
+// Match the effective tool process, not the root account supervisor.
+func workerDataUID(profile string) int {
+	if profile == RuntimeQoderSubscription || profile == RuntimeQoder {
+		return 10301
+	}
+	return 10302
+}

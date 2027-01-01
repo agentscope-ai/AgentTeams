@@ -341,6 +341,12 @@ func (h *TaskHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 		}
 		p["state"], p["fingerprint"], p["checkedAt"] = in.State, in.Fingerprint, now.Format(time.RFC3339)
 	}
+	// Record real configuration transitions only. A probe or an idempotent
+	// retry must not evict useful history or copy the private goal text.
+	if in.Mode != "observe" && coordinationString(p, "generation") != coordinationString(coordinationMap(task, "persist"), "generation") {
+		status := coordinationString(task, "status")
+		appendTaskOperationHistory(task, status, status, "persist "+in.Mode, authzActor(caller))
+	}
 	next, err := json.Marshal(task)
 	if err != nil || len(next) > taskMetaCommitMaxBytes {
 		writeError(w, 413, "task too large")

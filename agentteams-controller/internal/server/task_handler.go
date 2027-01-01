@@ -22,6 +22,7 @@ import (
 
 // TaskHandler owns the team-scoped Task records and their execution lifecycle.
 type TaskHandler struct {
+	prRead              prRead
 	archives            *TaskRoomArchiveHandler
 	client              client.Client
 	configReader        client.Reader

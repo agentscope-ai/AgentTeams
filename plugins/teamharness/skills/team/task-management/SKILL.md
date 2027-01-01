@@ -257,7 +257,11 @@ the CLI, pass the exact `submissionId` you reviewed. Use `reject` only for a
 business review decision. If the same step needs correction, provide explicit `replacementSpec`
 in that rejection. The task system keeps the rejected attempt terminal, creates
 a replacement execution under the same main task and rewires unstarted
-consumers. If an independent review failed, also provide `replacementNodes`
+consumers. When independent review identifies a defect in an accepted producer,
+use rework on that producer with the complete current requirements and evidence.
+Its dependent reviews and delivery replay automatically. Check the refreshed
+plan before taking any further action. Only when a necessary producer is
+missing from the plan should you add `replacementNodes`
 with a Developer correction followed by an independent Reviewer recheck, using
 local node IDs and `dependsOn`. The entry correction inherits the failed step's
 upstream inputs and exact rejected candidate. Consumers wait for all leaves of
@@ -317,7 +321,7 @@ and statuses. Preserve the main Task, approvals and completed work.
 - Update an unfinished execution with full `spec`. The system delivers changes.
   For reassignment or restructuring before submission use `replacementNodes`
   after resolving in-flight effects. Follow the replacements.
-- Append missing work on the main ID with `spec` and `replacementNodes`,
+- Append genuinely new deliverables on the main ID with `spec` and `replacementNodes`,
   including at final acceptance or after completion. Write `note` as a short
   reply to the Human explaining what you understood and what changes next.
   The room publishes it once before the individual mentions. Keep private
@@ -325,8 +329,10 @@ and statuses. Preserve the main Task, approvals and completed work.
   Use fresh local IDs and
   local dependencies only. Only here can each node select completed execution IDs
   in `acceptedInputIds` for frozen inputs. `[]` selects none. Omission inherits
-  all on entries and none elsewhere. These inputs add no edges. Rework makes
-  consumers wait for replacements. Resume withdrawals only by Human instruction.
+  all on entries and none elsewhere. Select only the results you actually need.
+  Frozen inputs do not delay initial dispatch, but rework reruns their consumers.
+  In the compact index, reworkDownstream counts all downstream executions once.
+  Check affectedActive for in-flight work before triggering a replay. Resume withdrawals only by Human instruction.
 - Before reassigning or closing, compare blockers with current requirements,
   dependencies and actual outputs. With documented coverage, amend the reviewed
   blocker with `resolvedBy` pointing to its completed continuation. For unresolved

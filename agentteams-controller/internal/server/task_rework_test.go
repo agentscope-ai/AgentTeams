@@ -230,3 +230,64 @@ func TestNativeReworkCanReadBackTheCommittedRoundAfterLosingTheResponse(t *testi
 		t.Fatalf("rework receipt failed readback: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestRepeatedReworkWhileAnotherPublishIsActive(t *testing.T) {
+	h, store, leader, mx := taskPlanFixture(t)
+	plan := taskPlanRequest{Nodes: []taskPlanNode{
+		{ID: "parallel", AssignedTo: "second-cr", Spec: "Publish the independent package", DependsOn: []string{}},
+		{ID: "fix", AssignedTo: "worker-cr", Spec: "Implement the change", DependsOn: []string{}},
+		{ID: "qa", AssignedTo: "second-cr", Spec: "Test the change", DependsOn: []string{"fix"}},
+		{ID: "review", AssignedTo: "worker-cr", Spec: "Review evidence", DependsOn: []string{"qa"}},
+		{ID: "publish", AssignedTo: "second-cr", Spec: "Update the original PR", DependsOn: []string{"review"}},
+	}}
+	if w := callPlan(h, leader, plan); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	ids := map[string]string{}
+	for _, n := range plan.Nodes {
+		ids[n.ID] = taskPlanExecutionID("alpha", "main", n.ID)
+	}
+	submitPlannedAfterBegin(t, h, store, ids["parallel"], "second-cr", "Independent delivery", true, func() {
+		for round := 0; round <= 4; round++ {
+			var sub string
+			for _, n := range plan.Nodes[1:] {
+				receipt := submitPlannedCandidate(t, h, store, ids[n.ID], n.AssignedTo, n.Spec+strings.Repeat("!", round))
+				if n.ID == "fix" {
+					sub = receipt
+				}
+			}
+			if round == 4 {
+				break
+			}
+			w := callTaskRework(h, leader, ids["fix"], sub)
+			var result struct {
+				Task taskResource `json:"task"`
+			}
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
+				t.Fatal(w.Body.String())
+			}
+			if len(result.Task.Nodes) != len(plan.Nodes) || mx.creates != 1 {
+				t.Fatalf("plan or room grew at round %d", round)
+			}
+			for _, n := range result.Task.Nodes {
+				if n.ID == "parallel" {
+					if n.TaskID != ids[n.ID] || n.Status != "in_progress" {
+						t.Fatalf("interrupted independent delivery: %+v", n)
+					}
+					continue
+				}
+				if n.ReworkOf != ids[n.ID] || n.TaskID == ids[n.ID] {
+					t.Fatalf("unexpected replacement: %+v", n)
+				}
+				ids[n.ID] = n.TaskID
+			}
+		}
+	})
+	main, err := h.coordination.read(t.Context(), "teams/alpha/shared/tasks/main/meta.json")
+	if err != nil || len(coordinationMap(main, "task_attempts")) != 16 {
+		t.Fatalf("lost previous attempts: %v", err)
+	}
+	if w := callTaskCompleteWithOutputs(t, h, leader, "Latest versions accepted"); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+}

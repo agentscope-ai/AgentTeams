@@ -278,8 +278,15 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
             prepared["context"].update(mainTask=result["task"], currentExecution=execution)
             prepared["fact"] += "This continuation is in the current Task room. Use Task state, not Matrix chat history."
             return json.loads(json.dumps(prepared, default=str))
-        return {"context": result, "fact": "This is the current Task room. Use the authoritative Task specification, "
-                "node summaries and versioned references below. This snapshot is context, not a new assignment "
+        return {"context": dict(result, _roomContinuation=True), "fact": "This is the current Task room. "
+                "For feedback on existing work, including a new failing path, identify the responsible producer. "
+                "Use get for its evidence and requirements. Rework its accepted taskId and submissionId with spec "
+                "and note. Dependent QA, review and publication rerun automatically. Reject a pending defect or "
+                "amend unfinished requirements. reworkDownstream counts dependent steps, affectedActive lists live ones. "
+                "Reuse the latest matching producer. If concurrent work would be disrupted, wait for its receipt. "
+                "Append only genuinely new deliverables with explicit minimal acceptedInputIds ([] if independent). "
+                "Use the current specification, "
+                "execution index and submission IDs below. This snapshot is context, not a new assignment "
                 "or permission to repeat completed work. Do not reconstruct Task requirements from Matrix chat history."}
     if operation == "prepare_event":
         # Paths and tuples remain native in prepare(); JSON is this bridge's IO.
@@ -326,10 +333,20 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
     if action == "persist":
         turn = context.get("persistTurn")
         if turn:
-            if arguments.get("mode") != "off" or identity != turn.get("taskId") or not turn.get("generation"):
+            if arguments.get("mode") not in ("off", "wait_for_pr_change") or identity != turn.get("taskId") or not turn.get("generation"):
                 raise ValueError("a scheduled turn can only stop its own goal")
+            if arguments.get("mode") == "wait_for_pr_change":
+                watch = (context.get("context") or {}).get("persist") or {}
+                snapshot = watch.get("pullRequests") or {}
+                if (watch.get("generation") != turn["generation"] or not watch.get("delivery")
+                        or snapshot.get("delivery") != watch["delivery"] or snapshot.get("complete") is not True):
+                    raise ValueError("current PR snapshot required")
+                arguments["delivery"] = watch["delivery"]
+                arguments.setdefault("prReport", "quiet")
             arguments["generation"] = turn["generation"]
         else:
+            if arguments.get("mode") == "wait_for_pr_change":
+                raise ValueError("scheduled PR review required")
             _require_persist_admin(context, identity, get_json or controller_json)
     # A review's file name refers to the exact submitted version, even if
     # a newer file has since replaced the task-local name.
@@ -398,6 +415,15 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
         if context.get("completion"):
             candidates = (context.get("context") or {}).get("acceptedResults", [])
             matches = [child for child in candidates if child.get("mainTaskId") == context["completion"]]
+        elif identity and (turn := context.get("persistTurn")):
+            main = call({"action": "get", "taskId": turn["taskId"], **({"team": arguments["team"]} if arguments.get("team") else {})}).get("task") or {}
+            watch = main.get("persist") or {}
+            matches = []
+            if (main.get("kind") == "main" and main.get("id") == turn["taskId"]
+                    and watch.get("generation") and watch["generation"] == turn.get("generation")
+                    and watch.get("delivery") == ((context.get("context") or {}).get("persist") or {}).get("delivery")
+                    and watch.get("delivery") and watch.get("state") not in {"expired", "budget_reached", "usage_unavailable"}):
+                matches = [row for row in main.get("acceptedResults") or [] if row.get("mainTaskId") == main["id"]]
         elif identity and (room := _source_room(context)):
             child = call({"action": "get", "taskId": identity, **({"team": arguments["team"]} if arguments.get("team") else {})}).get("task") or {}
             matches = [child] if child.get("kind") == "execution" and child.get("roomId") == room else []
@@ -455,6 +481,21 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
         return {"result": snapshot, "phaseComplete": False}
     result = call(arguments)
     response = {"result": result, "phaseComplete": False}
+    if action == "persist" and arguments.get("mode") == "wait_for_pr_change" and result.get("ok") is True:
+        # A successful review ends this probe. Validate the authenticated
+        # response before reducing it to the receipt the model needs.
+        task = result.get("task") or {}
+        watch = task.get("persist") or {}
+        snapshot = watch.get("pullRequests") or {}
+        if (task.get("id") == identity and watch.get("generation") == arguments["generation"]
+                and watch.get("delivery") == snapshot.get("delivery") == arguments["delivery"]
+                and snapshot.get("complete") is True and snapshot.get("steps")
+                and snapshot["steps"] == snapshot.get("reviewedSteps")
+                and snapshot.get("report") == arguments["prReport"]):
+            return {"result": {"ok": True, "taskId": identity, "waitingFor": "pr_change",
+                               "prReport": snapshot["report"]}, "phaseComplete": True,
+                    "receiptId": "pr-wait-" + arguments["delivery"],
+                    "fact": "[Task system receipt] PR review recorded. Monitoring continues. End this check without another lookup."}
     if action == "create":
         refreshed = receipts.refresh_creation_inputs(result, sources, source)
         if refreshed:

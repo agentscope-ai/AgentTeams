@@ -607,3 +607,36 @@ def test_refresh_reuses_verified_text_only_on_identical_task_submission_and_file
                   node if field in {"taskId", "submissionId"} else task)
         target[field] = "changed"
         assert context.reuse_ready_evidence(changed, ready) == changed
+
+
+def test_pr_focus_only_on_current_complete_observation():
+    nodes = [{"taskId": "done", "status": "completed"}]
+    observation = {"complete": True, "delivery": "d1", "unchanged": True}
+    def fact():
+        return scheduled_check(nodes, pullRequests=observation)["fact"]
+    assert "PR 状态无更新" in fact() and "action=rework" in fact()
+    observation["complete"] = False
+    assert "incomplete" in fact() and "PR 状态无更新" not in fact()
+    observation["delivery"] = "old"
+    assert "incomplete" not in fact()
+
+
+def test_complete_pr_probe_indexes_all_targets_without_replaying_reports():
+    task = {"kind": "main", "persistCheck": {}, "persist": {
+        "delivery": "d", "pullRequests": {"delivery": "d", "complete": True}},
+        "nodes": [{"id": str(i), "taskId": str(i), "status": "completed"} for i in range(22)],
+        "acceptedResults": [{"id": str(i), "submissionId": f"s{i}", "candidate": {
+            "summary": "long report" * 500}} for i in range(22)]}
+    projected = context.model_context(task)
+    assert projected["nodes"][-1]["submissionId"] == "s21"
+    assert "long report" not in context.model_json(projected)
+    assert len(task["acceptedResults"]) == 22
+    task["persist"]["pullRequests"]["complete"] = False
+    assert "long report" in context.model_json(context.model_context(task))
+
+
+def test_dispatch_probe_never_delegates_external_inspection():
+    prepared = scheduled_check([dict(taskId="qa", status="assigned")])
+    assert "NO_REPLY" in prepared["fact"] and "Do not delegate polling" in prepared["fact"]
+    stalled = scheduled_check([dict(taskId="qa", status="assigned")], details={"stalled": True})
+    assert stalled["context"]["persistCheck"]["inspectExecution"] == ["qa"]

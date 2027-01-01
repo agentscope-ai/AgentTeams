@@ -135,6 +135,8 @@ func persistSteps(task map[string]any) [][]string {
 }
 
 type persistInput struct {
+	Delivery    string         `json:"delivery,omitempty"`
+	PRReport    string         `json:"prReport,omitempty"`
 	Deadline    *time.Time     `json:"deadline,omitempty"`
 	MaxTokens   *int64         `json:"maxTokens,omitempty"`
 	Mode        string         `json:"mode"`
@@ -193,8 +195,24 @@ func (h *TaskHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "limits require follow_up")
 		return
 	}
+	if in.Mode != "wait_for_pr_change" && (in.Delivery != "" || in.PRReport != "") {
+		writeError(w, 400, "PR receipt requires wait_for_pr_change")
+		return
+	}
 	wake := false
 	switch {
+	case in.Mode == "wait_for_pr_change":
+		if caller.Role != authpkg.RoleTeamLeader || in.Goal != "" || in.Generation == "" || !validPRReport(in.PRReport) {
+			writeError(w, 400, "owning Leader, generation and PR report preference required")
+			return
+		}
+		if !h.taskExecutionAdmission(w, r, key, task) {
+			return
+		}
+		if !acknowledgePRWatch(task, in.Delivery, in.PRReport) {
+			writeError(w, 409, "PR observation changed or incomplete")
+			return
+		}
 	case in.Mode == "off":
 		if paused && caller.Role == authpkg.RoleTeamLeader && in.Generation != "" {
 			writeError(w, 409, "scheduled checks cannot resume paused tasks")
@@ -310,6 +328,16 @@ func (h *TaskHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 409, "watch expired")
 			return
 		}
+		// Healthy assignments report their own submissions. Advance the probe
+		// clock without scheduling a duplicate model turn. A stalled probe,
+		// blocker, submission or completed plan still reaches the Leader.
+		if wake && in.State == "tracking" && (quietProgress(task, in.Details) || h.progressSinceProbe(r.Context(), key, task, p, in.Details, now)) {
+			delete(in.Details, "stalled")
+			delete(in.Details, "statusDigest")
+			p["lastWake"] = now.Format(time.RFC3339Nano)
+			delete(p, "pullRequests")
+			wake = false
+		}
 		if wake {
 			notices := coordinationMap(task, "task_notifications")
 			if notices == nil {
@@ -317,10 +345,28 @@ func (h *TaskHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 				task["task_notifications"] = notices
 			}
 			delivery := in.Generation + "-" + now.Format("20060102T150405.000000000")
-			p["delivery"], p["lastWake"] = delivery, now.Format(time.RFC3339)
+			if coordinationReady(task) {
+				h.observePRs(r.Context(), caller.Team, p, delivery)
+				if snap := coordinationMap(p, "pullRequests"); snap["complete"] == true {
+					snap["steps"] = prPlanDigest(task)
+				}
+				if persistStopped(p, time.Now()) {
+					writeError(w, 409, "watch expired")
+					return
+				}
+			} else {
+				delete(p, "pullRequests")
+			}
+			p["delivery"], p["lastWake"] = delivery, now.Format(time.RFC3339Nano)
 			notices["persist"] = taskNotificationIntent{Event: coordinationEvent{Kind: "task_persist", MainTaskID: id, DeliveryID: delivery}, ActorRole: caller.Role, ActorName: caller.Username, Team: caller.Team, Status: "pending"}
 		}
 		p["state"], p["fingerprint"], p["checkedAt"] = in.State, in.Fingerprint, now.Format(time.RFC3339)
+	}
+	// Record real configuration transitions only. A probe or an idempotent
+	// retry must not evict useful history or copy the private goal text.
+	if in.Mode != "observe" && coordinationString(p, "generation") != coordinationString(coordinationMap(task, "persist"), "generation") {
+		status := coordinationString(task, "status")
+		appendTaskOperationHistory(task, status, status, "persist "+in.Mode, authzActor(caller))
 	}
 	next, err := json.Marshal(task)
 	if err != nil || len(next) > taskMetaCommitMaxBytes {
@@ -356,4 +402,75 @@ func (h *TaskHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 		_ = h.reconcileTaskPlan(r.Context(), key)
 	}
 	httputil.WriteJSON(w, 200, map[string]any{"ok": true, "task": publicTaskResource(id, team, task)})
+}
+
+func quietProgress(task, details map[string]any) bool {
+	if details["stalled"] == true {
+		return false
+	}
+	running := false
+	for _, s := range persistSteps(task) {
+		switch s[1] {
+		case "in_progress":
+			running = true
+		case "planned", "completed":
+		default:
+			return false
+		}
+	}
+	return running
+}
+
+// The phase can stay in_progress throughout a long suite. Use the worker's
+// durable checkpoint to distinguish tool progress from a silent assignment.
+func (h *TaskHandler) progressSinceProbe(ctx context.Context, key string, task, watch, details map[string]any, now time.Time) bool {
+	stalled := details["stalled"] == true
+	last, err := time.Parse(time.RFC3339Nano, coordinationString(watch, "lastWake"))
+	if err != nil {
+		return false
+	}
+	observed := false
+	for _, step := range persistSteps(task) {
+		switch step[1] {
+		case "planned", "completed":
+			continue
+		case "assigned":
+			if stalled {
+				return false
+			}
+		case "in_progress":
+			if !stalled {
+				continue
+			}
+		default:
+			return false
+		}
+		if !isSafeTaskID(step[0]) {
+			return false
+		}
+		child, err := h.coordination.read(ctx, path.Join(path.Dir(path.Dir(key)), step[0], "meta.json"))
+		if err != nil || child["task_id"] != step[0] || child["main_task_id"] != task["task_id"] || child["status"] != step[1] {
+			return false
+		}
+		observed = true
+		if step[1] == "assigned" {
+			// A just-delivered assignment is progress even before the Worker calls begin.
+			notice := coordinationMap(coordinationMap(child, "task_notifications"), "assigned")
+			sent, err := time.Parse(time.RFC3339Nano, coordinationString(notice, "updated_at"))
+			if err != nil || notice["status"] != "queued" || !sent.After(last) || sent.After(now) {
+				return false
+			}
+			continue
+		}
+		var run taskExecution
+		data, _ := json.Marshal(child["execution"])
+		if json.Unmarshal(data, &run) != nil || run.Checkpoint == nil || stalledIssue(child, run) != nil {
+			return false
+		}
+		saved, err := time.Parse(time.RFC3339Nano, run.Checkpoint.SavedAt)
+		if err != nil || !saved.After(last) || saved.After(now) {
+			return false
+		}
+	}
+	return observed
 }

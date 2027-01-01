@@ -80,7 +80,11 @@ func (m *planTestMatrix) JoinRoom(_ context.Context, room, token string) error {
 
 func taskPlanFixture(t *testing.T) (*TaskHandler, *ossfake.Memory, *authpkg.CallerIdentity, *planTestMatrix) {
 	t.Helper()
-	coordination, store := coordinationFixture(t)
+	return taskPlanFixtureWithStatus(t, false)
+}
+func taskPlanFixtureWithStatus(t *testing.T, status bool) (*TaskHandler, *ossfake.Memory, *authpkg.CallerIdentity, *planTestMatrix) {
+	t.Helper()
+	coordination, store := coordinationFixtureWithStatus(t, status)
 	// This fixture creates its own main task. Keep the unrelated execution record.
 	if err := store.DeleteObject(t.Context(), "teams/alpha/shared/tasks/p1/meta.json"); err != nil {
 		t.Fatal(err)

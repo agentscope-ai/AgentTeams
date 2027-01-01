@@ -19,8 +19,9 @@ import (
 )
 
 type teamTask struct {
-	LegacyStatus    string `json:"legacy_status,omitempty"`
-	LegacyProjectID string `json:"legacy_project_id,omitempty"`
+	ProgressGroups  []taskProgressGroup `json:"progressGroups,omitempty"`
+	LegacyStatus    string              `json:"legacy_status,omitempty"`
+	LegacyProjectID string              `json:"legacy_project_id,omitempty"`
 
 	Views      *[]string       `json:"workbenches,omitempty"`
 	Issue      *executionIssue `json:"execution_issue,omitempty"`
@@ -61,15 +62,15 @@ type traceLink struct {
 }
 
 type taskTraceBundle struct {
-	TaskID            string            `json:"task_id"`
-	TeamID            string            `json:"team_id"`
-	QueriedAt         string            `json:"queried_at"`
-	RetrievalComplete bool              `json:"retrieval_complete"`
+	TaskID            string          `json:"task_id"`
+	TeamID            string          `json:"team_id"`
+	QueriedAt         string          `json:"queried_at"`
+	RetrievalComplete bool            `json:"retrieval_complete"`
 	Tasks             []taskIndexNode `json:"tasks"`
-	Links             []traceLink       `json:"causal_links"`
-	Evidence          []traceEvidence   `json:"evidence"`
-	Gaps              []string          `json:"gaps"`
-	Traces            []taskTrace       `json:"traces"`
+	Links             []traceLink     `json:"causal_links"`
+	Evidence          []traceEvidence `json:"evidence"`
+	Gaps              []string        `json:"gaps"`
+	Traces            []taskTrace     `json:"traces"`
 }
 
 type langfuseQuery struct {
@@ -268,11 +269,11 @@ func (h *TaskHandler) GetMainTaskTraces(w http.ResponseWriter, r *http.Request) 
 	}
 	body, err := h.oss.GetObject(r.Context(), key)
 	var record struct {
-		ID     string            `json:"task_id"`
-		Kind   string            `json:"task_kind"`
-		Status string            `json:"status"`
-		RoomID string            `json:"room_id"`
-		Title  string            `json:"title"`
+		ID     string          `json:"task_id"`
+		Kind   string          `json:"task_kind"`
+		Status string          `json:"status"`
+		RoomID string          `json:"room_id"`
+		Title  string          `json:"title"`
 		Tasks  []taskIndexNode `json:"tasks"`
 	}
 	if err != nil || json.Unmarshal(body, &record) != nil || record.ID != id {

@@ -107,6 +107,21 @@ func TestPersistLifecycle(t *testing.T) {
 		t.Fatal("comment change ignored")
 	}
 	persistCall(t, h, leader, persistInput{Mode: "off"}, 200)
+	persistCall(t, h, leader, persistInput{Mode: "off"}, 200)
+	updated, _ := h.coordination.read(t.Context(), "teams/alpha/shared/tasks/main/meta.json")
+	var changes []string
+	for _, entry := range updated["history"].([]any) {
+		row := entry.(map[string]any)
+		if action := coordinationString(row, "action"); strings.HasPrefix(action, "persist ") {
+			if row["actor"] != authzActor(leader) {
+				t.Fatal("missing actor")
+			}
+			changes = append(changes, action)
+		}
+	}
+	if strings.Join(changes, ",") != "persist follow_up,persist follow_up,persist off" {
+		t.Fatal(changes)
+	}
 	if _, err := h.coordination.resolve(t.Context(), e, leader); err == nil || strings.Contains(list(), generation) {
 		t.Fatal("disabled watch still active")
 	}

@@ -140,9 +140,9 @@ func coordinationPayload(e coordinationEvent) map[string]any {
 	case "main_task_ready":
 		text = "MAIN_TASK_READY_TO_CLOSE: " + e.MainTaskID + "\n"
 		if e.DeliveryID != "" {
-			text += "This task was reopened. Earlier acceptance does not cover the updated work. Use task action get on the main task now and follow nextOffset through every page to review the current results.\n"
+			text += "This task was reopened. Earlier acceptance does not cover the updated work. Before final acceptance use task action get and follow nextOffset to review the current results.\n"
 		}
-		text += "Verify the whole original request against accepted results and use the common task tool action complete with your final report. The task system returns the report and accepted artifacts to the original Human conversation using the first dispatch Agent identity. Do not send another notification or return NO_REPLY in place of completing the task."
+		text += "Check the prepared task and its ongoing goal. If only an external condition remains under active monitoring, keep monitoring enabled, return NO_REPLY and let the scheduled check follow up. A completed step or a draft PR does not satisfy a goal to track through merge. If a human decision is needed, ask once. When all requested outcomes are verified, check the accepted results and use the common task tool action complete with your final report. The system delivers it to the original conversation. Do not send a second notification."
 	case "main_task_completed":
 		meta["teamharness_workflow"] = map[string]any{"type": "MAIN_TASK_COMPLETED", "task_id": e.MainTaskID}
 		meta["teamharness_final_report"] = e.FinalReport
@@ -378,6 +378,22 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		if e.Kind == "task_submitted" && taskStatus != "submitted" {
 			d.Status = "ignored"
 			return
+		}
+		// Acknowledged, unchanged snapshots use the same durable Matrix outbox
+		// and transaction ID, without a new coordination wake or self-mention.
+		if e.Kind == "task_persist" && d.Transport == "matrix" && e.Protocol == "task/v1" && e.Actor == e.Recipient {
+			if text, ok := prWaitNotice(p, e.DeliveryID); ok {
+				if text != "" {
+					id, err := h.publishRoomEvent(ctx, e, e.ActorRole, e.ActorName, e.RoomID, d.matrixTransactionID(), text)
+					if err != nil || id == "" {
+						d.Error = "PR status delivery failed"
+						return
+					}
+					d.NativeID, d.MatrixEventID = "matrix:"+id, id
+				}
+				d.Status, d.Error = "completed", ""
+				return
+			}
 		}
 		if !coordinationCompleted(e.Kind) && h.waitForTaskWake(ctx, e, d) {
 			return
@@ -729,15 +745,38 @@ func coordinationHandoffTaskIDs(e coordinationEvent) string {
 	return strings.Join(ids, ", ")
 }
 
-func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[string]any {
-	content := coordinationMatrixAssignment(e, p)
-	if e.Kind == "handoff" && e.Protocol == "task/v1" && e.Actor == e.Recipient {
-		content["msgtype"] = "m.notice"
-		content["body"] = "任务房间已创建，请在这里规划并执行已受理的需求。"
-		content["m.mentions"] = map[string]any{"user_ids": []string{}}
-		delete(content, "formatted_body")
-		return content
+// A transition within one Matrix identity is a continuation, not a
+// handover. The receipt retains the full handoff for the next native turn.
+// Older transports use a short, non-mentioning notice instead.
+func (e coordinationEvent) continuationNotice() string {
+	if e.Protocol != "task/v1" || e.Actor == "" || e.Actor != e.Recipient {
+		return ""
 	}
+	switch e.Kind {
+	case "task_assigned":
+		return "我会接着处理下一步。"
+	case "main_task_ready":
+		return "各项结果已提交，我会核对最终交付。"
+	case "handoff":
+		return "任务房间已创建，请在这里规划并执行已受理的需求。"
+	case "task_persist":
+		return "正在核对任务进展。"
+	}
+	return ""
+}
+
+func continuationContent(notice string, payload map[string]any) map[string]any {
+	return map[string]any{"msgtype": "m.notice", "body": notice, "m.mentions": map[string]any{"user_ids": []string{}}, "org.agentteams.coordination": payload}
+}
+
+func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[string]any {
+	if notice := e.continuationNotice(); notice != "" {
+		if title := coordinationTaskTitle(e, p); e.Kind == "task_assigned" && title != "" && title != e.TaskID {
+			notice = "接下来我会处理「" + title + "」。"
+		}
+		return continuationContent(notice, matrixCoordinationPayload(e))
+	}
+	content := coordinationMatrixAssignment(e, p)
 	caption := ""
 	switch e.Kind {
 	case "task_persist":
@@ -801,7 +840,7 @@ func supportsInternalTaskWake(runtime string) bool {
 
 func (d coordinationDelivery) notificationEventType(e coordinationEvent) string {
 	// A previous dispatch already notified the room. Only wake the restarted recipient.
-	selfCheck := e.Kind == "main_task_ready" && e.Actor != "" && e.Actor == e.Recipient
+	selfCheck := e.continuationNotice() != ""
 	if (d.Replays > 0 || e.Kind == "task_persist" || selfCheck) && e.Protocol == "task/v1" && supportsInternalTaskWake(e.RecipientRuntime) {
 		return "org.agentteams.coordination"
 	}

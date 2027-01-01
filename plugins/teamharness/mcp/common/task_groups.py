@@ -4,13 +4,13 @@ from copy import deepcopy
 GROUPS = {
     "task_create": (("create",), "Register new authorized work outside a task room. Reuse existing work."),
     "task_status": (("get",), "Inspect current task status or missing evidence by public ID."),
-    "task_plan": (("plan", "amend"), "Plan the first registered graph or amend existing work. Only assign Workers."),
+    "task_plan": (("plan", "amend"), "Plan once. Amend unfinished steps or add new deliverables only. For corrections to accepted work use rework in task_review. Only assign Workers."),
     "task_review": (("accept", "reject", "rework", "recover_review"),
                     "Review a submission on its execution. Accept verified work, reject pending defects, "
-                    "rework an accepted result or recover delivery of a failed review notification."),
+                    "rework the accepted producer to rerun dependent steps automatically, or recover delivery of a failed review notification."),
     "task_recovery": (("request_blocker_review", "retry_execution"),
                       "Escalate uncertain external effects or retry a stopped execution verified safe to replay."),
-    "task_persist": (("persist",), "Start or update authorized ongoing checks with follow_up. Stop the watch with off without cancelling work."),
+    "task_persist": (("persist",), "Start or update authorized ongoing checks with follow_up. After reviewing a complete PR snapshot use wait_for_pr_change when only external changes remain. Stop monitoring with off."),
     "task_files": (("files_list", "files_read", "files_get"), "List task artifacts, read bounded text, or materialize a verified local copy."),
     "task_finish": (("complete", "cancel", "force_finish"), "Complete verified work, cancel an explicit withdrawal, or record an irrecoverable outcome with evidence. Preserve approvals."),
 }

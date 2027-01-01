@@ -478,6 +478,25 @@ func TestLeaderCompletionRecoveryAfterFinalReply(t *testing.T) {
 	if monitored := check(original); monitored.Status != "completed" || monitored.Replays != 0 {
 		t.Fatal("delivered acceptance question must not be replayed alongside a persist watch")
 	}
+	savedCP := *cp
+	cp.Delivery, cp.ReplyEvent = "pending", ""
+	cp.Result = &taskArtifact{Key: "silent", Size: 8, SHA256: "b07800ad4773f8feebc6d0467596ecdf82f855d96b1b1a860e4f51462d288f89"}
+	retry := func(expect bool) {
+		t.Helper()
+		write()
+		attempt := original
+		if queued, err := h.retryAfterNativeFailure(ctx, &attempt, attempt.NativeID); err != nil || queued != expect || (!expect && attempt.Status != "completed") {
+			t.Fatalf("retry=%v delivery=%+v err=%v", queued, attempt, err)
+		}
+	}
+	retry(false)
+	cp.Operation = &taskOperation{State: "started"}
+	retry(true)
+	cp.Operation = nil
+	cp.Result.SHA256 = "other"
+	retry(true)
+	*cp = savedCP
+	write()
 	delete(main, "persist")
 	putTaskRecord(store, mainKey, main)
 	d := check(original)
@@ -650,5 +669,45 @@ func TestMissingReviewReceiptWaitsForDecisionWithoutAnotherTurn(t *testing.T) {
 	child, err = h.read(t.Context(), key)
 	if err != nil || humanReviewState(child) != "pending" {
 		t.Fatalf("settling notification must preserve the approval: %v", err)
+	}
+}
+
+func TestSelfAssignmentIsInternalWithReceiptAndNoMention(t *testing.T) {
+	e := coordinationEvent{ID: "receipt", Protocol: "task/v1", Kind: "task_assigned", Actor: "@worker:test", Recipient: "@worker:test", TaskID: "deploy", Handoff: "verify the updated commit"}
+	plan := map[string]any{"tasks": []any{map[string]any{"task_id": "deploy", "title": "更新草稿"}}}
+	for _, rt := range []string{"codex", "qwenpaw", "hermes", "claudecode", "antigravity", "deepseek-harness", "openhuman", "qoder-subscription", "legacy"} {
+		e.RecipientRuntime = rt
+		for _, replay := range []int{0, 1} {
+			d := coordinationDelivery{Replays: replay}
+			if (d.notificationEventType(e) == "org.agentteams.coordination") != (rt != "legacy") {
+				t.Fatal(rt, replay)
+			}
+		}
+	}
+	for _, c := range []map[string]any{coordinationMatrixNotification(e, plan), compactMatrixNotification(e)} {
+		if c["msgtype"] != "m.notice" || c["formatted_body"] != nil || len(coordinationMap(c, "m.mentions")["user_ids"].([]string)) != 0 || coordinationMap(c, "org.agentteams.coordination") == nil {
+			t.Fatal(c)
+		}
+	}
+	if coordinationMatrixNotification(e, plan)["body"] != "接下来我会处理「更新草稿」。" {
+		t.Fatal("wrong fallback")
+	}
+	e.Actor = "@other:test"
+	e.RecipientRuntime = "codex"
+	if (coordinationDelivery{}).notificationEventType(e) != "m.room.message" || coordinationMap(coordinationMatrixNotification(e, plan), "m.mentions")["user_ids"].([]string)[0] != e.Recipient {
+		t.Fatal("lost real handoff")
+	}
+}
+
+func TestReadyInstructionsPreserveOngoingGoal(t *testing.T) {
+	for _, delivery := range []string{"", "rework"} {
+		data, err := json.Marshal(coordinationPayload(coordinationEvent{Kind: "main_task_ready", MainTaskID: "main", DeliveryID: delivery}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		if !strings.Contains(text, "keep monitoring enabled, return NO_REPLY") || !strings.Contains(text, "action complete") || strings.Contains(text, "get on the main task now") {
+			t.Fatalf("conflicting readiness instructions for delivery %q", delivery)
+		}
 	}
 }

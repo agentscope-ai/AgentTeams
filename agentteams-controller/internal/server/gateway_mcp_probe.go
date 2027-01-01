@@ -143,7 +143,7 @@ func (c *managedMCPClient) rpc(method string, params any) (map[string]any, error
 	return envelope.Result, nil
 }
 
-func verifyMCP(parent context.Context, record *managedMCP, tool string, args map[string]any) map[string]any {
+func withManagedMCP(parent context.Context, record *managedMCP, run func(*managedMCPClient) (map[string]any, error)) (map[string]any, error) {
 	timeout := record.Connection.Timeout
 	if timeout < 1000 || timeout > 30000 {
 		timeout = 15000
@@ -151,54 +151,58 @@ func verifyMCP(parent context.Context, record *managedMCP, tool string, args map
 	ctx, cancel := context.WithTimeout(parent, time.Duration(timeout)*time.Millisecond)
 	defer cancel()
 	c := &managedMCPClient{ctx: ctx, http: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, endpoint: record.URL, key: record.Probe.Key, version: "2025-03-26"}
+	if record.Transport == "sse" {
+		req, err := http.NewRequestWithContext(ctx, "GET", record.URL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("invalid MCP endpoint")
+		}
+		req.Header.Set("Authorization", "Bearer "+c.key)
+		req.Header.Set("Accept", "text/event-stream")
+		res, err := c.http.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("MCP SSE connection failed")
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 200 {
+			return nil, &mcpProbeHTTPError{status: res.StatusCode}
+		}
+		c.stream = newMCPEvents(res.Body)
+		for {
+			event, data, err := c.stream.next()
+			if err != nil {
+				return nil, fmt.Errorf("MCP SSE endpoint unavailable")
+			}
+			if event != "endpoint" {
+				continue
+			}
+			base, _ := url.Parse(record.URL)
+			target, err := base.Parse(string(data))
+			if err != nil || target.Scheme != base.Scheme || target.Host != base.Host || target.User != nil {
+				return nil, fmt.Errorf("MCP SSE endpoint must use the gateway origin")
+			}
+			c.endpoint = target.String()
+			break
+		}
+	}
+	init, err := c.rpc("initialize", map[string]any{"protocolVersion": c.version, "capabilities": map[string]any{}, "clientInfo": map[string]string{"name": "agentteams-controller", "version": "1"}})
+	if err != nil {
+		return nil, err
+	}
+	if textField(init["protocolVersion"]) == "" || object(init["serverInfo"]) == nil {
+		return nil, fmt.Errorf("invalid MCP initialize result")
+	}
+	c.version = textField(init["protocolVersion"])
+	notification, err := c.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
+	if err != nil {
+		return nil, err
+	}
+	notification.Body.Close()
+	return run(c)
+}
+
+func verifyMCP(parent context.Context, record *managedMCP, tool string, args map[string]any) map[string]any {
 	started := time.Now()
-	result, err := func() (map[string]any, error) {
-		if record.Transport == "sse" {
-			req, err := http.NewRequestWithContext(ctx, "GET", record.URL, nil)
-			if err != nil {
-				return nil, fmt.Errorf("invalid MCP endpoint")
-			}
-			req.Header.Set("Authorization", "Bearer "+c.key)
-			req.Header.Set("Accept", "text/event-stream")
-			res, err := c.http.Do(req)
-			if err != nil {
-				return nil, fmt.Errorf("MCP SSE connection failed")
-			}
-			defer res.Body.Close()
-			if res.StatusCode != 200 {
-				return nil, &mcpProbeHTTPError{status: res.StatusCode}
-			}
-			c.stream = newMCPEvents(res.Body)
-			for {
-				event, data, err := c.stream.next()
-				if err != nil {
-					return nil, fmt.Errorf("MCP SSE endpoint unavailable")
-				}
-				if event != "endpoint" {
-					continue
-				}
-				base, _ := url.Parse(record.URL)
-				target, err := base.Parse(string(data))
-				if err != nil || target.Scheme != base.Scheme || target.Host != base.Host || target.User != nil {
-					return nil, fmt.Errorf("MCP SSE endpoint must use the gateway origin")
-				}
-				c.endpoint = target.String()
-				break
-			}
-		}
-		init, err := c.rpc("initialize", map[string]any{"protocolVersion": c.version, "capabilities": map[string]any{}, "clientInfo": map[string]string{"name": "agentteams-controller", "version": "1"}})
-		if err != nil {
-			return nil, err
-		}
-		if textField(init["protocolVersion"]) == "" || object(init["serverInfo"]) == nil {
-			return nil, fmt.Errorf("invalid MCP initialize result")
-		}
-		c.version = textField(init["protocolVersion"])
-		notification, err := c.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
-		if err != nil {
-			return nil, err
-		}
-		notification.Body.Close()
+	result, err := withManagedMCP(parent, record, func(c *managedMCPClient) (map[string]any, error) {
 		tools := []any{}
 		cursor := ""
 		for page := 0; page < 20; page++ {
@@ -248,13 +252,14 @@ func verifyMCP(parent context.Context, record *managedMCP, tool string, args map
 			if args == nil {
 				args = map[string]any{}
 			}
-			out["result"], err = c.rpc("tools/call", map[string]any{"name": tool, "arguments": args})
+			result, err := c.rpc("tools/call", map[string]any{"name": tool, "arguments": args})
+			out["result"] = result
 			if err != nil {
 				return nil, err
 			}
 		}
 		return out, nil
-	}()
+	})
 	if result == nil {
 		result = map[string]any{}
 	}

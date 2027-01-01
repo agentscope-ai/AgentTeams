@@ -120,6 +120,7 @@ func (h *TaskHandler) listMainTasks(ctx context.Context, prefixes []string, acce
 				}
 				if parent == "" {
 					row.Views = taskWorkbenchHints(main)
+					row.ProgressGroups = progressGroups(main)
 					if history {
 						row.LegacyStatus = coordinationString(main, "legacy_status")
 						row.LegacyProjectID = coordinationString(main, "legacy_project_id")

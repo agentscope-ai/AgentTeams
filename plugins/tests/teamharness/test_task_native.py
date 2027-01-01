@@ -1074,3 +1074,102 @@ def test_ready_event_uses_optional_short_read_without_changing_explicit_tool(bri
     assert "--artifact" in calls[1][0] and digest in calls[1][0]
     bridge.task_cli.run(dict(action="files_read", taskId="step", artifactId="art"))
     assert [timeout for _, timeout in calls] == [120, 2, 120]
+
+
+def test_scheduled_rework_requires_current_watch_and_parent(bridge, monkeypatch):
+    import task_canonical
+    monkeypatch.setattr(task_canonical, 'admit', lambda _: {'ok': True})
+    row = dict(id="step", mainTaskId="main", status="completed", submissionId="v1")
+    watch = dict(generation="g", delivery="d")
+    writes = []
+    def call(args):
+        if args["action"] == "get":
+            return {"task": dict(kind="main", id="main", persist=watch, acceptedResults=[row])}
+        writes.append(args["action"])
+        return {"ok": False, "effect": "none"}
+    payload = dict(operation="task", context=dict(role="leader", persistTurn=dict(taskId="main", generation="g"),
+                   context=dict(persist=dict(watch))), arguments=dict(action="rework", taskId="step",
+                   submissionId="v1", spec="Fix review", note="new comment"))
+    bridge.invoke(payload, call=call)
+    watch["delivery"] = "new"
+    with pytest.raises(ValueError, match="current main Task"):
+        bridge.invoke(payload, call=call)
+    watch["delivery"] = "d"
+    row["mainTaskId"] = "other"
+    with pytest.raises(ValueError, match="current main Task"):
+        bridge.invoke(payload, call=call)
+    assert writes == ["rework"]
+
+
+def test_room_feedback_exposes_accepted_producers_beyond_first_page(bridge):
+    task = {"kind": "main", "id": "main", "roomId": "!task:test",
+            "nodes": [{"taskId": str(i), "status": "completed", "spec": "long"} for i in range(27)],
+            "acceptedResults": [{"id": "26", "submissionId": "current", "candidate": {"summary": "old report"}}]}
+    prepared = bridge.invoke({"operation": "room_context", "room": "!task:test"},
+                             get_json=lambda _: {"taskId": "main"}, call=lambda _: {"task": task})
+    view = bridge.task_context.model_context(prepared["context"])
+    assert view["task"]["nodes"][-1] == {"taskId": "26", "status": "completed", "submissionId": "current"}
+    assert "acceptedResults" not in view["task"] and "_roomContinuation" not in view
+    assert task["acceptedResults"][0]["candidate"]["summary"] == "old report"
+    assert bridge.task_context.model_context({"task": task})["task"]["nextOffset"] < 27
+
+
+def test_feedback_rework_counts_frozen_inputs_and_live_consumers_once(bridge):
+    task = {"kind": "main", "nodes": [
+        {"id": "a", "taskId": "a", "submissionId": "sa", "status": "completed"},
+        {"id": "old-b", "taskId": "b", "acceptedInputIds": ["a"], "status": "completed"},
+        {"taskId": "c", "dependsOn": ["a"], "status": "completed"},
+        {"taskId": "qa", "dependsOn": ["b", "c"], "status": "in_progress"},
+        {"taskId": "ship", "dependsOn": ["qa"], "status": "planned"},
+        {"taskId": "parallel", "status": "in_progress"}],
+        "acceptedResults": [{"id": "b", "submissionId": "sb"}]}
+    view = bridge.task_context.model_context({"task": task, "_roomContinuation": True})
+    a, b, *rest = view["task"]["nodes"]
+    assert a["reworkDownstream"] == 4 and a["affectedActive"] == ["qa"]
+    assert b["reworkDownstream"] == 2 and b["affectedActive"] == ["qa"]
+    assert b["id"] == "old-b" and b["submissionId"] == "sb"
+    assert all("reworkDownstream" not in row for row in rest)
+    assert task["nodes"][0]["id"] == "a" and "affectedActive" not in task["nodes"][0]
+
+
+def test_wait_for_pr_change_uses_admitted_observation(bridge):
+    calls = []
+    snapshot = dict(complete=True, delivery="verified")
+    watch = dict(generation="g", delivery="verified", pullRequests=snapshot)
+    context = dict(role="leader", persistTurn=dict(taskId="main", generation="g"), context=dict(persist=watch))
+    args = dict(action="persist", mode="wait_for_pr_change", taskId="main", delivery="forged", prReport="zh")
+
+    def run():
+        return bridge.invoke(dict(operation="task", arguments=args, context=context),
+                             call=lambda a: calls.append(a) or {"ok": True})
+
+    run()
+    assert calls == [dict(args, generation="g", delivery="verified")]
+    snapshot["complete"] = False
+    with pytest.raises(ValueError, match="current PR snapshot"):
+        run()
+    snapshot.update(complete=True, delivery="other")
+    with pytest.raises(ValueError, match="current PR snapshot"):
+        run()
+    del context["persistTurn"]
+    with pytest.raises(ValueError, match="scheduled PR review"):
+        run()
+    assert len(calls) == 1
+
+
+def test_wait_receipt_closes_only_matching_probe_without_replaying_plan(bridge):
+    watch = dict(generation="g", delivery="d", pullRequests=dict(delivery="d", complete=True, steps="v"))
+    context = dict(role="leader", persistTurn=dict(taskId="main", generation="g"), context=dict(persist=watch))
+    args = dict(action="persist", mode="wait_for_pr_change", taskId="main", prReport="zh")
+
+    def run(**changes):
+        snapshot = dict(watch["pullRequests"], **{"reviewedSteps": "v", "report": "zh", **changes})
+        task = dict(id="main", persist=dict(watch, pullRequests=snapshot), nodes=["long report"] * 1000)
+        return bridge.invoke(dict(operation="task", arguments=args, context=context),
+                             call=lambda a: dict(ok=True, task=task))
+
+    receipt = run()
+    assert receipt["phaseComplete"] and receipt["receiptId"] == "pr-wait-d"
+    assert "long report" not in str(receipt) and len(str(receipt)) < 400
+    for wrong in [dict(delivery="old"), dict(complete=False), dict(reviewedSteps="old"), dict(report="quiet")]:
+        assert not run(**wrong)["phaseComplete"]

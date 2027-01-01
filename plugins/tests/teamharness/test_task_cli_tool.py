@@ -579,3 +579,14 @@ def test_model_guidance_identifies_owners_without_changing_parameters(monkeypatc
         text = tool.schema(role)["inputSchema"]["properties"]["taskId"]["description"]
         assert "inputs[].taskId" in text and "artifactId or name" in text
     assert tool.command({"action":"files_read", "taskId":"up", "name":"数据.txt"})[0]
+
+
+def test_reviewed_pr_wait_command(monkeypatch):
+    tool = load(monkeypatch)
+    args = dict(action="persist", mode="wait_for_pr_change", taskId="main",
+                generation="g", delivery="d", prReport="zh")
+    argv, _ = tool.command(args)
+    assert argv[-6:] == ["--generation", "g", "--pr-report", "zh", "--delivery", "d"]
+    for invalid in (dict(prReport="bad"), dict(delivery=""), dict(mode="follow_up"), dict(goal="change")):
+        with pytest.raises(ValueError):
+            tool.command(dict(args, **invalid))

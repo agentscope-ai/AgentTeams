@@ -216,7 +216,14 @@ func (h *TaskHandler) reworkTaskPlan(ctx context.Context, mainKey string, main m
 		}
 		next["depends_on"] = deps
 		if id == startID {
-			next["spec"] = coordinationString(next, "spec") + "\n\n# Rework requirements\n" + input.Spec + "\n\nReason: " + input.Note
+			// Carry the original contract plus the latest complete correction.
+			// An explicit amendment supersedes the previous contract.
+			base := coordinationString(next, "spec")
+			if prior := coordinationString(old, "rework_base_spec"); prior != "" && base == coordinationString(old, "spec") {
+				base = prior
+			}
+			next["rework_base_spec"] = base
+			next["spec"] = base + "\n\n# Rework requirements\n" + input.Spec + "\n\nReason: " + input.Note
 		}
 		items[i] = next
 	}

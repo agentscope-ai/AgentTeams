@@ -27,7 +27,7 @@ _ACTIONS = {
     "accept": (("submissionId", "note"), ("team",), {}),
     "reject": (("submissionId", "note"), ("team", "replacementSpec", "replacementNodes", "resumeInput"), {}),
     "complete": (("report",), ("team",), {"artifacts": "artifact"}),
-    "persist": (("mode",), ("team", "goal", "generation", "deadline", "maxTokens"), {}),
+    "persist": (("mode",), ("team", "goal", "generation", "deadline", "maxTokens", "prReport", "delivery"), {}),
     "cancel": (("reason",), ("team",), {}),
     "force_finish": (("report", "reason"), ("team",), {"artifacts": "artifact"}),
     "files_list": ((), ("team",), {}),
@@ -35,7 +35,7 @@ _ACTIONS = {
     "files_get": ((), ("team", "name", "artifactId", "version"), {}),
     "files_put": (("source", "name"), ("kind", "team", "optional"), {}),
 }
-_FLAGS = {"resolvedBy": "resolved-by", "resumeInput": "resume-input", "eventId": "event", "submissionId": "submission", "artifactId": "artifact", "replacementSpec": "replacement-spec", "inputId": "input-id", "reviewToken": "review-token"}
+_FLAGS = {"prReport": "pr-report", "resolvedBy": "resolved-by", "resumeInput": "resume-input", "eventId": "event", "submissionId": "submission", "artifactId": "artifact", "replacementSpec": "replacement-spec", "inputId": "input-id", "reviewToken": "review-token"}
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _READ_ONLY_ACTIONS = {"get", "files_list", "files_read"}
 
@@ -43,7 +43,7 @@ TASK_SCHEMA = {
     "description": (
         "Operate on tasks through the common task-system CLI/API. Interpret Human intent before choosing an operation. "
         "Manager/Leader: create only when current Human intent authorizes dispatch; honor explicit confirmation boundaries and do not invent preparation Tasks. Manager/Leader: cancel the intended existing main task; "
-        "Leader: use amend on an unfinished execution to update its requirements, or on a planned main Task with replacementNodes to add missing correction steps. Use local node IDs, with dependsOn=[] on entry nodes. Verify all required work before completion. "
+        "Leader: use amend on an unfinished execution to update its requirements, or on a planned main Task with replacementNodes only for new deliverables. Rework an accepted producer for repeated fixes and rechecks. Use local node IDs, with dependsOn=[] on entry nodes. Verify all required work before completion. "
         "Worker: begin and submit truthful outputs; write all generated files under the prepared outputDirectory and temporary files under scratchDirectory; keep inputs read-only. Normal planned SUCCESS hands off directly to ready downstream Workers. Use REVISION_NEEDED for failed checks, not SUCCESS. Use task IDs and artifact IDs, not Project or storage paths. "
         "The task system prepares rooms and dispatches dependencies. For amendments, the task system persists and delivers the supplement. "
         "Do not send a separate @ notification or post stage files to the room. The system sends one acceptance report "
@@ -55,7 +55,9 @@ TASK_SCHEMA = {
         "type": "object", "required": ["action"], "additionalProperties": False,
         "properties": {
             "action": {"type": "string", "enum": list(_ACTIONS)},
-            "mode": {"type": "string", "enum": ["follow_up", "off"]},
+            "mode": {"type": "string", "enum": ["follow_up", "off", "wait_for_pr_change"]},
+            "prReport": {"type":"string","enum":["quiet","zh","en"],"description":"For wait_for_pr_change only. Default to quiet unless the Human asks for unchanged status lines."},
+            "delivery": {"type":"string","description":"Bound automatically for a reviewed PR observation. Omit this field."},
             "deadline": {"type": "string", "description": "Explicit follow_up cutoff in RFC3339 with timezone."},
             "maxTokens": {"type": "integer", "minimum": 1, "maximum": 9007199254740991,
                           "description": "Explicit follow_up budget for reported main Task model tokens. Checked before scheduling, not a billing cap."},
@@ -116,7 +118,7 @@ TASK_SCHEMA["inputSchema"]["properties"]["replacementNodes"] = {
 
 TASK_SCHEMA["inputSchema"]["properties"]["replacementNodes"]["items"]["properties"]["acceptedInputIds"] = {
     "type": "array", "items": {"type": "string"}, "uniqueItems": True, "maxItems": 50,
-    "description": "Main Task amend only. Read-only completed execution IDs from this Task. [] selects none. Omission inherits all on entries only.",
+    "description": "Main Task amend only. List just the completed execution IDs needed as inputs. Use [] for independent work. Omission on entry nodes consumes ALL completed results and couples their future rework to this chain.",
 }
 
 
@@ -186,12 +188,13 @@ def schema(role: str) -> dict:
     elif role == "leader":
         result["description"] = (
             "Create for your Team Admin outside Task rooms as yourself. Wait for admitted handoff. An existing main Task is already registered. "
-            "Use get to check state, plan once with overview and nodes, amend to rename, revise or append "
+            "Use get to check state, plan once with overview and nodes, amend to rename, revise unfinished work or add new scope with "
             "replacementNodes (acceptedInputIds selects historical inputs). Review exact submissionId: "
             "accept verified work, reject with corrections, rework defective accepted results. "
             "Use recover_review with submissionId and eventId only for failed notification delivery. "
             "For uncertain effects use request_blocker_review with reviewToken. Use retry_execution only "
             "after confirming the old run stopped and replay is safe. Wait for pending humanApproval. "
+            "After PR review, persist wait_for_pr_change takes only taskId, mode, prReport and action. "
             "Use persist follow_up only on explicit Human request with original goal, off to stop monitoring "
             "or after verification. Never change the goal on scheduled checks. Complete verified delivery, "
             "cancel explicit withdrawals. Reserve force_finish for irrecoverable abnormal states with evidence "
@@ -204,12 +207,12 @@ def schema(role: str) -> dict:
             "Required for " + ", ".join(team_required) + ". Otherwise supply only to disambiguate a task ID."
         )
         properties["action"]["description"] = (
-            "First graph only: plan the execution work. You review and deliver on readiness, outside the graph. Existing plan changes (add, replace or revise steps): amend. "
+            "First graph only: plan the execution work. You review and deliver on readiness, outside the graph. Amend unfinished work or add missing scope. Rework the accepted producer for corrections, including new failure paths. Dependents rerun automatically. "
             "Ongoing follow-up, monitoring or turning it off: persist. Unknown state: get. "
             "Defective pending submission: reject. Defect after acceptance (completed step): rework. Failed review notification only: recover_review."
         )
         properties["taskId"]["description"] += " For rework, use the affected execution's taskId from the current plan."
-        properties["spec"]["description"] += " For rework, required correction instructions for the accepted execution."
+        properties["spec"]["description"] += " For rework, supply all still-applicable corrections for the accepted execution. This replaces earlier correction notes and preserves the base requirements."
         properties["note"]["description"] += " For rework, describe the observed defect and evidence."
     if role in {"worker", "remote-member"}:
         result["description"] = (
@@ -244,8 +247,15 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
     if not isinstance(action, str) or action not in _ACTIONS:
         raise ValueError("unknown task action")
     if action == "persist":
-        if arguments.get("mode") not in ("follow_up", "off"):
-            raise ValueError("persist requires follow_up or off")
+        if arguments.get("mode") not in ("follow_up", "off", "wait_for_pr_change"):
+            raise ValueError("persist requires follow_up or off or wait_for_pr_change")
+        if arguments["mode"] == "wait_for_pr_change":
+            if (not arguments.get("delivery") or not arguments.get("generation")
+                    or arguments.get("prReport") not in ("quiet", "zh", "en")
+                    or {"goal", "deadline", "maxTokens"} & arguments.keys()):
+                raise ValueError("reviewed PR snapshot and report preference required")
+        elif {"delivery", "prReport"} & arguments.keys():
+            raise ValueError("PR receipt only applies to wait_for_pr_change")
         if arguments["mode"] == "off" and arguments.get("goal"):
             raise ValueError("stop without a goal")
         if arguments["mode"] == "off" and {"deadline", "maxTokens"} & arguments.keys():

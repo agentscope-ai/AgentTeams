@@ -88,3 +88,23 @@ func TestRejectSupersedesOnlyCurrentPendingApproval(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestApprovalInboxTracksExactProposal(t *testing.T) {
+	card := map[string]any{"room_id": "room", "event_id": "$approval", "submission_id": "v1"}
+	task := map[string]any{"room_id": "room", "submission_id": "v1", "title": "Design", "status": "submitted",
+		"attention":          []any{map[string]any{"kind": "approval", "question": reviewApprovalQuestion, "submissionId": "v1", "resolved": false}},
+		"task_notifications": map[string]any{"submitted": map[string]any{"review_card": card}}}
+	row := func() teamAttentionRow { return taskAttentionRows(task, "team", "id", time.Now())[0] }
+	if r := row(); r.EventID == nil || *r.EventID != "$approval" || r.Resolved || r.Question == reviewApprovalQuestion {
+		t.Fatal(r)
+	}
+	card["submission_id"] = "v2"
+	if row().EventID != nil {
+		t.Fatal("linked another proposal")
+	}
+	task["status"] = "revision"
+	task["task_review"] = map[string]any{"submissionId": "v1", "accepted": false}
+	if r := row(); !r.Resolved || r.ResolvedVia == nil || *r.ResolvedVia != "superseded" {
+		t.Fatal(r)
+	}
+}

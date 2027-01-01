@@ -109,6 +109,9 @@ def _prepare(
     monkeypatch: pytest.MonkeyPatch,
     with_workspace: bool = True,
 ) -> _SendCapture | None:
+    # Other suites import mcp.server as well as the flat stdio entry point.
+    # Resolve test doubles against this copy for the lifetime of the test.
+    monkeypatch.setattr(server.refs, "_current", vars(server))
     capture: _SendCapture | None = None
     monkeypatch.setenv("AGENTTEAMS_SHARED_STORAGE_PREFIX", "teams/test/shared")
     for key in ("TEAMHARNESS_SHARED_DIR", "AGENTTEAMS_SHARED_DIR", "QWENPAW_WORKING_DIR", "COPAW_WORKING_DIR"):

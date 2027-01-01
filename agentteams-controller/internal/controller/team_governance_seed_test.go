@@ -120,7 +120,7 @@ func TestDeployTeamRuntimeConfigsSeedsGovernanceForDSHLeaderAndPiWorker(t *testi
 	err := r.deployTeamRuntimeConfigs(ctx, team, members, nil, "dsh-lead", "team-a", "dsh-lead", &service.TeamRoomResult{
 		TeamRoomID:     "!team:matrix.test",
 		LeaderDMRoomID: "!lead-dm:matrix.test",
-	}, []string{"@l1:matrix.test"})
+	})
 	if err != nil {
 		t.Fatalf("deployTeamRuntimeConfigs: %v", err)
 	}
@@ -189,7 +189,7 @@ func TestDeployTeamRuntimeConfigsSeedsGovernanceForDSHLeaderAndPiWorker(t *testi
 	if err := r.deployTeamRuntimeConfigs(ctx, team, members, nil, "dsh-lead", "team-a", "dsh-lead", &service.TeamRoomResult{
 		TeamRoomID:     "!team:matrix.test",
 		LeaderDMRoomID: "!lead-dm:matrix.test",
-	}, []string{"@l1:matrix.test"}); err != nil {
+	}); err != nil {
 		t.Fatalf("second deployTeamRuntimeConfigs: %v", err)
 	}
 	if got := mustGovernanceObject(t, store, "agents/dsh-lead/AGENTS.md"); got != leaderAgents {

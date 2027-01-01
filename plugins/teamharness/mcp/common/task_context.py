@@ -233,10 +233,10 @@ def _persist_focus(nodes, checks):
                     "only with a current reviewToken. Use action=retry_execution once only if the previous run stopped, "
                     "the cause is resolved and replay is safe. Refresh after conflicts. ")
         return prefix + "Inspect unresolved dependencies and approvals before intervening. "
-    running = sum(node.get("status") == "in_progress" for node in nodes)
+    running = sum(node.get("status") in {"assigned", "in_progress"} for node in nodes)
     if running and all(node.get("status") in {"planned", "assigned", "in_progress", "completed"} for node in nodes):
         return (f"The current plan has {running} running step(s) across all {len(nodes)} steps. "
-                "If progress is normal and no external check or intervention is due, return NO_REPLY now. "
+                "Assignment is progress. For normal progress return NO_REPLY now. An external check is separate. "
                 "Do not search local directories, fetch the plan again or repeat Worker checks just to confirm activity. ")
     return ""
 
@@ -260,6 +260,9 @@ def prepare(kind, event, result):
         nodes = task.get("nodes") or []
         checks = _persist_check(task)
         fact = _pr_focus(watch, checks) or _persist_focus(nodes, checks)
+        if not checks.get("verifyGoal"):
+            fact = ("This is an execution progress check. Scheduled external checks belong to you. "
+                    "Do not delegate polling or add inspection steps. Only address the current task progress. " + fact)
         # Never show an earlier observation as a current stalled execution.
         # Keep the original snapshot for receipt and generation validation.
         snapshot = {**task, "persistCheck": checks}

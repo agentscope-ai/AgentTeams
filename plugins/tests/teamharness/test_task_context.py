@@ -633,3 +633,10 @@ def test_complete_pr_probe_indexes_all_targets_without_replaying_reports():
     assert len(task["acceptedResults"]) == 22
     task["persist"]["pullRequests"]["complete"] = False
     assert "long report" in context.model_json(context.model_context(task))
+
+
+def test_dispatch_probe_never_delegates_external_inspection():
+    prepared = scheduled_check([dict(taskId="qa", status="assigned")])
+    assert "NO_REPLY" in prepared["fact"] and "Do not delegate polling" in prepared["fact"]
+    stalled = scheduled_check([dict(taskId="qa", status="assigned")], details={"stalled": True})
+    assert stalled["context"]["persistCheck"]["inspectExecution"] == ["qa"]

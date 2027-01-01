@@ -96,3 +96,22 @@ func TestPersistProgressRequiresEveryRunningCheckpoint(t *testing.T) {
 		t.Fatal("fresh checkpoints should not wake the model")
 	}
 }
+
+func TestFreshDispatchIsProgressUntilAcknowledgedOrStalled(t *testing.T) {
+	h, store, _, _ := taskPlanFixture(t)
+	now := time.Now().UTC()
+	last := now.Add(-time.Minute)
+	key := "teams/alpha/shared/tasks/main/meta.json"
+	task := map[string]any{"task_id": "main", "tasks": []any{map[string]any{"task_id": "qa", "status": "assigned"}}}
+	probe := func(state string, sent time.Time, stalled bool) bool {
+		putTask(store, strings.Replace(key, "/main/", "/qa/", 1), map[string]any{"main_task_id": "main", "task_id": "qa", "status": "assigned", "task_notifications": map[string]any{"assigned": map[string]any{"status": state, "updated_at": sent.Format(time.RFC3339Nano)}}})
+		return h.progressSinceProbe(t.Context(), key, task, map[string]any{"lastWake": last.Format(time.RFC3339Nano)}, map[string]any{"stalled": stalled}, now)
+	}
+	if !probe("queued", now, false) || probe("queued", last, false) || probe("pending", now, false) || probe("queued", now, true) || probe("queued", now.Add(time.Minute), false) {
+		t.Fatal("expected only a new successful assignment to count")
+	}
+	task["tasks"] = append(task["tasks"].([]any), map[string]any{"status": "blocked"})
+	if probe("queued", now, false) {
+		t.Fatal("blocked sibling needs review")
+	}
+}

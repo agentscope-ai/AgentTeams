@@ -313,10 +313,10 @@ func (h *TaskHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 		// Healthy assignments report their own submissions. Advance the probe
 		// clock without scheduling a duplicate model turn. A stalled probe,
 		// blocker, submission or completed plan still reaches the Leader.
-		if wake && (quietProgress(task, in.Details) || h.progressSinceProbe(r.Context(), key, task, p, in.Details, now)) {
+		if wake && in.State == "tracking" && (quietProgress(task, in.Details) || h.progressSinceProbe(r.Context(), key, task, p, in.Details, now)) {
 			delete(in.Details, "stalled")
 			delete(in.Details, "statusDigest")
-			p["lastWake"] = now.Format(time.RFC3339)
+			p["lastWake"] = now.Format(time.RFC3339Nano)
 			delete(p, "pullRequests")
 			wake = false
 		}
@@ -336,7 +336,7 @@ func (h *TaskHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 			} else {
 				delete(p, "pullRequests")
 			}
-			p["delivery"], p["lastWake"] = delivery, now.Format(time.RFC3339)
+			p["delivery"], p["lastWake"] = delivery, now.Format(time.RFC3339Nano)
 			notices["persist"] = taskNotificationIntent{Event: coordinationEvent{Kind: "task_persist", MainTaskID: id, DeliveryID: delivery}, ActorRole: caller.Role, ActorName: caller.Username, Team: caller.Team, Status: "pending"}
 		}
 		p["state"], p["fingerprint"], p["checkedAt"] = in.State, in.Fingerprint, now.Format(time.RFC3339)
@@ -403,23 +403,43 @@ func quietProgress(task, details map[string]any) bool {
 // The phase can stay in_progress throughout a long suite. Use the worker's
 // durable checkpoint to distinguish tool progress from a silent assignment.
 func (h *TaskHandler) progressSinceProbe(ctx context.Context, key string, task, watch, details map[string]any, now time.Time) bool {
-	if details["stalled"] != true || !quietProgress(task, nil) {
-		return false
-	}
+	stalled := details["stalled"] == true
 	last, err := time.Parse(time.RFC3339Nano, coordinationString(watch, "lastWake"))
 	if err != nil {
 		return false
 	}
+	observed := false
 	for _, step := range persistSteps(task) {
-		if step[1] != "in_progress" {
+		switch step[1] {
+		case "planned", "completed":
 			continue
+		case "assigned":
+			if stalled {
+				return false
+			}
+		case "in_progress":
+			if !stalled {
+				continue
+			}
+		default:
+			return false
 		}
 		if !isSafeTaskID(step[0]) {
 			return false
 		}
 		child, err := h.coordination.read(ctx, path.Join(path.Dir(path.Dir(key)), step[0], "meta.json"))
-		if err != nil || child["task_id"] != step[0] || child["main_task_id"] != task["task_id"] || child["status"] != "in_progress" {
+		if err != nil || child["task_id"] != step[0] || child["main_task_id"] != task["task_id"] || child["status"] != step[1] {
 			return false
+		}
+		observed = true
+		if step[1] == "assigned" {
+			// A just-delivered assignment is progress even before the Worker calls begin.
+			notice := coordinationMap(coordinationMap(child, "task_notifications"), "assigned")
+			sent, err := time.Parse(time.RFC3339Nano, coordinationString(notice, "updated_at"))
+			if err != nil || notice["status"] != "queued" || !sent.After(last) || sent.After(now) {
+				return false
+			}
+			continue
 		}
 		var run taskExecution
 		data, _ := json.Marshal(child["execution"])
@@ -431,5 +451,5 @@ func (h *TaskHandler) progressSinceProbe(ctx context.Context, key string, task, 
 			return false
 		}
 	}
-	return true
+	return observed
 }

@@ -38,6 +38,37 @@
 #                                   -> available; config_source.dir
 #  10. qodercli_binary_and_home_dir: stub qodercli + $HOME/.qoder dir
 #                                   -> available; config_source.dir
+#  11. step_binary_official_layout: $HOME/.stepcode/bin/step (not on PATH) +
+#                                   valid auth.json -> available via
+#                                   share_file; binary found through the
+#                                   default install dir
+#  12. step_binary_env_auth       : step on PATH + STEP_API_KEY (sentinel)
+#                                   -> available; config_source.env; no leak
+#  13. step_install_dir_not_auth  : step + non-empty ~/.stepcode (bin/logs)
+#                                   but no auth.json/STEP_API_KEY -> NOT
+#                                   available (the old false positive)
+#  14. step_install_and_agent_dir_override: STEP_INSTALL_DIR/step (the dir
+#                                   directly contains the binary) +
+#                                   STEP_CODING_AGENT_DIR=<root>/agent, auth at
+#                                   the agent dir's parent -> available
+#  14b. step_default_install_dir  : ~/.stepcode/bin/step with no override ->
+#                                   available (official installer default)
+#  15. step_agent_dir_is_not_config_root: auth.json inside the agent dir is
+#                                   not read -> NOT available (B1 regression)
+#  16. step_auth_path_override    : STEPCODE_AUTH_PATH points at the auth file
+#                                   -> available via share_file
+#  17. step_auth_{empty,invalid,other,placeholder}: {}, invalid JSON,
+#                                   other-provider and <your_api_key> auth are
+#                                   logout states -> NOT available
+#  18. step_legacy_env_ignored    : STEPCODE_API_KEY only -> NOT available
+#                                   (step reads STEP_API_KEY, not the old name)
+#  19. step_env_whitespace        : whitespace-only (space/tab/newline/VT/FF/
+#                                   CR/NBSP/BOM) STEPCODE_CONFIG_DIR /
+#                                   STEP_CODING_AGENT_DIR / STEPCODE_AUTH_PATH /
+#                                   STEP_INSTALL_DIR fall back to defaults
+#                                   (official `.trim()` semantics); 19b covers
+#                                   surrounding whitespace and an absolute
+#                                   STEPCODE_CONFIG_DIR joined under HOME
 #
 # Usage:  bash tests/check-coding-cli-detection.sh
 # Exit:   0 if every scenario passes, 1 otherwise.
@@ -264,6 +295,203 @@ problems=""
 [ "$(json_get '.details.qodercli.config_source.dir')" = "true" ] || problems="${problems}config_source.dir != true; "
 [ "$(json_get '.details.qodercli.config_source.share_file')" = "false" ] || problems="${problems}config_source.share_file should be false; "
 finish "qodercli_binary_and_home_dir" "${problems}"
+
+
+# --- Scenario 11: official Step Code default layout (bin/step + auth.json) ---
+new_sandbox
+mkdir -p "${SANDBOX}/home/.stepcode/bin"
+cat > "${SANDBOX}/home/.stepcode/bin/step" <<'STEP_STUB'
+#!/bin/bash
+case "${1:-}" in
+  --version) echo "0.0.0-stub" ;;
+  *) exit 0 ;;
+esac
+STEP_STUB
+chmod +x "${SANDBOX}/home/.stepcode/bin/step"
+printf '{"step":{"type":"api_key","key":"stub-key"}}\n' > "${SANDBOX}/home/.stepcode/auth.json"
+run_detect
+problems=""
+[ "${RUN_RC}" = "0" ] || problems="${problems}rc=${RUN_RC}; "
+[ "$(json_get '.available | index("stepcode")')" != "null" ] || problems="${problems}stepcode not available; "
+[ "$(json_get '.details.stepcode.binary')" = "true" ] || problems="${problems}binary should be true (default install dir); "
+[ "$(json_get '.details.stepcode.config_source.share_file')" = "true" ] || problems="${problems}share_file should be true; "
+[ "$(json_get '.details.stepcode.config_source.dir')" = "false" ] || problems="${problems}dir should be false; "
+[ "$(json_get '.details.stepcode.config_source.env | length')" = "0" ] || problems="${problems}env should be empty; "
+finish "step_binary_official_layout" "${problems}"
+
+# --- Scenario 12: step on PATH + STEP_API_KEY -> available via env ---
+new_sandbox
+write_stubs "${SANDBOX}/bin" step
+run_detect STEP_API_KEY="SENTINEL-STEP-KEY-DO-NOT-LEAK-0006"
+problems=""
+[ "${RUN_RC}" = "0" ] || problems="${problems}rc=${RUN_RC}; "
+[ "$(json_get '.available | index("stepcode")')" != "null" ] || problems="${problems}stepcode not available; "
+[ "$(json_get '.details.stepcode.config_source.env | index("STEP_API_KEY")')" != "null" ]     || problems="${problems}env should list STEP_API_KEY; "
+case "${RUN_OUT}" in
+    *SENTINEL-STEP-KEY-DO-NOT-LEAK-0006*) problems="${problems}sentinel value leaked; " ;;
+esac
+finish "step_binary_env_auth" "${problems}"
+
+# --- Scenario 13: an installed but unauthenticated data dir is NOT config ---
+new_sandbox
+write_stubs "${SANDBOX}/bin" step
+mkdir -p "${SANDBOX}/home/.stepcode/bin" "${SANDBOX}/home/.stepcode/logs"
+printf 'installer-created\n' > "${SANDBOX}/home/.stepcode/logs/install.log"
+run_detect
+problems=""
+[ "${RUN_RC}" = "0" ] || problems="${problems}rc=${RUN_RC}; "
+[ "$(json_get '.available | index("stepcode")')" = "null" ] || problems="${problems}stepcode should NOT be available without auth.json/STEP_API_KEY; "
+[ "$(json_get '.details.stepcode.binary')" = "true" ] || problems="${problems}binary should be true; "
+[ "$(json_get '.details.stepcode.config')" = "false" ] || problems="${problems}config should be false; "
+finish "step_install_dir_not_auth" "${problems}"
+
+# --- Scenario 14: STEP_INSTALL_DIR + STEP_CODING_AGENT_DIR (agent is only
+# agent data; config/auth come from its parent; STEP_INSTALL_DIR is the
+# directory that DIRECTLY contains `step`, as in the official installer) ---
+new_sandbox
+steproot="${SANDBOX}/steproot"
+mkdir -p "${steproot}" "${steproot}/agent"
+cat > "${steproot}/step" <<'STEP_STUB'
+#!/bin/bash
+case "${1:-}" in
+  --version) echo "0.0.0-stub" ;;
+  *) exit 0 ;;
+esac
+STEP_STUB
+chmod +x "${steproot}/step"
+printf '{"step":{"type":"api_key","key":"stub-key"}}\n' > "${steproot}/auth.json"
+run_detect STEP_INSTALL_DIR="${steproot}" STEP_CODING_AGENT_DIR="${steproot}/agent"
+problems=""
+[ "${RUN_RC}" = "0" ] || problems="${problems}rc=${RUN_RC}; "
+[ "$(json_get '.available | index("stepcode")')" != "null" ] || problems="${problems}stepcode not available; "
+[ "$(json_get '.details.stepcode.binary')" = "true" ] || problems="${problems}binary should come from STEP_INSTALL_DIR/step; "
+[ "$(json_get '.details.stepcode.config_source.share_file')" = "true" ] || problems="${problems}share_file should be true (auth in the agent dir's parent); "
+finish "step_install_and_agent_dir_override" "${problems}"
+
+# --- Scenario 14b: the official default install dir (~/.stepcode/bin/step)
+# is found without any override (install.sh: INSTALL_DIR=~/.stepcode/bin) ---
+new_sandbox
+mkdir -p "${SANDBOX}/home/.stepcode/bin"
+cat > "${SANDBOX}/home/.stepcode/bin/step" <<'STEP_STUB'
+#!/bin/bash
+case "${1:-}" in
+  --version) echo "0.0.0-stub" ;;
+  *) exit 0 ;;
+esac
+STEP_STUB
+chmod +x "${SANDBOX}/home/.stepcode/bin/step"
+printf '{"step":{"type":"api_key","key":"stub-key"}}\n' > "${SANDBOX}/home/.stepcode/auth.json"
+run_detect
+problems=""
+[ "${RUN_RC}" = "0" ] || problems="${problems}rc=${RUN_RC}; "
+[ "$(json_get '.available | index("stepcode")')" != "null" ] || problems="${problems}stepcode not available from the default install dir; "
+[ "$(json_get '.details.stepcode.binary')" = "true" ] || problems="${problems}binary should be true; "
+finish "step_default_install_dir" "${problems}"
+
+# --- Scenario 15: an auth.json INSIDE the agent dir is not the config root
+# (B1 regression: STEP_CODING_AGENT_DIR is not the data/config root) ---
+new_sandbox
+write_stubs "${SANDBOX}/bin" step
+mkdir -p "${SANDBOX}/agentdata/agent"
+printf '{"step":{"type":"api_key","key":"stub-key"}}\n' > "${SANDBOX}/agentdata/agent/auth.json"
+run_detect STEP_CODING_AGENT_DIR="${SANDBOX}/agentdata/agent"
+problems=""
+[ "${RUN_RC}" = "0" ] || problems="${problems}rc=${RUN_RC}; "
+[ "$(json_get '.available | index("stepcode")')" = "null" ] || problems="${problems}stepcode should NOT read auth.json from inside the agent dir; "
+[ "$(json_get '.details.stepcode.config')" = "false" ] || problems="${problems}config should be false; "
+finish "step_agent_dir_is_not_config_root" "${problems}"
+
+# --- Scenario 16: STEPCODE_AUTH_PATH overrides the auth file location ---
+new_sandbox
+write_stubs "${SANDBOX}/bin" step
+mkdir -p "${SANDBOX}/custom"
+printf '{"step":{"type":"api_key","key":"stub-key"}}\n' > "${SANDBOX}/custom/auth.json"
+run_detect STEPCODE_AUTH_PATH="${SANDBOX}/custom/auth.json"
+problems=""
+[ "${RUN_RC}" = "0" ] || problems="${problems}rc=${RUN_RC}; "
+[ "$(json_get '.available | index("stepcode")')" != "null" ] || problems="${problems}stepcode not available via STEPCODE_AUTH_PATH; "
+[ "$(json_get '.details.stepcode.config_source.share_file')" = "true" ] || problems="${problems}share_file should be true; "
+finish "step_auth_path_override" "${problems}"
+
+# --- Scenario 17: empty / invalid / other-provider / placeholder auth is a
+# logout state ---
+for auth_case in empty invalid other placeholder placeholder_key; do
+    new_sandbox
+    write_stubs "${SANDBOX}/bin" step
+    mkdir -p "${SANDBOX}/home/.stepcode"
+    case "${auth_case}" in
+        empty)   printf '{}\n' > "${SANDBOX}/home/.stepcode/auth.json" ;;
+        invalid) printf 'not-json-at-all\n' > "${SANDBOX}/home/.stepcode/auth.json" ;;
+        other)   printf '{"openai":{"type":"api_key","key":"other-key"}}\n' > "${SANDBOX}/home/.stepcode/auth.json" ;;
+        placeholder)     printf '{"step":{"access":"<your_api_key>"}}\n' > "${SANDBOX}/home/.stepcode/auth.json" ;;
+        placeholder_key) printf '{"step":{"key":"<your_api_key>"}}\n' > "${SANDBOX}/home/.stepcode/auth.json" ;;
+    esac
+    run_detect
+    problems=""
+    [ "${RUN_RC}" = "0" ] || problems="${problems}rc=${RUN_RC}; "
+    [ "$(json_get '.available | index("stepcode")')" = "null" ] || problems="${problems}stepcode should NOT be available from a ${auth_case} auth.json; "
+    [ "$(json_get '.details.stepcode.config')" = "false" ] || problems="${problems}config should be false; "
+    finish "step_auth_${auth_case}_is_not_configured" "${problems}"
+done
+
+# --- Scenario 18: the old STEPCODE_API_KEY name is not a Step credential ---
+new_sandbox
+write_stubs "${SANDBOX}/bin" step
+run_detect STEPCODE_API_KEY="SENTINEL-LEGACY-STEP-KEY-DO-NOT-LEAK-0007"
+problems=""
+[ "${RUN_RC}" = "0" ] || problems="${problems}rc=${RUN_RC}; "
+[ "$(json_get '.available | index("stepcode")')" = "null" ] || problems="${problems}stepcode should NOT be available from STEPCODE_API_KEY; "
+[ "$(json_get '.details.stepcode.config')" = "false" ] || problems="${problems}config should be false; "
+finish "step_legacy_env_ignored" "${problems}"
+
+# --- Scenario 19: whitespace-only overrides fall back to the defaults ---
+new_sandbox
+mkdir -p "${SANDBOX}/home/.stepcode/bin" "${SANDBOX}/home/.stepcode/agent"
+cat > "${SANDBOX}/home/.stepcode/bin/step" <<'STEP_STUB'
+#!/bin/bash
+case "${1:-}" in
+  --version) echo "0.0.0-stub" ;;
+  *) exit 0 ;;
+esac
+STEP_STUB
+chmod +x "${SANDBOX}/home/.stepcode/bin/step"
+printf '{"step":{"type":"api_key","key":"stub-key"}}\n' > "${SANDBOX}/home/.stepcode/auth.json"
+for wsval in ' ' $'\t' $'\n' $'\v' $'\f' $'\r' $' \t\n\v\f\r ' $'\u00a0' $'\uFEFF'; do
+    run_detect STEPCODE_CONFIG_DIR="${wsval}" STEP_CODING_AGENT_DIR="${wsval}" \
+        STEPCODE_AUTH_PATH="${wsval}" STEP_INSTALL_DIR="${wsval}"
+    problems=""
+    [ "${RUN_RC}" = "0" ] || problems="${problems}rc=${RUN_RC}; "
+    [ "$(json_get '.available | index("stepcode")')" != "null" ] || problems="${problems}stepcode not available after whitespace-only overrides; "
+    [ "$(json_get '.details.stepcode.binary')" = "true" ] || problems="${problems}binary should fall back to the default install dir; "
+    [ "$(json_get '.details.stepcode.config_source.share_file')" = "true" ] || problems="${problems}share_file should fall back to the default auth; "
+    finish "step_env_whitespace_fallback_$(printf '%s' "${wsval}" | od -An -tx1 | tr -d ' \n')" "${problems}"
+done
+
+# --- Scenario 19b: surrounding whitespace is trimmed before use, and an
+# absolute STEPCODE_CONFIG_DIR is joined under HOME like path.join(HOME, dir)
+# (it does NOT replace HOME) ---
+new_sandbox
+mkdir -p "${SANDBOX}/home/.stepcode/bin" "${SANDBOX}/home/cfg/agent"
+printf '#!/bin/bash\nexit 0\n' > "${SANDBOX}/home/.stepcode/bin/step"
+chmod +x "${SANDBOX}/home/.stepcode/bin/step"
+printf '{"step":{"type":"api_key","key":"stub-key"}}\n' > "${SANDBOX}/home/.stepcode/auth.json"
+run_detect STEPCODE_CONFIG_DIR=$'\v\f.stepcode\r'
+problems=""
+[ "${RUN_RC}" = "0" ] || problems="${problems}rc=${RUN_RC}; "
+[ "$(json_get '.available | index("stepcode")')" != "null" ] || problems="${problems}trimmed config dir should hit the default layout; "
+finish "step_env_surrounding_whitespace" "${problems}"
+
+new_sandbox
+mkdir -p "${SANDBOX}/home/.stepcode/bin" "${SANDBOX}/home/abs"
+printf '#!/bin/bash\nexit 0\n' > "${SANDBOX}/home/.stepcode/bin/step"
+chmod +x "${SANDBOX}/home/.stepcode/bin/step"
+printf '{"step":{"type":"api_key","key":"stub-key"}}\n' > "${SANDBOX}/home/abs/auth.json"
+run_detect STEPCODE_CONFIG_DIR="/abs"
+problems=""
+[ "${RUN_RC}" = "0" ] || problems="${problems}rc=${RUN_RC}; "
+[ "$(json_get '.available | index("stepcode")')" != "null" ] || problems="${problems}absolute config dir must resolve under HOME (path.join semantics); "
+[ "$(json_get '.details.stepcode.config_source.share_file')" = "true" ] || problems="${problems}auth should be \$HOME/abs/auth.json; "
+finish "step_config_dir_absolute_join_home" "${problems}"
 
 # --- Skill placement & reference path chain
 # The manager image mounts manager/agent/ at /opt/agentteams/agent/ and the

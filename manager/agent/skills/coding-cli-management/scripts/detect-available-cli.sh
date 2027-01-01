@@ -5,6 +5,65 @@
 if [ -n "${QWENPAW_WORKING_DIR:-}" ]; then HOME="$QWENPAW_WORKING_DIR"; export HOME; fi
 _cli_prefix="${AGENTTEAMS_CODING_CLI_PREFIX:-${QWENPAW_WORKING_DIR:-$HOME}/.coding-cli}"
 if [ -d "$_cli_prefix/bin" ]; then PATH="$_cli_prefix/bin:$PATH"; export PATH; fi
+# Step Code layout (stepfun-ai/Step-Code, environment.ts / auth.ts / install.sh):
+#   agent dir   = STEP_CODING_AGENT_DIR or <config-dir>/agent (default ~/.stepcode/agent)
+#   config root = parent of the agent dir; auth.json/config.toml/models.json live there
+#   auth path   = STEPCODE_AUTH_PATH or <config-root>/auth.json
+#   install dir = STEP_INSTALL_DIR; the directory that DIRECTLY contains `step`
+#                 (installer default ~/.stepcode/bin, not a parent directory)
+#   binary      = PATH first, then <install-dir>/step (default ~/.stepcode/bin/step)
+# Env overrides follow the official .trim() semantics (Unicode whitespace + BOM).
+_step_trim() {
+    local v="${1:-}"
+    [ -n "$v" ] || { printf ''; return 0; }
+    if command -v jq >/dev/null 2>&1; then
+        printf '%s' "$v" | jq -Rsr 'gsub("^[\\s\uFEFF]+|[\\s\uFEFF]+$";"")'
+        return 0
+    fi
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%"${v##*[![:space:]]}"}"
+    printf '%s' "$v"
+}
+_step_home="${HOME:-/}"
+while [ "${#_step_home}" -gt 1 ] && [ "${_step_home%/}" != "$_step_home" ]; do
+    _step_home="${_step_home%/}"
+done
+_step_config_dir="$(_step_trim "${STEPCODE_CONFIG_DIR:-}")"
+[ -n "$_step_config_dir" ] || _step_config_dir=".stepcode"
+# Official uses path.join(HOME, configDir): an absolute configDir is appended
+# under HOME rather than replacing it.
+while [ "${_step_config_dir#/}" != "$_step_config_dir" ]; do
+    _step_config_dir="${_step_config_dir#/}"
+done
+while [ "${#_step_config_dir}" -gt 1 ] && [ "${_step_config_dir%/}" != "$_step_config_dir" ]; do
+    _step_config_dir="${_step_config_dir%/}"
+done
+if [ -z "$_step_config_dir" ]; then
+    _step_default_root="$_step_home"
+elif [ "$_step_home" = "/" ]; then
+    _step_default_root="/$_step_config_dir"
+else
+    _step_default_root="$_step_home/$_step_config_dir"
+fi
+_step_agent_dir="$(_step_trim "${STEP_CODING_AGENT_DIR:-}")"
+[ -n "$_step_agent_dir" ] || _step_agent_dir="$_step_default_root/agent"
+while [ "${#_step_agent_dir}" -gt 1 ] && [ "${_step_agent_dir%/}" != "$_step_agent_dir" ]; do
+    _step_agent_dir="${_step_agent_dir%/}"
+done
+case "$_step_agent_dir" in
+    /)   _step_config_root="/" ;;
+    */*) _step_config_root="${_step_agent_dir%/*}"; [ -n "$_step_config_root" ] || _step_config_root="/" ;;
+    *)   _step_config_root="." ;;
+esac
+_step_auth_override="$(_step_trim "${STEPCODE_AUTH_PATH:-}")"
+_step_auth_path="${_step_auth_override:-$_step_config_root/auth.json}"
+_step_install_dir="$(_step_trim "${STEP_INSTALL_DIR:-}")"
+[ -n "$_step_install_dir" ] || _step_install_dir="$_step_home/.stepcode/bin"
+while [ "${#_step_install_dir}" -gt 1 ] && [ "${_step_install_dir%/}" != "$_step_install_dir" ]; do
+    _step_install_dir="${_step_install_dir%/}"
+done
+# Append (not prepend) the install dir so a `step` already on PATH wins.
+PATH="$PATH:$_step_install_dir"; export PATH
 # Detect available AI coding CLI tools and their config/auth surfaces
 # Output: JSON with available tools and details
 # Usage: bash detect-available-cli.sh
@@ -20,6 +79,24 @@ if [ -d "$_cli_prefix/bin" ]; then PATH="$_cli_prefix/bin:$PATH"; export PATH; f
 #                             $HOME/.local/share/opencode/auth.json file
 #                             (credentials from `opencode auth login`),
 #                             OR env-based auth
+#   stepcode (StepFun Step Code; binary `step`) : the `step` binary (PATH or
+#                             <install-dir>/step),
+#                             AND a parsed Step credential in
+#                             <config-root>/auth.json (or STEPCODE_AUTH_PATH),
+#                             OR a STEP_API_KEY env var with at least one
+#                             non-whitespace character.
+#                             agent dir = STEP_CODING_AGENT_DIR or
+#                             <config-dir>/agent; config root is its PARENT.
+#                             install dir = STEP_INSTALL_DIR (the directory
+#                             that directly contains `step`; installer
+#                             default ~/.stepcode/bin).
+#                             auth.json must parse and contain a Step
+#                             credential (`{}`/invalid/other-provider files and
+#                             the `<your_api_key>` placeholder are not
+#                             configured). The key value is never output.
+#                             A non-empty ~/.stepcode directory alone is NOT
+#                             evidence: the installer always creates bin/ and
+#                             logs/.
 #
 # Env-based auth: only the presence of env var NAMES is checked, by listing
 # current variable names with `printenv | cut -d= -f1` and comparing names.
@@ -40,6 +117,12 @@ if [ -d "$_cli_prefix/bin" ]; then PATH="$_cli_prefix/bin:$PATH"; export PATH; f
 #   opencode (per opencode.ai/docs/providers):
 #     OPENAI_API_KEY, ANTHROPIC_API_KEY, OPENROUTER_API_KEY,
 #     GEMINI_API_KEY, XAI_API_KEY
+#   stepcode (StepFun Step Code, verified against the official CLI contract):
+#     STEP_API_KEY             the only Step credential env var - requires at
+#                              least one non-whitespace character (not a
+#                              names-only check), so an empty/blank value is
+#                              not "configured". (The old STEPCODE_API_KEY
+#                              name is NOT read by `step`.)
 # (qodercli's QODER_PERSONAL_ACCESS_TOKEN is checked separately as a non-empty
 #  -n test — not a names-only check — so an empty PAT is not "configured"; see
 #  the qodercli case below.)
@@ -64,6 +147,33 @@ env_names_set() {
     printf '%s' "$found"
 }
 
+# step_auth_has_credential <path> -> 0 only for a parsed auth.json with a
+# Step credential. `{}`, malformed text, and files holding only other
+# providers are logout/empty states, not authentication. Legacy top-level
+# {"apiKey": "..."} files are accepted for migration; the current Pi-shaped
+# form is {"step": {"access"|"key": "..."}}. Credential values are never
+# printed.
+step_auth_has_credential() {
+    local path="$1"
+    [ -f "$path" ] && [ -s "$path" ] || return 1
+    jq -e '
+      type == "object" and (
+        ((.apiKey? | type) == "string"
+          and (.apiKey | test("\\S"))
+          and .apiKey != "<your_api_key>")
+        or
+        ((.step? | type) == "object" and (
+          ((.step.access? | type) == "string"
+            and (.step.access | test("\\S"))
+            and .step.access != "<your_api_key>")
+          or ((.step.key? | type) == "string"
+            and (.step.key | test("\\S"))
+            and .step.key != "<your_api_key>")
+        ))
+      )
+    ' "$path" >/dev/null 2>&1
+}
+
 # to_json_array <space-separated names> -> JSON array literal of the names
 to_json_array() {
     local name arr=""
@@ -76,14 +186,18 @@ to_json_array() {
 QWEN_ENV_NAMES="DASHSCOPE_API_KEY QWEN_OAUTH_DYNAMIC_TOKEN QWEN_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY"
 OPENCODE_ENV_NAMES="OPENAI_API_KEY ANTHROPIC_API_KEY OPENROUTER_API_KEY GEMINI_API_KEY XAI_API_KEY"
 
-for cli in claude gemini qodercli qwen opencode; do
+for cli in claude gemini qodercli qwen opencode stepcode; do
+    binary="$cli"
+    # `stepcode` is AgentTeams' logical runner name; the installed binary is
+    # `step` (StepFun Step Code). Detection and execution both use `step`.
+    [ "$cli" = "stepcode" ] && binary="step"
     binary_ok=false
     config_ok=false
     cfg_dir=false
     cfg_share_file=false
     env_found=""
 
-    if command -v "$cli" &>/dev/null; then
+    if command -v "$binary" &>/dev/null; then
         binary_ok=true
     fi
 
@@ -116,6 +230,27 @@ for cli in claude gemini qodercli qwen opencode; do
             [ -f "$HOME/.local/share/opencode/auth.json" ] && { config_ok=true; cfg_share_file=true; }
             env_found="$(env_names_set "$OPENCODE_ENV_NAMES")"
             [ -n "$env_found" ] && config_ok=true
+            ;;
+        stepcode)
+            # Official contract (stepfun-ai/Step-Code): binary `step`; auth is
+            # STEP_API_KEY or <config-root>/auth.json (or STEPCODE_AUTH_PATH).
+            # The config root is the PARENT of the agent dir, not the agent
+            # dir itself; the install dir is separate (STEP_INSTALL_DIR).
+            # auth.json must parse and contain a Step credential: `{}`,
+            # malformed text and other-provider files are logout/empty
+            # states. The directory alone is never evidence.
+            if step_auth_has_credential "$_step_auth_path"; then
+                config_ok=true
+                cfg_share_file=true
+            fi
+            if [ -n "${STEP_API_KEY:-}" ]; then
+                case "${STEP_API_KEY}" in
+                    *[![:space:]]*)
+                        config_ok=true
+                        env_found="STEP_API_KEY"
+                        ;;
+                esac
+            fi
             ;;
     esac
 

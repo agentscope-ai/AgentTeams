@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestProgressGroupsAndQuietProbe(t *testing.T) {
@@ -70,5 +71,28 @@ func TestReworkRepeatedRoundsKeepPlanSize(t *testing.T) {
 				t.Fatal(n)
 			}
 		}
+	}
+}
+
+func TestPersistProgressRequiresEveryRunningCheckpoint(t *testing.T) {
+	h, store, _, _ := taskPlanFixture(t)
+	now := time.Now().UTC()
+	last := now.Add(-time.Minute)
+	key := "teams/alpha/shared/tasks/main/meta.json"
+	task := map[string]any{"task_id": "main", "tasks": []any{map[string]any{"task_id": "first", "status": "in_progress"}, map[string]any{"task_id": "second", "status": "in_progress"}}}
+	probe := func() bool {
+		return h.progressSinceProbe(t.Context(), key, task, map[string]any{"lastWake": last.Format(time.RFC3339Nano)}, map[string]any{"stalled": true}, now)
+	}
+	save := func(id string, at time.Time) {
+		putTask(store, strings.Replace(key, "/main/", "/"+id+"/", 1), map[string]any{"task_id": id, "main_task_id": "main", "status": "in_progress", "execution": map[string]any{"state": "active", "checkpoint": map[string]any{"saved_at": at.Format(time.RFC3339Nano)}}})
+	}
+	save("first", now)
+	save("second", last)
+	if probe() {
+		t.Fatal("silent sibling needs review")
+	}
+	save("second", now)
+	if !probe() {
+		t.Fatal("fresh checkpoints should not wake the model")
 	}
 }

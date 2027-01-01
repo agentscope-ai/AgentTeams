@@ -313,7 +313,9 @@ func (h *TaskHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 		// Healthy assignments report their own submissions. Advance the probe
 		// clock without scheduling a duplicate model turn. A stalled probe,
 		// blocker, submission or completed plan still reaches the Leader.
-		if wake && quietProgress(task, in.Details) {
+		if wake && (quietProgress(task, in.Details) || h.progressSinceProbe(r.Context(), key, task, p, in.Details, now)) {
+			delete(in.Details, "stalled")
+			delete(in.Details, "statusDigest")
 			p["lastWake"] = now.Format(time.RFC3339)
 			delete(p, "pullRequests")
 			wake = false
@@ -390,4 +392,38 @@ func quietProgress(task, details map[string]any) bool {
 		}
 	}
 	return running
+}
+
+// The phase can stay in_progress throughout a long suite. Use the worker's
+// durable checkpoint to distinguish tool progress from a silent assignment.
+func (h *TaskHandler) progressSinceProbe(ctx context.Context, key string, task, watch, details map[string]any, now time.Time) bool {
+	if details["stalled"] != true || !quietProgress(task, nil) {
+		return false
+	}
+	last, err := time.Parse(time.RFC3339Nano, coordinationString(watch, "lastWake"))
+	if err != nil {
+		return false
+	}
+	for _, step := range persistSteps(task) {
+		if step[1] != "in_progress" {
+			continue
+		}
+		if !isSafeTaskID(step[0]) {
+			return false
+		}
+		child, err := h.coordination.read(ctx, path.Join(path.Dir(path.Dir(key)), step[0], "meta.json"))
+		if err != nil || child["task_id"] != step[0] || child["main_task_id"] != task["task_id"] || child["status"] != "in_progress" {
+			return false
+		}
+		var run taskExecution
+		data, _ := json.Marshal(child["execution"])
+		if json.Unmarshal(data, &run) != nil || run.Checkpoint == nil || stalledIssue(child, run) != nil {
+			return false
+		}
+		saved, err := time.Parse(time.RFC3339Nano, run.Checkpoint.SavedAt)
+		if err != nil || !saved.After(last) || saved.After(now) {
+			return false
+		}
+	}
+	return true
 }

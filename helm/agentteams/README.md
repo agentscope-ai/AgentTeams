@@ -200,3 +200,5 @@ A namesake Worker receives a different claim. Manager, remote and sandbox
 provisioning are unchanged. Existing PVCs are never automatically resized or
 replaced. Expand the PVC before increasing the configured minimum. A missing
 or incompatible claim must be fixed before an enabled Worker can start.
+
+See [Worker storage](../../docs/usage/worker-storage.md) for examples and troubleshooting.

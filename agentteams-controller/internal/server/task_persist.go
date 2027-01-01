@@ -135,6 +135,8 @@ func persistSteps(task map[string]any) [][]string {
 }
 
 type persistInput struct {
+	Delivery    string         `json:"delivery,omitempty"`
+	PRReport    string         `json:"prReport,omitempty"`
 	Deadline    *time.Time     `json:"deadline,omitempty"`
 	MaxTokens   *int64         `json:"maxTokens,omitempty"`
 	Mode        string         `json:"mode"`
@@ -193,8 +195,24 @@ func (h *TaskHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "limits require follow_up")
 		return
 	}
+	if in.Mode != "wait_for_pr_change" && (in.Delivery != "" || in.PRReport != "") {
+		writeError(w, 400, "PR receipt requires wait_for_pr_change")
+		return
+	}
 	wake := false
 	switch {
+	case in.Mode == "wait_for_pr_change":
+		if caller.Role != authpkg.RoleTeamLeader || in.Goal != "" || in.Generation == "" || !validPRReport(in.PRReport) {
+			writeError(w, 400, "owning Leader, generation and PR report preference required")
+			return
+		}
+		if !h.taskExecutionAdmission(w, r, key, task) {
+			return
+		}
+		if !acknowledgePRWatch(task, in.Delivery, in.PRReport) {
+			writeError(w, 409, "PR observation changed or incomplete")
+			return
+		}
 	case in.Mode == "off":
 		if paused && caller.Role == authpkg.RoleTeamLeader && in.Generation != "" {
 			writeError(w, 409, "scheduled checks cannot resume paused tasks")
@@ -329,6 +347,9 @@ func (h *TaskHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 			delivery := in.Generation + "-" + now.Format("20060102T150405.000000000")
 			if coordinationReady(task) {
 				h.observePRs(r.Context(), caller.Team, p, delivery)
+				if snap := coordinationMap(p, "pullRequests"); snap["complete"] == true {
+					snap["steps"] = prPlanDigest(task)
+				}
 				if persistStopped(p, time.Now()) {
 					writeError(w, 409, "watch expired")
 					return

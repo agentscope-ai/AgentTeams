@@ -27,7 +27,7 @@ _ACTIONS = {
     "accept": (("submissionId", "note"), ("team",), {}),
     "reject": (("submissionId", "note"), ("team", "replacementSpec", "replacementNodes", "resumeInput"), {}),
     "complete": (("report",), ("team",), {"artifacts": "artifact"}),
-    "persist": (("mode",), ("team", "goal", "generation", "deadline", "maxTokens"), {}),
+    "persist": (("mode",), ("team", "goal", "generation", "deadline", "maxTokens", "prReport", "delivery"), {}),
     "cancel": (("reason",), ("team",), {}),
     "force_finish": (("report", "reason"), ("team",), {"artifacts": "artifact"}),
     "files_list": ((), ("team",), {}),
@@ -35,7 +35,7 @@ _ACTIONS = {
     "files_get": ((), ("team", "name", "artifactId", "version"), {}),
     "files_put": (("source", "name"), ("kind", "team", "optional"), {}),
 }
-_FLAGS = {"resolvedBy": "resolved-by", "resumeInput": "resume-input", "eventId": "event", "submissionId": "submission", "artifactId": "artifact", "replacementSpec": "replacement-spec", "inputId": "input-id", "reviewToken": "review-token"}
+_FLAGS = {"prReport": "pr-report", "resolvedBy": "resolved-by", "resumeInput": "resume-input", "eventId": "event", "submissionId": "submission", "artifactId": "artifact", "replacementSpec": "replacement-spec", "inputId": "input-id", "reviewToken": "review-token"}
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _READ_ONLY_ACTIONS = {"get", "files_list", "files_read"}
 
@@ -55,7 +55,9 @@ TASK_SCHEMA = {
         "type": "object", "required": ["action"], "additionalProperties": False,
         "properties": {
             "action": {"type": "string", "enum": list(_ACTIONS)},
-            "mode": {"type": "string", "enum": ["follow_up", "off"]},
+            "mode": {"type": "string", "enum": ["follow_up", "off", "wait_for_pr_change"]},
+            "prReport": {"type":"string","enum":["quiet","zh","en"],"description":"For wait_for_pr_change only. Default to quiet unless the Human asks for unchanged status lines."},
+            "delivery": {"type":"string","description":"Bound automatically for a reviewed PR observation. Omit this field."},
             "deadline": {"type": "string", "description": "Explicit follow_up cutoff in RFC3339 with timezone."},
             "maxTokens": {"type": "integer", "minimum": 1, "maximum": 9007199254740991,
                           "description": "Explicit follow_up budget for reported main Task model tokens. Checked before scheduling, not a billing cap."},
@@ -244,8 +246,15 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
     if not isinstance(action, str) or action not in _ACTIONS:
         raise ValueError("unknown task action")
     if action == "persist":
-        if arguments.get("mode") not in ("follow_up", "off"):
-            raise ValueError("persist requires follow_up or off")
+        if arguments.get("mode") not in ("follow_up", "off", "wait_for_pr_change"):
+            raise ValueError("persist requires follow_up or off or wait_for_pr_change")
+        if arguments["mode"] == "wait_for_pr_change":
+            if (not arguments.get("delivery") or not arguments.get("generation")
+                    or arguments.get("prReport") not in ("quiet", "zh", "en")
+                    or {"goal", "deadline", "maxTokens"} & arguments.keys()):
+                raise ValueError("reviewed PR snapshot and report preference required")
+        elif {"delivery", "prReport"} & arguments.keys():
+            raise ValueError("PR receipt only applies to wait_for_pr_change")
         if arguments["mode"] == "off" and arguments.get("goal"):
             raise ValueError("stop without a goal")
         if arguments["mode"] == "off" and {"deadline", "maxTokens"} & arguments.keys():

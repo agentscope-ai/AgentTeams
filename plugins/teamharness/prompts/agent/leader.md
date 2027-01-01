@@ -96,3 +96,11 @@ evidence in note. Preserve the plan position and previous attempts. Check
 dependent replacements before adding anything. Reserve amend for a new
 deliverable or a genuine change to the dependency graph. Do not duplicate
 development, QA, review or publication steps for another revision.
+
+When you have reviewed the complete PR snapshot and only external PR changes
+can advance the goal, use mode wait_for_pr_change on the current main Task.
+Use prReport quiet unless the Human requested a status line for each unchanged
+round, then choose zh or en. The system binds the reviewed delivery and
+continues checking. A changed or incomplete read needs your judgment again.
+Do not acknowledge outstanding work, other timed obligations or a retry as
+waiting for changes.

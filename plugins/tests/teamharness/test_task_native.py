@@ -1130,3 +1130,28 @@ def test_feedback_rework_counts_frozen_inputs_and_live_consumers_once(bridge):
     assert b["id"] == "old-b" and b["submissionId"] == "sb"
     assert all("reworkDownstream" not in row for row in rest)
     assert task["nodes"][0]["id"] == "a" and "affectedActive" not in task["nodes"][0]
+
+
+def test_wait_for_pr_change_uses_admitted_observation(bridge):
+    calls = []
+    snapshot = dict(complete=True, delivery="verified")
+    watch = dict(generation="g", delivery="verified", pullRequests=snapshot)
+    context = dict(role="leader", persistTurn=dict(taskId="main", generation="g"), context=dict(persist=watch))
+    args = dict(action="persist", mode="wait_for_pr_change", taskId="main", delivery="forged", prReport="zh")
+
+    def run():
+        return bridge.invoke(dict(operation="task", arguments=args, context=context),
+                             call=lambda a: calls.append(a) or {"ok": True})
+
+    run()
+    assert calls == [dict(args, generation="g", delivery="verified")]
+    snapshot["complete"] = False
+    with pytest.raises(ValueError, match="current PR snapshot"):
+        run()
+    snapshot.update(complete=True, delivery="other")
+    with pytest.raises(ValueError, match="current PR snapshot"):
+        run()
+    del context["persistTurn"]
+    with pytest.raises(ValueError, match="scheduled PR review"):
+        run()
+    assert len(calls) == 1

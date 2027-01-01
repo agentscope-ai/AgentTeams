@@ -333,10 +333,20 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
     if action == "persist":
         turn = context.get("persistTurn")
         if turn:
-            if arguments.get("mode") != "off" or identity != turn.get("taskId") or not turn.get("generation"):
+            if arguments.get("mode") not in ("off", "wait_for_pr_change") or identity != turn.get("taskId") or not turn.get("generation"):
                 raise ValueError("a scheduled turn can only stop its own goal")
+            if arguments.get("mode") == "wait_for_pr_change":
+                watch = (context.get("context") or {}).get("persist") or {}
+                snapshot = watch.get("pullRequests") or {}
+                if (watch.get("generation") != turn["generation"] or not watch.get("delivery")
+                        or snapshot.get("delivery") != watch["delivery"] or snapshot.get("complete") is not True):
+                    raise ValueError("current PR snapshot required")
+                arguments["delivery"] = watch["delivery"]
+                arguments.setdefault("prReport", "quiet")
             arguments["generation"] = turn["generation"]
         else:
+            if arguments.get("mode") == "wait_for_pr_change":
+                raise ValueError("scheduled PR review required")
             _require_persist_admin(context, identity, get_json or controller_json)
     # A review's file name refers to the exact submitted version, even if
     # a newer file has since replaced the task-local name.

@@ -379,6 +379,22 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			d.Status = "ignored"
 			return
 		}
+		// Acknowledged, unchanged snapshots use the same durable Matrix outbox
+		// and transaction ID, without a new coordination wake or self-mention.
+		if e.Kind == "task_persist" && d.Transport == "matrix" && e.Protocol == "task/v1" && e.Actor == e.Recipient {
+			if text, ok := prWaitNotice(p, e.DeliveryID); ok {
+				if text != "" {
+					id, err := h.publishRoomEvent(ctx, e, e.ActorRole, e.ActorName, e.RoomID, d.matrixTransactionID(), text)
+					if err != nil || id == "" {
+						d.Error = "PR status delivery failed"
+						return
+					}
+					d.NativeID, d.MatrixEventID = "matrix:"+id, id
+				}
+				d.Status, d.Error = "completed", ""
+				return
+			}
+		}
 		if !coordinationCompleted(e.Kind) && h.waitForTaskWake(ctx, e, d) {
 			return
 		}

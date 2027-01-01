@@ -134,6 +134,12 @@ def _pr_focus(watch, checks):
              "Use rework only for verified unmet corrections, CI failures or actual conflicts within scope. "
              "Draft, blocked and pending CI alone require no work. Respect Human-only Ready and merge. "
              "For a merge goal verify every target merged before stopping. ")
+    if observation.get("steps"):
+        return focus + ("If you verified no action remains except waiting for changes to these PRs, call task action=persist "
+                        "mode=wait_for_pr_change on this main task now. Set prReport=zh or en if the Human requested one "
+                        "line per unchanged round, otherwise quiet. Future identical snapshots need no model turn. "
+                        "Never acknowledge unhandled feedback, a pending retry, missing evidence you can obtain, "
+                        "or goals requiring other timed checks. Report a new blocker once. ")
     if observation.get("unchanged"):
         return focus + ("If only waiting for PR updates and nothing needs action, the requested task-room status "
                         "is PUBLIC_REPLY on its own first line followed only by ‘PR 状态无更新，下一轮继续检查。’ "

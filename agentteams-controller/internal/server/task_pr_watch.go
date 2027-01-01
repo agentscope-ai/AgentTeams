@@ -124,6 +124,10 @@ func (h *TaskHandler) observePRs(parent context.Context, team string, watch map[
 	digest := fmt.Sprintf("%x", sha256.Sum256(encoded))
 	snapshot["complete"], snapshot["items"], snapshot["digest"] = true, items, digest
 	snapshot["unchanged"] = prev["complete"] == true && prev["digest"] == digest
+	if snapshot["unchanged"] == true && validPRReport(coordinationString(prev, "report")) {
+		snapshot["report"] = prev["report"]
+		snapshot["reviewedSteps"] = prev["reviewedSteps"]
+	}
 }
 
 func compactPR(r map[string]any) (map[string]any, bool) {
@@ -173,8 +177,12 @@ func compactPR(r map[string]any) (map[string]any, bool) {
 				if key == "get_status" {
 					state = textField(obj["state"])
 				}
+				if state == "" || state == "pending" {
+					item["pending"] = true
+					continue
+				}
 				switch state {
-				case "", "neutral", "success", "pending", "skipped":
+				case "neutral", "success", "skipped":
 					continue
 				}
 				entries = append(entries, map[string]any{"name": obj["name"], "context": obj["context"], "state": state, "id": obj["id"]})
@@ -195,4 +203,54 @@ func compactPR(r map[string]any) (map[string]any, bool) {
 		item[key] = entries
 	}
 	return item, true
+}
+
+// A snapshot comparison alone cannot establish that comments were handled.
+// Only the owning Leader can acknowledge that nothing remains except waiting
+// for external changes. The receipt lives with this exact PR and plan snapshot.
+func validPRReport(report string) bool {
+	return report == "zh" || report == "en" || report == "quiet"
+}
+
+func prPlanDigest(task map[string]any) string {
+	b, _ := json.Marshal(persistSteps(task))
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+
+func currentPRSnapshot(task map[string]any, delivery string) map[string]any {
+	w := coordinationMap(task, "persist")
+	s := coordinationMap(w, "pullRequests")
+	if delivery == "" || w["delivery"] != delivery || s["delivery"] != delivery || w["mode"] != "follow_up" ||
+		!persistRunnable(task) || !coordinationReady(task) || w["state"] != "checking" ||
+		s["complete"] != true || !validArtifactDigest(coordinationString(s, "digest")) ||
+		s["steps"] != prPlanDigest(task) || len(coordinationMap(s, "items")) == 0 ||
+		coordinationMap(coordinationMap(task, "task_notifications"), "ready")["status"] == "failed" {
+		return nil
+	}
+	return s
+}
+
+func acknowledgePRWatch(task map[string]any, delivery, report string) bool {
+	s := currentPRSnapshot(task, delivery)
+	if s == nil || !validPRReport(report) {
+		return false
+	}
+	s["report"], s["reviewedSteps"] = report, s["steps"]
+	return true
+}
+
+func prWaitNotice(task map[string]any, delivery string) (string, bool) {
+	s := currentPRSnapshot(task, delivery)
+	if s["unchanged"] != true || s["reviewedSteps"] != s["steps"] {
+		return "", false
+	}
+	switch s["report"] {
+	case "zh":
+		return "PR 状态无更新，下一轮继续。", true
+	case "en":
+		return "No PR updates. I’ll check again next round.", true
+	case "quiet":
+		return "", true
+	}
+	return "", false
 }

@@ -10,7 +10,7 @@ GROUPS = {
                     "rework the accepted producer to rerun dependent steps automatically, or recover delivery of a failed review notification."),
     "task_recovery": (("request_blocker_review", "retry_execution"),
                       "Escalate uncertain external effects or retry a stopped execution verified safe to replay."),
-    "task_persist": (("persist",), "Start or update authorized ongoing checks with follow_up. Stop the watch with off without cancelling work."),
+    "task_persist": (("persist",), "Start or update authorized ongoing checks with follow_up. After reviewing a complete PR snapshot use wait_for_pr_change when only external changes remain. Stop monitoring with off."),
     "task_files": (("files_list", "files_read", "files_get"), "List task artifacts, read bounded text, or materialize a verified local copy."),
     "task_finish": (("complete", "cancel", "force_finish"), "Complete verified work, cancel an explicit withdrawal, or record an irrecoverable outcome with evidence. Preserve approvals."),
 }

@@ -345,7 +345,7 @@ func (h *TaskHandler) recoverTaskNotifications(ctx context.Context) {
 					_ = h.reconcileTaskCancellation(ctx, key)
 				}
 				if len(task["persist"]) > 0 {
-					h.reconcilePersistPause(ctx, key, body)
+					h.reconcilePersistWatch(ctx, key, body)
 					active[key] = true
 				}
 				if len(task["task_plan"]) > 0 {

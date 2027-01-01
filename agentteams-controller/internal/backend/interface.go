@@ -90,8 +90,8 @@ func SupportsAutonomousChecks(runtime string) bool {
 	}
 }
 
-// SupportsDockerWorkerVolume reports whether the Harness supports persistent tools.
-func SupportsDockerWorkerVolume(runtime string) bool {
+// SupportsWorkerDataVolume reports whether the Harness supports persistent tools.
+func SupportsWorkerDataVolume(runtime string) bool {
 	switch runtime {
 	case RuntimeCodex, RuntimeQwenPaw, RuntimeHermes, RuntimeDeepSeekHarness, RuntimeOpenHuman, RuntimeClaudeCode, RuntimeAntigravity:
 		return true

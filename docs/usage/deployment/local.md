@@ -1,5 +1,7 @@
 # AgentTeams Local Deployment Guide
 
+[Worker tools, caches and projects](../worker-storage.md)
+
 English | [中文](../../zh-cn/usage/deployment/local.md)
 
 This guide explains how to create and maintain an AgentTeams instance on a single macOS or Linux host. It covers Quick Start, Manual Setup, non-interactive installation, installation options, verification, upgrades, and uninstalling.

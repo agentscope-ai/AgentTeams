@@ -1,5 +1,7 @@
 # Kubernetes 部署指南
 
+[Worker 工具、缓存与项目目录](../worker-storage.md)
+
 [English](../../../usage/deployment/kubernetes.md) | 中文
 
 本指南介绍如何使用官方 Helm Chart 在 Kubernetes 中创建和维护 AgentTeams 实例，包括集群准备、模型服务、Manager 与 Worker runtime、镜像、持久化、访问入口以及升级和卸载选项。

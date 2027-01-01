@@ -1,5 +1,7 @@
 # Kubernetes Deployment Guide
 
+[Worker tools, caches and projects](../worker-storage.md)
+
 English | [中文](../../zh-cn/usage/deployment/kubernetes.md)
 
 This guide explains how to create and maintain an AgentTeams instance on Kubernetes with the official Helm chart. It covers cluster preparation, model services, Manager and Worker runtimes, images, persistence, access, upgrades, and uninstall options.

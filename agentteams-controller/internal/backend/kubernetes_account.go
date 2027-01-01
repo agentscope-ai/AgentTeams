@@ -262,6 +262,9 @@ func isolatedAccountPod(p *corev1.Pod, profile string, attached bool) bool {
 		if m.Name == "agentteams-token" && m.MountPath == "/var/run/secrets/agentteams" && m.ReadOnly {
 			continue
 		}
+		if attached && m.Name == workerDataVolume && validWorkerDataMount(p, m) {
+			continue
+		}
 		if attached && m.Name == accountVolume && m.MountPath == "/var/lib/"+profile && m.SubPath == "" && m.SubPathExpr == "" && !m.ReadOnly {
 			continue
 		}

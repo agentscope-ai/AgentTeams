@@ -1,5 +1,7 @@
 # AgentTeams 快速入门
 
+[Worker 工具、缓存与项目目录](usage/worker-storage.md)
+
 [English](../quickstart.md) | 中文
 
 本指南使用推荐的本地部署路径，带你安装 AgentTeams、创建第一个 Worker，并完成一个可以人工介入的任务。详细配置和 Kubernetes 部署将在专题文档中说明；完成本指南后，可以继续尝试 [AgentTeams 使用案例](usage/use-cases.md)。

@@ -449,12 +449,13 @@ func TestDockerCreatePullsImage(t *testing.T) {
 // field of every POST /containers/create request. Other endpoints return the
 // minimum responses required to make DockerBackend.Create succeed.
 type capturedCreateBodies struct {
-	payloads    []dockerCreatePayload
-	imageLabels map[string]string
-	srv         *httptest.Server
-	images      []string
-	binds       [][]string
-	volumeNames []string
+	payloads     []dockerCreatePayload
+	imageLabels  map[string]string
+	srv          *httptest.Server
+	images       []string
+	binds        [][]string
+	volumeNames  []string
+	dataArchives int
 }
 
 func (c *capturedCreateBodies) lastImage() string {
@@ -495,6 +496,23 @@ func captureCreateImagesServer(t *testing.T, volumeStatus int) *capturedCreateBo
 		captured.binds = append(captured.binds, binds)
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(map[string]string{"Id": "sha256-test"})
+	})
+	mux.HandleFunc("PUT /containers/{id}/archive", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("path") != workerDataPath || q.Get("noOverwriteDirNonDir") != "1" {
+			t.Error("unexpected archive target")
+		}
+		tr := tar.NewReader(r.Body)
+		for _, name := range []string{"tools", "cache", "projects"} {
+			h, err := tr.Next()
+			if err != nil || h.Name != name || h.Typeflag != tar.TypeDir || h.Mode != 0750 || h.Uid != 10302 || h.Gid != 10302 {
+				t.Errorf("invalid directory %v: %v", h, err)
+			}
+		}
+		if _, err := tr.Next(); err != io.EOF {
+			t.Error("unexpected data")
+		}
+		captured.dataArchives++
 	})
 	mux.HandleFunc("POST /containers/{id}/start", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)

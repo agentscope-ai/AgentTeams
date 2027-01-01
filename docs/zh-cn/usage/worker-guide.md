@@ -1,5 +1,7 @@
 # Worker 使用指南
 
+[Worker 工具、缓存与项目目录](worker-storage.md)
+
 AgentTeams Worker Agent 的部署、管理和故障排查指南。
 
 ## 概述

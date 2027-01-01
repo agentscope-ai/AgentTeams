@@ -169,3 +169,36 @@ The endpoint sends up to 60 seconds of mono PCM audio to DashScope
 (`dashscope.aliyuncs.com`, `qwen3-asr-flash`) only on a transcription request
 from a signed-in administrator or level-2 user. Existing web speech settings
 are separate. Local transcription does not need the key.
+
+### Persistent Worker tools on Kubernetes
+
+For local Kubernetes Workers, select a private filesystem StorageClass with
+ReadWriteOnce support. This is opt-in because each eligible Worker provisions a
+separate disk. The Helm chart uses the controller image for volume initialization.
+To override it or deploy without Helm, set AGENTTEAMS_K8S_WORKER_DATA_INIT_IMAGE
+to a trusted image containing /bin/sh, mkdir, chown and chmod.
+
+```yaml
+controller:
+  env:
+    AGENTTEAMS_K8S_WORKER_DATA_STORAGE_CLASS: private-rwo
+    AGENTTEAMS_K8S_WORKER_DATA_SIZE: 10Gi
+```
+
+The next Pod creation mounts /opt/agent-data. Let busy Workers finish before
+replacing existing Pods. The init container prepares tools, cache and projects
+for the member UID 10302 without mounting login or API credentials. Keep
+approved tools in tools/bin and separate incompatible toolchains by version
+and architecture. Go, npm, pip and uv use per-Worker cache defaults unless
+overridden. Harness sandbox permissions still apply. Task outputs stay in the
+task workspace. Do not store credentials in the tools volume.
+
+A Worker UID keeps its claim across sleep, Pod replacement and compatible
+Harness changes. Deleting the Worker releases its owned PVC according to
+the StorageClass reclaim policy. Back up important files before deletion.
+A namesake Worker receives a different claim. Manager, remote and sandbox
+provisioning are unchanged. Existing PVCs are never automatically resized or
+replaced. Expand the PVC before increasing the configured minimum. A missing
+or incompatible claim must be fixed before an enabled Worker can start.
+
+See [Worker storage](../../docs/usage/worker-storage.md) for examples and troubleshooting.

@@ -35,6 +35,9 @@ type K8sConfig struct {
 	AntigravityImage       string
 	AccountStorageClass    string
 	AccountSize            string
+	WorkerDataStorageClass string
+	WorkerDataSize         string
+	WorkerDataInitImage    string
 
 	Namespace                  string
 	WorkerImage                string
@@ -458,6 +461,9 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 		pod.Labels[labelSubscription] = req.Subscription
 	}
 	if err := k.attachAccount(ctx, pod, adapter); err != nil {
+		return nil, err
+	}
+	if err := k.attachWorkerData(ctx, pod, req); err != nil {
 		return nil, err
 	}
 	created, err := targetClient.Pods(targetNS).Create(ctx, pod, metav1.CreateOptions{})

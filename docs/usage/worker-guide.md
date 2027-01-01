@@ -1,5 +1,7 @@
 # Worker Guide
 
+[Worker tools, caches and projects](worker-storage.md)
+
 Guide for deploying, managing, and troubleshooting AgentTeams Worker Agents.
 
 ## Overview

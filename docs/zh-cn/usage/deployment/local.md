@@ -1,5 +1,7 @@
 # AgentTeams 本地部署指南
 
+[Worker 工具、缓存与项目目录](../worker-storage.md)
+
 [English](../../../usage/deployment/local.md) | 中文
 
 本指南介绍如何在一台 macOS 或 Linux 主机上创建和维护 AgentTeams 实例，包括快速开始、手动配置、非交互式安装、安装选项、验证、升级和卸载。

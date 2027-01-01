@@ -1155,3 +1155,21 @@ def test_wait_for_pr_change_uses_admitted_observation(bridge):
     with pytest.raises(ValueError, match="scheduled PR review"):
         run()
     assert len(calls) == 1
+
+
+def test_wait_receipt_closes_only_matching_probe_without_replaying_plan(bridge):
+    watch = dict(generation="g", delivery="d", pullRequests=dict(delivery="d", complete=True, steps="v"))
+    context = dict(role="leader", persistTurn=dict(taskId="main", generation="g"), context=dict(persist=watch))
+    args = dict(action="persist", mode="wait_for_pr_change", taskId="main", prReport="zh")
+
+    def run(**changes):
+        snapshot = dict(watch["pullRequests"], **{"reviewedSteps": "v", "report": "zh", **changes})
+        task = dict(id="main", persist=dict(watch, pullRequests=snapshot), nodes=["long report"] * 1000)
+        return bridge.invoke(dict(operation="task", arguments=args, context=context),
+                             call=lambda a: dict(ok=True, task=task))
+
+    receipt = run()
+    assert receipt["phaseComplete"] and receipt["receiptId"] == "pr-wait-d"
+    assert "long report" not in str(receipt) and len(str(receipt)) < 400
+    for wrong in [dict(delivery="old"), dict(complete=False), dict(reviewedSteps="old"), dict(report="quiet")]:
+        assert not run(**wrong)["phaseComplete"]

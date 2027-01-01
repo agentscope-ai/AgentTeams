@@ -481,6 +481,21 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
         return {"result": snapshot, "phaseComplete": False}
     result = call(arguments)
     response = {"result": result, "phaseComplete": False}
+    if action == "persist" and arguments.get("mode") == "wait_for_pr_change" and result.get("ok") is True:
+        # A successful review ends this probe. Validate the authenticated
+        # response before reducing it to the receipt the model needs.
+        task = result.get("task") or {}
+        watch = task.get("persist") or {}
+        snapshot = watch.get("pullRequests") or {}
+        if (task.get("id") == identity and watch.get("generation") == arguments["generation"]
+                and watch.get("delivery") == snapshot.get("delivery") == arguments["delivery"]
+                and snapshot.get("complete") is True and snapshot.get("steps")
+                and snapshot["steps"] == snapshot.get("reviewedSteps")
+                and snapshot.get("report") == arguments["prReport"]):
+            return {"result": {"ok": True, "taskId": identity, "waitingFor": "pr_change",
+                               "prReport": snapshot["report"]}, "phaseComplete": True,
+                    "receiptId": "pr-wait-" + arguments["delivery"],
+                    "fact": "[Task system receipt] PR review recorded. Monitoring continues. End this check without another lookup."}
     if action == "create":
         refreshed = receipts.refresh_creation_inputs(result, sources, source)
         if refreshed:

@@ -194,6 +194,7 @@ def schema(role: str) -> dict:
             "Use recover_review with submissionId and eventId only for failed notification delivery. "
             "For uncertain effects use request_blocker_review with reviewToken. Use retry_execution only "
             "after confirming the old run stopped and replay is safe. Wait for pending humanApproval. "
+            "After PR review, persist wait_for_pr_change takes only taskId, mode, prReport and action. "
             "Use persist follow_up only on explicit Human request with original goal, off to stop monitoring "
             "or after verification. Never change the goal on scheduled checks. Complete verified delivery, "
             "cancel explicit withdrawals. Reserve force_finish for irrecoverable abnormal states with evidence "

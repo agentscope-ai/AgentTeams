@@ -136,7 +136,7 @@ def _pr_focus(watch, checks):
              "For a merge goal verify every target merged before stopping. ")
     if observation.get("steps"):
         return focus + ("If you verified no action remains except waiting for changes to these PRs, call task action=persist "
-                        "mode=wait_for_pr_change on this main task now. Set prReport=zh or en if the Human requested one "
+                        "mode=wait_for_pr_change on this main task now. Supply only action, taskId, mode and prReport. No note or goal. Set prReport=zh or en if the Human requested one "
                         "line per unchanged round, otherwise quiet. Future identical snapshots need no model turn. "
                         "Never acknowledge unhandled feedback, a pending retry, missing evidence you can obtain, "
                         "or goals requiring other timed checks. Report a new blocker once. ")

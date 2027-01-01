@@ -698,3 +698,16 @@ func TestSelfAssignmentIsInternalWithReceiptAndNoMention(t *testing.T) {
 		t.Fatal("lost real handoff")
 	}
 }
+
+func TestReadyInstructionsPreserveOngoingGoal(t *testing.T) {
+	for _, delivery := range []string{"", "rework"} {
+		data, err := json.Marshal(coordinationPayload(coordinationEvent{Kind: "main_task_ready", MainTaskID: "main", DeliveryID: delivery}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		if !strings.Contains(text, "keep monitoring enabled, return NO_REPLY") || !strings.Contains(text, "action complete") || strings.Contains(text, "get on the main task now") {
+			t.Fatalf("conflicting readiness instructions for delivery %q", delivery)
+		}
+	}
+}

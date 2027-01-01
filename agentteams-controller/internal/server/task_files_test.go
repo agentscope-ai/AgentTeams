@@ -123,3 +123,51 @@ func TestTaskFileTextReadsKeepUnicodeAndVersionAcrossChunks(t *testing.T) {
 		t.Fatalf("empty text: %d %s", empty.Code, empty.Body.String())
 	}
 }
+
+func TestTaskFileConditionalDownload(t *testing.T) {
+	store := ossfake.NewMemory()
+	key := "teams/alpha-team/shared/tasks/t1/workspace/song.mp3"
+	putTask(store, taskMetaKey, taskMeta(map[string]any{"deliverables": []string{"shared/tasks/t1/workspace/song.mp3"}}))
+	if err := store.PutObject(t.Context(), key, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	h := newTaskTestHandler(t, store, team("alpha-team"))
+	caller := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "dev", Team: "alpha-team"}
+	read := func(query, validator string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/t1/files?team=alpha-team&name=song.mp3"+query, nil)
+		r.SetPathValue("id", "t1")
+		if validator != "" {
+			r.Header.Set("If-None-Match", validator)
+		}
+		w := httptest.NewRecorder()
+		h.GetTaskFiles(w, withCaller(r, caller))
+		return w
+	}
+	first := read("", "")
+	tag := first.Header().Get("ETag")
+	if first.Code != 200 || tag == "" || first.Body.String() != "first" {
+		t.Fatalf("first: %d %q %s", first.Code, tag, first.Body)
+	}
+	for _, match := range []string{tag, "*", `"old", W/` + tag} {
+		got := read("", match)
+		if got.Code != 304 || got.Body.Len() != 0 || got.Header().Get("Content-Length") != "" || got.Header().Get("ETag") != tag || got.Header().Get("Cache-Control") != "private, max-age=0, must-revalidate" {
+			t.Fatalf("matching %s: %d %v", match, got.Code, got.Header())
+		}
+	}
+	if got := read("&version=stale", tag); got.Code != 409 {
+		t.Fatalf("stale version: %d", got.Code)
+	}
+	if got := read("&view=text", tag); got.Code != 200 {
+		t.Fatalf("text view: %d", got.Code)
+	}
+	if err := store.PutObject(t.Context(), key, []byte("other")); err != nil {
+		t.Fatal(err)
+	}
+	if got := read("", tag); got.Code != 200 || got.Body.String() != "other" || got.Header().Get("ETag") == tag {
+		t.Fatalf("changed: %d %v", got.Code, got.Header())
+	}
+	caller.Team = "other-team"
+	if got := read("", "*"); got.Code != 403 && got.Code != 404 {
+		t.Fatalf("foreign team: %d", got.Code)
+	}
+}

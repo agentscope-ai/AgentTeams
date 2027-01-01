@@ -162,6 +162,23 @@ func TestTaskFilePublicationOperationAndContentIdentity(t *testing.T) {
 			read("name=result.md", want)
 			read("artifactId="+a.ArtifactID, "A")
 			read("artifactId="+b.ArtifactID, "B")
+			// An old, still published version can be revalidated by its exact ID.
+			validate := func(want int) {
+				t.Helper()
+				r := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/t1/files?team=alpha-team&artifactId="+a.ArtifactID+"&version="+a.SHA256, nil)
+				r.SetPathValue("id", "t1")
+				r.Header.Set("If-None-Match", `"`+a.SHA256+`"`)
+				w := httptest.NewRecorder()
+				h.GetTaskFiles(w, withCaller(r, caller))
+				if w.Code != want || (want == http.StatusNotModified && (w.Body.Len() != 0 || w.Header().Get("X-Content-SHA256") != a.SHA256)) {
+					t.Fatalf("conditional artifact read: %d %v, want %d", w.Code, w.Header(), want)
+				}
+			}
+			validate(http.StatusNotModified)
+			if err := store.PutObject(t.Context(), "teams/alpha-team/shared/tasks/t1/artifacts/"+a.SHA256, []byte("X")); err != nil {
+				t.Fatal(err)
+			}
+			validate(http.StatusServiceUnavailable)
 		})
 	}
 }

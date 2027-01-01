@@ -245,6 +245,14 @@ func (h *TaskHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("ETag", httputil.EtagQuoted(version))
 	w.Header().Set("X-Content-SHA256", data.Digest)
+	// Only validate a complete download after checking access, the requested
+	// version and the captured bytes. A stale or corrupt artifact must never
+	// authorize reuse of a cached copy.
+	w.Header().Set("Cache-Control", httputil.ETagCacheControl)
+	if httputil.IfNoneMatchMatches(strings.Join(r.Header.Values("If-None-Match"), ","), version) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(data.Size, 10))
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(name)}))

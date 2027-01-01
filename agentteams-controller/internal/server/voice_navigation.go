@@ -277,6 +277,11 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 		}
 		switch input.Mode {
 		case "":
+		case "dictation":
+			if input.Page != "chat" {
+				httputil.WriteError(w, 400, "dictation requires chat")
+				return
+			}
 		case "continuous", "composer":
 			if input.Page != "chat" {
 				httputil.WriteError(w, 400, "continuous mode requires chat")
@@ -313,6 +318,11 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 		content, status, detail := voiceCompletion(r.Context(), client, gatewayURL, gatewayKey, model, input)
 		if status != 200 {
 			httputil.WriteError(w, status, detail)
+			return
+		}
+		if input.Mode == "dictation" {
+			w.Header().Set("Cache-Control", "no-store")
+			httputil.WriteJSON(w, 200, dictationDraft(input.Text, content))
 			return
 		}
 		if input.Mode == "composer" {
@@ -363,6 +373,10 @@ func voiceCompletion(parent context.Context, client *http.Client, gatewayURL str
 	switch input.Mode {
 	case "continuous":
 		prompt += continuousPrompt + " In assistant chat, casual conversation, greetings, personal questions and topic changes are valid messages. Do not require a work request. Distinguish speech addressed to someone else from speech addressed to the assistant."
+	case "dictation":
+		prompt = dictationInstructions
+		configureComposerInference(body, model)
+		body[budget] = 768
 	case "composer":
 		prompt = input.composerInstructions()
 		configureComposerInference(body, model)

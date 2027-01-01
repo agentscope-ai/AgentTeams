@@ -468,6 +468,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	if deps.APIReader != nil {
 		taskHandler.configReader = deps.APIReader
 	}
+	ctxHandler.usageSource = taskHandler.roomUsageSource
 	mux.Handle("GET /api/v1/observability/config", mw.Authenticate(http.HandlerFunc(taskHandler.GetObservabilityConfig)))
 	mux.Handle("PUT /api/v1/observability/config", mw.Authenticate(http.HandlerFunc(taskHandler.PutObservabilityConfig)))
 	mux.Handle("POST /api/v1/observability/test", mw.Authenticate(http.HandlerFunc(taskHandler.TestObservabilityConfig)))

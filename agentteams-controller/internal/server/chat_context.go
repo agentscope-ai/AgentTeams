@@ -29,10 +29,11 @@ import (
 const chatContextPath = "/api/v1/chat/context"
 
 type chatContextHandler struct {
-	deps    ServerDeps
-	members func(context.Context, string, string) ([]matrix.RoomMember, error)
-	token   func(context.Context, string, string) (string, error)
-	http    *http.Client
+	usageSource func(context.Context) (langfuseQuery, error)
+	deps        ServerDeps
+	members     func(context.Context, string, string) ([]matrix.RoomMember, error)
+	token       func(context.Context, string, string) (string, error)
+	http        *http.Client
 }
 
 func newChatContextHandler(deps ServerDeps) *chatContextHandler {

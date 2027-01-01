@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"slices"
 	"testing"
@@ -130,8 +131,41 @@ func TestCoordinatorLeaderSourceAndReadScope(t *testing.T) {
 	if read("human") != 404 || read("alice") != 200 {
 		t.Fatal("independent revocation failed")
 	}
+	// Replace the Leader before the first room sweep. The replacement has
+	// neither the old room's power nor a Matrix account in this fixture.
+	team.Spec.WorkerMembers = []v1.TeamWorkerRef{{Name: "replacement", Role: "team_leader"}}
+	if err := h.client.Update(ctx, &team); err != nil {
+		t.Fatal(err)
+	}
+	if read("alice") != 200 || read("human") != 404 || read("other") != 404 {
+		t.Fatal("Leader rotation changed access to an existing team task")
+	}
 	mx := &revocationMatrix{leaderIntakeMatrix: h.coordination.deps.MatrixClient.(*leaderIntakeMatrix)}
 	h.coordination.deps.MatrixClient = mx
+	team.Status.TeamRoomID = "!replacement:test"
+	if err := h.client.Update(ctx, &team); err != nil {
+		t.Fatal(err)
+	}
+	if read("alice") != 404 {
+		t.Fatal("accepted mismatched source room")
+	}
+	h.coordination.syncCoordinatorRoom(ctx, main)
+	team.Status.TeamRoomID = "!team:test"
+	if err := h.client.Update(ctx, &team); err != nil {
+		t.Fatal(err)
+	}
+	mx.foreignRoom = true
+	h.coordination.syncCoordinatorRoom(ctx, main)
+	if mx.attempts != 0 {
+		t.Fatal("attempted cleanup with mismatched team or task room")
+	}
+	mx.foreignRoom = false
+	mx.failKick = true
+	h.coordination.syncCoordinatorRoom(ctx, main)
+	if mx.attempts != 1 || len(mx.removed) != 0 {
+		t.Fatal("missing failed cleanup attempt")
+	}
+	mx.failKick = false
 	h.coordination.syncCoordinatorRoom(ctx, main)
 	if !slices.Equal(mx.removed, []string{"@human:test"}) {
 		t.Fatalf("removed %v", mx.removed)
@@ -140,10 +174,16 @@ func TestCoordinatorLeaderSourceAndReadScope(t *testing.T) {
 
 type revocationMatrix struct {
 	*leaderIntakeMatrix
-	removed []string
+	removed  []string
+	attempts int
+	failKick bool
 }
 
 func (m *revocationMatrix) KickFromRoomWithToken(_ context.Context, _, id, _, _ string) error {
+	m.attempts++
+	if m.failKick {
+		return errors.New("temporary kick failure")
+	}
 	m.removed = append(m.removed, id)
 	return nil
 }

@@ -113,8 +113,25 @@ func (h *CoordinationHandler) mainAudience(ctx context.Context, main map[string]
 	if requester == "" || leader == "" || teamID == "" || origin["dispatch_agent"] != leader {
 		return taskAudience{}, errCoordinationRejected
 	}
-	team, err := h.memberTeam(ctx, leader, "team_leader", teamID)
-	if err != nil || team.Spec.EffectiveTeamName(team.Name) != teamID {
+	// The dispatch agent is historical. Bind the request to its original
+	// team via the storage name and verified team-room source, not today's
+	// Worker roster. Reject ambiguous names and replacement teams.
+	var teams v1.TeamList
+	if err := NewAssistantHandler(h.deps).reader().List(ctx, &teams, client.InNamespace(h.deps.Namespace)); err != nil {
+		return taskAudience{}, err
+	}
+	var team *v1.Team
+	for i := range teams.Items {
+		candidate := &teams.Items[i]
+		if candidate.Spec.EffectiveTeamName(candidate.Name) != teamID {
+			continue
+		}
+		if team != nil || candidate.Status.TeamRoomID != main["source_room_id"] || !candidate.DeletionTimestamp.IsZero() {
+			return taskAudience{}, errCoordinationRejected
+		}
+		team = candidate
+	}
+	if team == nil {
 		return taskAudience{}, errCoordinationRejected
 	}
 	return h.taskAudience(ctx, team, requester)
@@ -192,6 +209,9 @@ func (h *CoordinationHandler) syncCoordinatorRoom(ctx context.Context, main map[
 	if err != nil {
 		return
 	}
+	// Matrix power belongs to the original room creator. A Team leadership
+	// change does not transfer that power. Resolve the creator afresh each
+	// scan so transient failures can recover without changing the task.
 	leader := coordinationString(coordinationMap(main, "task_origin"), "leader_name")
 	token, err := h.deps.Provisioner.AgentMatrixToken(ctx, "worker", leader)
 	if err != nil || token == "" {

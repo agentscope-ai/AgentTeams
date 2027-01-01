@@ -65,6 +65,7 @@ func checkReviewDecision(t *testing.T, outcome string, shared bool) {
 				if err := h.client.Get(ctx, client.ObjectKey{Namespace: "default", Name: "alpha"}, &team); err != nil {
 					t.Fatal(err)
 				}
+				team.Status.TeamRoomID = "!team:test"
 				team.Spec.Admin = &v1beta1.TeamAdminSpec{Name: "alice"}
 				team.Spec.HumanMembers = []v1beta1.TeamMemberSpec{{Name: "bob", Role: "coordinator"}}
 				if err := h.client.Update(ctx, &team); err != nil {

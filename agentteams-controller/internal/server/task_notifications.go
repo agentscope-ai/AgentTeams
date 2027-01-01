@@ -15,22 +15,24 @@ import (
 )
 
 type taskNotificationIntent struct {
-	AdmissionStep     string            `json:"admission_step,omitempty"`
-	RetryOf           string            `json:"retry_of,omitempty"`
-	ProgressEvidence  string            `json:"progress_evidence,omitempty"`
-	ReadyAt           string            `json:"ready_at,omitempty"`
-	CheckedGeneration uint64            `json:"checked_generation,omitempty"`
-	CheckedReply      string            `json:"checked_reply,omitempty"`
-	ReviewCard        *taskReviewCard   `json:"review_card,omitempty"`
-	Event             coordinationEvent `json:"event"`
-	ActorRole         string            `json:"actor_role"`
-	ActorName         string            `json:"actor_name"`
-	Team              string            `json:"team"`
-	Status            string            `json:"status"`
-	EventID           string            `json:"event_id,omitempty"`
-	Recipient         string            `json:"recipient,omitempty"`
-	Error             string            `json:"error,omitempty"`
-	UpdatedAt         string            `json:"updated_at,omitempty"`
+	EvidenceStep       string            `json:"evidence_step,omitempty"`
+	EvidenceSubmission string            `json:"evidence_submission,omitempty"`
+	AdmissionStep      string            `json:"admission_step,omitempty"`
+	RetryOf            string            `json:"retry_of,omitempty"`
+	ProgressEvidence   string            `json:"progress_evidence,omitempty"`
+	ReadyAt            string            `json:"ready_at,omitempty"`
+	CheckedGeneration  uint64            `json:"checked_generation,omitempty"`
+	CheckedReply       string            `json:"checked_reply,omitempty"`
+	ReviewCard         *taskReviewCard   `json:"review_card,omitempty"`
+	Event              coordinationEvent `json:"event"`
+	ActorRole          string            `json:"actor_role"`
+	ActorName          string            `json:"actor_name"`
+	Team               string            `json:"team"`
+	Status             string            `json:"status"`
+	EventID            string            `json:"event_id,omitempty"`
+	Recipient          string            `json:"recipient,omitempty"`
+	Error              string            `json:"error,omitempty"`
+	UpdatedAt          string            `json:"updated_at,omitempty"`
 }
 
 type taskNotificationStatus struct {
@@ -388,7 +390,7 @@ func (h *TaskHandler) recoverTaskNotifications(ctx context.Context) {
 					active[key] = true
 				}
 				if len(task["task_plan"]) > 0 {
-					if len(task["persist"]) == 0 && (string(task["status"]) == `"in_progress"` || string(task["status"]) == `"assigned"`) && bytes.Contains(task["tasks"], []byte(`"blocked"`)) {
+					if len(task["persist"]) == 0 && (string(task["status"]) == `"in_progress"` || string(task["status"]) == `"assigned"`) && (bytes.Contains(task["tasks"], []byte(`"blocked"`)) || (bytes.Contains(task["tasks"], []byte(`"r1"`)) && bytes.Contains(task["tasks"], []byte(`"completed"`)))) {
 						h.recoverLeaderFollowup(ctx, key, body, time.Now())
 					}
 					plans[key] = struct{}{}

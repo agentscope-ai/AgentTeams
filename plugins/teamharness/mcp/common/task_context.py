@@ -253,6 +253,21 @@ def prepare(kind, event, result):
     if not isinstance(task, dict) or result.get("ok") is False:
         raise ValueError("task preparation unavailable")
     if kind == "task_persist" and (event.get("delivery_id") or "").startswith("followup-"):
+        proposal = event.get("evidence_step")
+        if proposal:
+            submission = event.get("evidence_submission")
+            if (task.get("kind") != "main" or task.get("id") != event.get("main_task_id")
+                    or task.get("status") != "in_progress" or task.get("cancellation") or not submission):
+                raise ValueError("evidence review superseded")
+            return {"context": task, "fact": (
+                f"New results arrived after proposal {proposal} submission {submission}. Read this execution and "
+                "the new completed reports. Compare them with the Human request. If this exact submission is still "
+                "pending and needs revision, use reject with its taskId, submissionId, evidence in note and "
+                "replacementSpec including the relevant findings and references for the original owner. "
+                "For an affected accepted step use rework with its current submissionId, spec and note. "
+                "Keep the same logical step and require fresh approval for a changed proposal. Never approve on "
+                "the Human's behalf. Do not restart unrelated work, create duplicate steps or enable monitoring. "
+                "Return NO_REPLY if unchanged. Use PUBLIC_REPLY on its own first line for actionable changes.")}
         admission = event.get("admission_step")
         if admission:
             if (task.get("kind") != "main" or task.get("id") != event.get("main_task_id")

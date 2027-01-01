@@ -653,3 +653,13 @@ def test_ordinary_followup_has_no_persist_turn():
     task["nodes"][0]["status"] = "completed"
     with pytest.raises(ValueError):
         context.prepare("task_persist", event, {"task": task})
+
+
+def test_new_evidence_leaves_decision_to_leader():
+    event = dict(main_task_id="main", delivery_id="followup-evidence-test", evidence_step="proposal", evidence_submission="v2")
+    task = dict(id="main", kind="main", status="in_progress")
+    result = context.prepare("task_persist", event, {"task": task})
+    assert "replacementSpec" in result["fact"] and "rework" in result["fact"] and "persistTurn" not in result
+    task["status"] = "completed"
+    with pytest.raises(ValueError):
+        context.prepare("task_persist", event, {"task": task})

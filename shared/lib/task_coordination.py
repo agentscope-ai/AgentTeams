@@ -6,6 +6,7 @@ projection: use the authenticated receipt's input, never the untrusted body.
 from __future__ import annotations
 
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -211,6 +212,16 @@ def notification(content, room, sender, own, *, fetch=controller_json, event_id=
                 intent = (plan.get("task_notifications") or {}).get(delivery) or {}
                 target = next((n for n in plan.get("tasks", []) if n.get("status") == "blocked"
                                and n.get("review_id") and "followup-" + n["review_id"] == delivery), None)
+                proposal = intent.get("evidence_step")
+                if proposal:
+                    submission = intent.get("evidence_submission")
+                    results = {n["task_id"]: n["submission_id"] for n in plan.get("tasks", [])
+                               if n.get("status") == "completed" and n.get("submission_id")}
+                    snapshot = json.dumps([proposal, submission, results], sort_keys=True, separators=(",", ":"))
+                    if not results or delivery != "followup-evidence-" + hashlib.sha256(snapshot.encode()).hexdigest()[:32]:
+                        raise IgnoredNotification("evidence snapshot changed")
+                    target = next((n for n in plan["tasks"] if n.get("task_id") == proposal
+                                   and n.get("decision_class") == "r1" and n.get("status") in {"in_progress", "submitted"}), None)
                 admission = intent.get("admission_step")
                 if admission:
                     target = next((n for n in plan.get("tasks", []) if n.get("status") == "planned"
@@ -225,6 +236,19 @@ def notification(content, room, sender, own, *, fetch=controller_json, event_id=
                         or intent.get("event_id") not in {None, "", identity} or not target):
                     raise IgnoredNotification("blocker follow-up superseded")
                 private = dict(packet["channel_meta"], private_inspection=True)
+                if proposal:
+                    child = verified_get("tasks/" + urllib.parse.quote(proposal, safe="") + "/meta")
+                    if (child.get("status") != "submitted" or child.get("task_id") != proposal
+                            or child.get("main_task_id") != plan["task_id"] or child.get("room_id") != room
+                            or child.get("task_plan_id") != (plan.get("task_plan") or {}).get("id")
+                            or child.get("task_cancellation") or child.get("submission_id") != submission
+                            or not any(a.get("kind") == "approval" and a.get("submissionId") == submission
+                                       and not a.get("resolved") for a in child.get("attention", []))):
+                        raise IgnoredNotification("proposal superseded")
+                    private["teamharness_coordination"] = dict(canonical, evidence_step=proposal, evidence_submission=submission)
+                    return {"text": "New results arrived while a submission awaited approval. Inspect the current plan "
+                            "and decide whether the evidence changes it. Never bypass approval. NO_REPLY if unchanged.",
+                            "session_id": packet["session_id"], "meta": private}
                 if admission:
                     child = verified_get("tasks/" + urllib.parse.quote(admission, safe="") + "/meta")
                     assignment = (child.get("task_notifications") or {}).get("assigned") or {}

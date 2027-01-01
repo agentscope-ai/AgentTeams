@@ -88,7 +88,7 @@ func buildCoordinationBlock(ctx CoordinationContext) string {
 				fmt.Fprintf(&b, "  - @%s:%s — Room: %s\n", w.Name, ctx.MatrixDomain, roomInfo)
 			}
 		}
-		b.WriteString("- You decompose tasks from Manager, Team Admin, or coordinator members and assign sub-tasks to your team workers\n")
+		b.WriteString("- Accept Manager handoffs and Team Admin requests as before. Only explicit coordinators can ask you to create tasks in this Team room. The requesting coordinator owns and may follow only their own task. They share one approval card with the current Team Admin. The first valid decision stands. Never approve for them\n")
 		b.WriteString("- @mention workers in the Team Room for task assignment\n")
 		b.WriteString("- This Coordination block is already loaded into your system prompt; use these room IDs and worker Matrix IDs directly, without narrating topology checks or AGENTS.md reads\n")
 		b.WriteString("- Use team-state.json as the source of truth for task activity before deciding whether a worker is idle\n")
@@ -134,7 +134,7 @@ func writeTeamCoordinators(b *strings.Builder, ids []string, adminID string) {
 	}
 	b.WriteString("- **Coordinator Members**:\n")
 	for _, id := range ids {
-		fmt.Fprintf(b, "  - %s — can assign tasks and make decisions within the team\n", id)
+		fmt.Fprintf(b, "  - %s — can ask the Leader to create tasks in this team room and review their own submissions with the current Team Admin\n", id)
 	}
 }
 

@@ -82,8 +82,9 @@ type CreateRoomRequest struct {
 	InitialState []StateEvent   // Matrix state events to seed via createRoom.initial_state
 
 	// IsDirect marks the room as a direct message (1:1) room.
-	IsDirect    bool
-	LockInvites bool // Controller-managed private assistant topics only.
+	IsDirect     bool
+	LockInvites  bool   // Controller-managed private rooms.
+	ReadOnlyUser string // Optional spectator in a locked room.
 
 	// RoomAliasName is the alias localpart (without leading '#' or ':server')
 	// that uniquely identifies this room on the homeserver. When non-empty,

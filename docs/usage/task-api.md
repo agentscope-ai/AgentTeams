@@ -11,6 +11,14 @@ GET /api/v1/tasks/{id}/traces?team=alpha
 
 Inspect the main task, execution steps and dependencies first. The files endpoint lists declared outputs. Use the main task ID for traces across the main task and its executions. The CLI equivalents for listing tasks and reading traces are `agt get tasks --team alpha -o json` and `agt tracing task <main-task-id> --team alpha`.
 
+## Tasks requested by coordinators
+
+A valid Human explicitly listed with `role: coordinator` in the original Team `spec.humanMembers` can ask the Leader to create a task in that team's room. An empty role, ordinary membership or `accessibleTeams` alone grants no such right. Audit previously persisted coordinator roles before upgrading.
+
+The requester can follow their own tasks, steps and results in read-only mode. Both `requester` and `task_origin.requester` hold the original sender's Matrix ID. The Leader remains `assigned_to`. Manager handoffs and direct messages retain their existing rules.
+
+The requesting coordinator and current Team Admin share one review card. Matrix `m.mentions.user_ids` records the recipients at issue time. The first committed decision stands. Repeating it preserves the original reviewer. A conflicting decision or stale submission returns 409. A revoked reviewer gets 403 and the other reviewer can still decide. Approval waits if neither qualifies. Room membership updates asynchronously and cannot erase history already synced to clients.
+
 ## Continuing work and upgrades
 
 Persist follows the same goal. Set a deadline or token budget when requested. Turning off monitoring preserves the task.

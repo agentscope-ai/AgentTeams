@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -762,6 +764,64 @@ func (c *TuwunelClient) SetDisplayName(ctx context.Context, userID, accessToken,
 	return nil
 }
 
+// Room version 12 grants creators implicit power and rejects explicit entries.
+// Pin the advertised default so a configuration change cannot race the POST.
+func (c *TuwunelClient) defaultRoomVersion(ctx context.Context, token string) (string, error) {
+	var response struct {
+		Capabilities struct {
+			Versions struct {
+				Default string `json:"default"`
+			} `json:"m.room_versions"`
+		} `json:"capabilities"`
+	}
+	status, _, err := c.doJSON(ctx, http.MethodGet, "/_matrix/client/v3/capabilities", token, nil, &response)
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusOK || response.Capabilities.Versions.Default == "" {
+		return "", fmt.Errorf("Matrix default room version unavailable (HTTP %d)", status)
+	}
+	return response.Capabilities.Versions.Default, nil
+}
+
+// HasImplicitPower checks the immutable create event, not today's server default.
+// The content-only state endpoint omits the event sender in modern rooms.
+func (c *TuwunelClient) HasImplicitPower(ctx context.Context, roomID, userID, token string) (bool, error) {
+	if token == "" {
+		var err error
+		token, err = c.ensureAdminToken(ctx)
+		if err != nil {
+			return false, err
+		}
+	}
+	var events []struct {
+		Type     string          `json:"type"`
+		Sender   string          `json:"sender"`
+		StateKey string          `json:"state_key"`
+		Content  json.RawMessage `json:"content"`
+	}
+	status, _, err := c.doJSON(ctx, http.MethodGet, "/_matrix/client/v3/rooms/"+encodeRoomID(roomID)+"/state", token, nil, &events)
+	if err != nil {
+		return false, err
+	}
+	if status != http.StatusOK {
+		return false, fmt.Errorf("read room creator: HTTP %d", status)
+	}
+	for _, event := range events {
+		if event.Type == "m.room.create" && event.StateKey == "" {
+			var create struct {
+				Version    string   `json:"room_version"`
+				Additional []string `json:"additional_creators"`
+			}
+			if err := json.Unmarshal(event.Content, &create); err != nil {
+				return false, err
+			}
+			return create.Version == "12" && (event.Sender == userID || slices.Contains(create.Additional, userID)), nil
+		}
+	}
+	return false, errors.New("missing room creation event")
+}
+
 func (c *TuwunelClient) CreateRoom(ctx context.Context, req CreateRoomRequest) (*RoomInfo, error) {
 	token := req.CreatorToken
 	tokenSource := "explicit"
@@ -774,10 +834,11 @@ func (c *TuwunelClient) CreateRoom(ctx context.Context, req CreateRoomRequest) (
 		}
 	}
 
+	initialInvites := append([]string{}, req.Invite...)
 	body := map[string]interface{}{
 		"name":      req.Name,
 		"topic":     req.Topic,
-		"invite":    append([]string{}, req.Invite...),
+		"invite":    initialInvites,
 		"preset":    "trusted_private_chat",
 		"is_direct": req.IsDirect,
 	}
@@ -786,17 +847,44 @@ func (c *TuwunelClient) CreateRoom(ctx context.Context, req CreateRoomRequest) (
 		body["room_alias_name"] = req.RoomAliasName
 	}
 
-	if len(req.PowerLevels) > 0 {
-		body["power_level_content_override"] = map[string]interface{}{
-			"users": req.PowerLevels,
+	if !req.LockInvites && len(req.PowerLevels) > 0 {
+		version, err := c.defaultRoomVersion(ctx, token)
+		if err != nil {
+			return nil, fmt.Errorf("create room %q: %w", req.Name, err)
 		}
+		body["room_version"] = version
+		users := req.PowerLevels
+		if version == "12" {
+			// A trusted preset makes every invitee a v12 additional creator,
+			// conflicting with explicit users and bypassing lower levels.
+			body["preset"] = "private_chat"
+			creator, err := c.Whoami(ctx, token)
+			if err != nil {
+				return nil, fmt.Errorf("identify room creator: %w", err)
+			}
+			users = maps.Clone(users)
+			delete(users, creator)
+			body["invite"] = slices.DeleteFunc(initialInvites, func(id string) bool { return id == creator })
+		}
+		body["power_level_content_override"] = map[string]any{"users": users}
 	}
 
+	var inviteSpectator bool
 	if req.LockInvites {
 		// Let the homeserver assign creator power. v12 rejects an explicit
 		// creator entry, and trusted_private_chat would also elevate invitees.
 		body["preset"] = "private_chat"
-		body["power_level_content_override"] = map[string]any{"invite": 100, "state_default": 100, "events": map[string]int{"room.meta": 100, "m.room.join_rules": 100, "m.room.history_visibility": 100, "m.room.power_levels": 100}}
+		levels := map[string]any{"invite": 100, "state_default": 100, "events": map[string]int{"room.meta": 100, "m.room.join_rules": 100, "m.room.history_visibility": 100, "m.room.power_levels": 100}}
+		if req.ReadOnlyUser != "" {
+			// A users override replaces the v10 creator's 100, while v12
+			// forbids listing the creator. Defer only the spectator so other
+			// initial invitations stay atomic with room.meta.
+			inviteSpectator = slices.Contains(req.Invite, req.ReadOnlyUser)
+			body["invite"] = slices.DeleteFunc(initialInvites, func(id string) bool {
+				return id == req.ReadOnlyUser
+			})
+		}
+		body["power_level_content_override"] = levels
 	}
 	initialState := append([]StateEvent(nil), req.InitialState...)
 	if req.E2EE {
@@ -828,6 +916,16 @@ func (c *TuwunelClient) CreateRoom(ctx context.Context, req CreateRoomRequest) (
 		if resp.RoomID == "" {
 			return nil, fmt.Errorf("create room %q: empty room_id in response", req.Name)
 		}
+		if req.LockInvites && req.ReadOnlyUser != "" {
+			if err := EnsureRoomReadOnly(ctx, c, resp.RoomID, token, req.ReadOnlyUser); err != nil {
+				return nil, fmt.Errorf("prepare read-only membership: %w", err)
+			}
+			if inviteSpectator {
+				if err := c.InviteToRoomWithToken(ctx, resp.RoomID, req.ReadOnlyUser, token); err != nil {
+					return nil, err
+				}
+			}
+		}
 		return &RoomInfo{RoomID: resp.RoomID, Created: true}, nil
 	}
 
@@ -845,6 +943,8 @@ func (c *TuwunelClient) CreateRoom(ctx context.Context, req CreateRoomRequest) (
 			return nil, fmt.Errorf("create room %q: alias %s reported in use but resolve returned not found",
 				req.Name, alias)
 		}
+		// Never mutate a room based on its alias alone. The task handler
+		// verifies ownership before retrying power repair and invitations.
 		return &RoomInfo{RoomID: existingID, Created: false}, nil
 	}
 
@@ -854,6 +954,50 @@ func (c *TuwunelClient) CreateRoom(ctx context.Context, req CreateRoomRequest) (
 
 	return nil, fmt.Errorf("create room %q: HTTP %d %s %s: %s",
 		req.Name, statusCode, resp.ErrCode, resp.Error, truncate(respBody, 500))
+}
+
+// EnsureRoomReadOnly merges the spectator restriction into server-issued
+// power levels before an invitation, including on verified room reuse.
+func EnsureRoomReadOnly(ctx context.Context, mx Client, room, token, userID string) error {
+	if userID == "" {
+		return nil
+	}
+	const event = "m.room.power_levels"
+	levels, err := mx.GetRoomState(ctx, room, event, "", token)
+	if err != nil {
+		return err
+	}
+	if levels == nil {
+		return errors.New("task room power levels unavailable")
+	}
+	users, ok := levels["users"].(map[string]any)
+	if !ok {
+		if _, exists := levels["users"]; exists {
+			return errors.New("invalid task room user power levels")
+		}
+		users = map[string]any{}
+		levels["users"] = users
+	}
+	// Matrix JSON numbers decode as float64. Refuse an unexpected policy
+	// that would allow ordinary messages even at power -1.
+	events, ok := levels["events"].(map[string]any)
+	if _, exists := levels["events"]; exists && !ok {
+		return errors.New("invalid task room event power levels")
+	}
+	required, exists := events["m.room.message"]
+	if !exists {
+		required, exists = levels["events_default"]
+	}
+	if exists {
+		if n, ok := required.(float64); !ok || n < 0 {
+			return errors.New("unsafe task room message power level")
+		}
+	}
+	if n, ok := users[userID].(float64); ok && n <= -1 {
+		return nil
+	}
+	users[userID] = -1
+	return mx.SetRoomState(ctx, room, event, "", levels, token)
 }
 
 func (c *TuwunelClient) logCreateRoomFailureDiagnostics(ctx context.Context, req CreateRoomRequest, token, tokenSource string, statusCode int, errCode, errText string, respBody []byte) {

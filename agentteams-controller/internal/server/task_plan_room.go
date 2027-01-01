@@ -64,9 +64,20 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 		return "", err
 	}
 	requester := taskRoomRequester(main)
+	var audience *taskAudience
+	var readOnlyUser string
+	if coordinatorTask(main) {
+		a, err := h.mainAudience(ctx, main)
+		if err != nil {
+			return "", err
+		}
+		audience = &a
+		// Reserve the restriction even when the requester cannot be invited yet.
+		readOnlyUser = requester
+	}
 	humanMeta := []map[string]any{}
 	for _, human := range humans.Items {
-		if !h.taskRoomParticipant(team, &human, joinedTeam, requester) {
+		if !h.roomHumanAllowed(team, &human, joinedTeam, requester, audience) {
 			continue
 		}
 		inviteSet[human.Status.MatrixUserID] = true
@@ -79,7 +90,11 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 	powers := map[string]int{leader.Status.MatrixUserID: 100}
 	admin, adminName := "", ""
 	explicitAdmin := team.Spec.Admin != nil && (team.Spec.Admin.Name != "" || team.Spec.Admin.MatrixUserID != "")
-	if explicitAdmin {
+	if audience != nil {
+		admin = audience.admin
+		adminName = audience.names[admin]
+		explicitAdmin = true
+	} else if explicitAdmin {
 		adminName, admin = team.Spec.Admin.Name, team.Spec.Admin.MatrixUserID
 		if admin == "" {
 			admin = h.deps.Provisioner.MatrixUserID(adminName)
@@ -90,6 +105,10 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 	}
 	if admin != "" {
 		inviteSet[admin], powers[admin] = true, 100
+		if audience != nil {
+			// Only the Leader can manage membership after an admin change.
+			delete(powers, admin)
+		}
 		meta["teamAdmin"] = map[string]any{"userId": admin, "name": adminName}
 	}
 	delete(inviteSet, leader.Status.MatrixUserID)
@@ -99,7 +118,7 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 	}
 	sort.Strings(invite)
 	identity := sha256.Sum256([]byte(h.deps.Namespace + "\x00" + team.Name + "\x00" + coordinationString(main, "task_id")))
-	room, err := h.deps.MatrixClient.CreateRoom(ctx, matrix.CreateRoomRequest{Name: "TASK：" + coordinationString(main, "task_id"), Topic: "Task " + coordinationString(main, "task_id"), CreatorToken: token,
+	room, err := h.deps.MatrixClient.CreateRoom(ctx, matrix.CreateRoomRequest{Name: "TASK：" + coordinationString(main, "task_id"), Topic: "Task " + coordinationString(main, "task_id"), CreatorToken: token, LockInvites: audience != nil, ReadOnlyUser: readOnlyUser,
 		Invite: invite, PowerLevels: powers, RoomAliasName: "at-task-" + hex.EncodeToString(identity[:16]), InitialState: []matrix.StateEvent{{Type: "room.meta", Content: meta}}})
 	if err != nil || room == nil || !strings.HasPrefix(room.RoomID, "!") {
 		return "", fmt.Errorf("task room creation unavailable")
@@ -117,9 +136,24 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 		if !strings.HasPrefix(coordinationString(main, "room_id"), "!") || plan.ID == "" {
 			return "", fmt.Errorf("task room plan changed")
 		}
+		// Preserve cleanup targets until the common reconciliation below.
+		if audience != nil {
+			meta["humanMembers"] = actual["humanMembers"]
+			meta["teamAdmin"] = actual["teamAdmin"]
+			actual = meta
+		}
 		if err := h.deps.MatrixClient.SetRoomState(ctx, room.RoomID, "room.meta", "", meta, token); err != nil {
 			return "", err
 		}
+	}
+	if audience != nil {
+		if !room.Created {
+			if err := h.reconcileCoordinatorRoom(ctx, main, room.RoomID, token, actual, *audience); err != nil {
+				return "", err
+			}
+		}
+		// Shared rooms never bypass managed invitation tracking below.
+		invite = nil
 	}
 	members, err := h.deps.MatrixClient.ListRoomMembersWithToken(ctx, room.RoomID, token)
 	if err != nil {
@@ -160,7 +194,7 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 			invited[id] = true
 		}
 	}
-	_, failed, err := h.acceptTaskRoomHumanInvites(ctx, team, room.RoomID, invited, joinedTeam, requester)
+	_, failed, err := h.acceptTaskRoomHumanInvites(ctx, team, room.RoomID, invited, joinedTeam, requester, audience)
 	if err != nil || len(failed) > 0 {
 		return "", fmt.Errorf("task room Human membership pending")
 	}

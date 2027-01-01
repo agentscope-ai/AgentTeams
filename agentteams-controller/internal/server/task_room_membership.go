@@ -94,15 +94,25 @@ func (h *CoordinationHandler) JoinTaskRoomHumans(w http.ResponseWriter, r *http.
 		return
 	}
 	// Room metadata locates the task but cannot grant requester access.
-	requester := ""
+	var main map[string]any
+	var audience *taskAudience
 	if id := coordinationString(meta, "taskId"); isSafeTaskID(id) && h.deps.OSS != nil {
 		storageTeam := team.Spec.EffectiveTeamName(team.Name)
-		main, err := h.read(r.Context(), path.Join("teams", storageTeam, "shared/tasks", id, "meta.json"))
-		if err == nil && main["task_id"] == id && main["team_id"] == storageTeam && main["room_id"] == room {
-			requester = taskRoomRequester(main)
+		main, err = h.read(r.Context(), path.Join("teams", storageTeam, "shared/tasks", id, "meta.json"))
+		if err != nil || main["task_id"] != id || main["team_id"] != storageTeam || main["room_id"] != room {
+			writeError(w, 403, "verified task room required")
+			return
+		}
+		if coordinatorTask(main) {
+			a, err := h.mainAudience(r.Context(), main)
+			if err != nil {
+				writeError(w, 503, "task audience unavailable")
+				return
+			}
+			audience = &a
 		}
 	}
-	joined, failed, err := h.acceptTaskRoomHumanInvites(r.Context(), team, room, invited, joinedTeam, requester)
+	joined, failed, err := h.acceptTaskRoomHumanInvites(r.Context(), team, room, invited, joinedTeam, taskRoomRequester(main), audience)
 	if err != nil {
 		writeError(w, 503, "team Humans unavailable")
 		return
@@ -110,7 +120,7 @@ func (h *CoordinationHandler) JoinTaskRoomHumans(w http.ResponseWriter, r *http.
 	httputil.WriteJSON(w, 200, map[string]any{"joined": joined, "failed": failed})
 }
 
-func (h *CoordinationHandler) acceptTaskRoomHumanInvites(ctx context.Context, team *v1beta1.Team, room string, invited, joinedTeam map[string]bool, requester string) ([]string, []string, error) {
+func (h *CoordinationHandler) acceptTaskRoomHumanInvites(ctx context.Context, team *v1beta1.Team, room string, invited, joinedTeam map[string]bool, requester string, audience *taskAudience) ([]string, []string, error) {
 	var humans v1beta1.HumanList
 	var reader client.Reader = h.deps.Client
 	if h.deps.APIReader != nil {
@@ -122,7 +132,7 @@ func (h *CoordinationHandler) acceptTaskRoomHumanInvites(ctx context.Context, te
 	joined, failed := []string{}, []string{}
 	for _, human := range humans.Items {
 		id := human.Status.MatrixUserID
-		if !invited[id] || !h.taskRoomParticipant(team, &human, joinedTeam, requester) {
+		if !invited[id] || !h.roomHumanAllowed(team, &human, joinedTeam, requester, audience) {
 			continue
 		}
 		localpart := strings.SplitN(strings.TrimPrefix(id, "@"), ":", 2)[0]
@@ -177,6 +187,16 @@ func taskRoomRequester(main map[string]any) string {
 		return ""
 	}
 	return id
+}
+
+func (h *CoordinationHandler) roomHumanAllowed(team *v1beta1.Team, human *v1beta1.Human, joined map[string]bool, requester string, audience *taskAudience) bool {
+	if audience != nil {
+		return audience.allows(human.Status.MatrixUserID, human.Name)
+	}
+	if human.Status.MatrixUserID != requester && !teamAdminHuman(team, human) && explicitCoordinator(team, human) {
+		return false
+	}
+	return h.taskRoomParticipant(team, human, joined, requester)
 }
 
 // The requester belongs to this task only. Team membership and power levels

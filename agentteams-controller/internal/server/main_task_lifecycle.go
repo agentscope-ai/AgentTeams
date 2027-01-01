@@ -51,6 +51,9 @@ func (h *CoordinationHandler) registerHandoffTasks(ctx context.Context, e coordi
 		}
 		origin := task["task_origin"].(map[string]any)
 		origin["leader_name"] = e.RecipientName
+		if e.coordinatorSource {
+			origin["authorization"] = "team_coordinator"
+		}
 		if request.sourceFiles != "" {
 			origin["source_files"] = request.sourceFiles
 			origin["source_count"] = request.sourceCount

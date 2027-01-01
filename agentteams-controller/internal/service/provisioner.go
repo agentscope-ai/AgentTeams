@@ -1142,6 +1142,17 @@ func (p *Provisioner) ProvisionTeamRooms(ctx context.Context, req TeamRoomReques
 	}, nil
 }
 
+// Older clients only support explicit user levels.
+func (p *Provisioner) hasImplicitPower(ctx context.Context, roomID, userID, token string) (bool, error) {
+	reader, ok := p.matrix.(interface {
+		HasImplicitPower(context.Context, string, string, string) (bool, error)
+	})
+	if !ok {
+		return false, nil
+	}
+	return reader.HasImplicitPower(ctx, roomID, userID, token)
+}
+
 // Alias resolution does not apply CreateRoom's power-level overrides to an
 // existing room. Use its leader to grant the configured admin power before
 // switching membership and metadata writes to the new admin's token.
@@ -1154,6 +1165,9 @@ func (p *Provisioner) ensureExistingRoomTeamAdminPower(ctx context.Context, room
 		if level, ok := users[teamAdminID].(float64); ok && level >= 100 {
 			return nil
 		}
+	}
+	if implicit, err := p.hasImplicitPower(ctx, roomID, teamAdminID, req.TeamAdminActorToken); err != nil || implicit {
+		return err
 	}
 	token, err := p.leaderInviteToken(ctx, req.LeaderCredentialName, req.LeaderName, req.TeamName)
 	if err != nil {
@@ -1265,7 +1279,7 @@ func (p *Provisioner) resolveTeamMemberMatrixIDs(members []v1beta1.TeamMemberSpe
 }
 
 func teamMemberIsCoordinator(member v1beta1.TeamMemberSpec) bool {
-	return member.Role == "" || member.Role == "coordinator"
+	return member.Role == "coordinator"
 }
 
 func appendUniqueStrings(base []string, values ...string) []string {
@@ -1374,6 +1388,18 @@ func (p *Provisioner) EnsureRoomPowerLevel(ctx context.Context, roomID, userID s
 	if have, ok := users[userID]; ok {
 		if n, ok := have.(float64); ok && int(n) == level {
 			return nil // already at exactly the desired level — no write
+		}
+	}
+	if _, listed := users[userID]; !listed {
+		implicit, err := p.hasImplicitPower(ctx, roomID, userID, actorToken)
+		if err != nil {
+			return err
+		}
+		if implicit {
+			if level != 100 {
+				return fmt.Errorf("cannot change implicit creator power in %s", roomID)
+			}
+			return nil
 		}
 	}
 	users[userID] = float64(level)

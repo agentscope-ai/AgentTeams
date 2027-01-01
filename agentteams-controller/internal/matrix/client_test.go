@@ -211,6 +211,10 @@ func TestCreateRoomWithoutInvitesSendsEmptyArray(t *testing.T) {
 
 func TestCreateRoom(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/_matrix/client/v3/capabilities" {
+			fmt.Fprint(w, `{"capabilities":{"m.room_versions":{"default":"10"}}}`)
+			return
+		}
 		if r.URL.Path != "/_matrix/client/v3/createRoom" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -1672,5 +1676,32 @@ func TestCreateRoomCoordinatorReadOnly(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestCreateRoomRequiresKnownPowerPolicy(t *testing.T) {
+	for _, mode := range []string{"missing-version", "unknown-creator"} {
+		t.Run(mode, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/_matrix/client/v3/capabilities":
+					if mode == "missing-version" {
+						fmt.Fprint(w, `{"capabilities":{}}`)
+						return
+					}
+					fmt.Fprint(w, `{"capabilities":{"m.room_versions":{"default":"12"}}}`)
+				case "/_matrix/client/v3/account/whoami":
+					fmt.Fprint(w, `{}`)
+				default:
+					t.Errorf("unexpected request: %s", r.URL.Path)
+					w.WriteHeader(400)
+				}
+			}))
+			defer server.Close()
+			c := NewTuwunelClient(Config{ServerURL: server.URL}, server.Client())
+			if _, err := c.CreateRoom(t.Context(), CreateRoomRequest{CreatorToken: "fixture", PowerLevels: map[string]int{"@admin:test": 100}}); err == nil {
+				t.Fatal("created room with unknown creator policy")
+			}
+		})
 	}
 }

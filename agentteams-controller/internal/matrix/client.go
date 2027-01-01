@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -763,6 +764,64 @@ func (c *TuwunelClient) SetDisplayName(ctx context.Context, userID, accessToken,
 	return nil
 }
 
+// Room version 12 grants creators implicit power and rejects explicit entries.
+// Pin the advertised default so a configuration change cannot race the POST.
+func (c *TuwunelClient) defaultRoomVersion(ctx context.Context, token string) (string, error) {
+	var response struct {
+		Capabilities struct {
+			Versions struct {
+				Default string `json:"default"`
+			} `json:"m.room_versions"`
+		} `json:"capabilities"`
+	}
+	status, _, err := c.doJSON(ctx, http.MethodGet, "/_matrix/client/v3/capabilities", token, nil, &response)
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusOK || response.Capabilities.Versions.Default == "" {
+		return "", fmt.Errorf("Matrix default room version unavailable (HTTP %d)", status)
+	}
+	return response.Capabilities.Versions.Default, nil
+}
+
+// HasImplicitPower checks the immutable create event, not today's server default.
+// The content-only state endpoint omits the event sender in modern rooms.
+func (c *TuwunelClient) HasImplicitPower(ctx context.Context, roomID, userID, token string) (bool, error) {
+	if token == "" {
+		var err error
+		token, err = c.ensureAdminToken(ctx)
+		if err != nil {
+			return false, err
+		}
+	}
+	var events []struct {
+		Type     string          `json:"type"`
+		Sender   string          `json:"sender"`
+		StateKey string          `json:"state_key"`
+		Content  json.RawMessage `json:"content"`
+	}
+	status, _, err := c.doJSON(ctx, http.MethodGet, "/_matrix/client/v3/rooms/"+encodeRoomID(roomID)+"/state", token, nil, &events)
+	if err != nil {
+		return false, err
+	}
+	if status != http.StatusOK {
+		return false, fmt.Errorf("read room creator: HTTP %d", status)
+	}
+	for _, event := range events {
+		if event.Type == "m.room.create" && event.StateKey == "" {
+			var create struct {
+				Version    string   `json:"room_version"`
+				Additional []string `json:"additional_creators"`
+			}
+			if err := json.Unmarshal(event.Content, &create); err != nil {
+				return false, err
+			}
+			return create.Version == "12" && (event.Sender == userID || slices.Contains(create.Additional, userID)), nil
+		}
+	}
+	return false, errors.New("missing room creation event")
+}
+
 func (c *TuwunelClient) CreateRoom(ctx context.Context, req CreateRoomRequest) (*RoomInfo, error) {
 	token := req.CreatorToken
 	tokenSource := "explicit"
@@ -788,10 +847,26 @@ func (c *TuwunelClient) CreateRoom(ctx context.Context, req CreateRoomRequest) (
 		body["room_alias_name"] = req.RoomAliasName
 	}
 
-	if len(req.PowerLevels) > 0 {
-		body["power_level_content_override"] = map[string]interface{}{
-			"users": req.PowerLevels,
+	if !req.LockInvites && len(req.PowerLevels) > 0 {
+		version, err := c.defaultRoomVersion(ctx, token)
+		if err != nil {
+			return nil, fmt.Errorf("create room %q: %w", req.Name, err)
 		}
+		body["room_version"] = version
+		users := req.PowerLevels
+		if version == "12" {
+			// A trusted preset makes every invitee a v12 additional creator,
+			// conflicting with explicit users and bypassing lower levels.
+			body["preset"] = "private_chat"
+			creator, err := c.Whoami(ctx, token)
+			if err != nil {
+				return nil, fmt.Errorf("identify room creator: %w", err)
+			}
+			users = maps.Clone(users)
+			delete(users, creator)
+			body["invite"] = slices.DeleteFunc(initialInvites, func(id string) bool { return id == creator })
+		}
+		body["power_level_content_override"] = map[string]any{"users": users}
 	}
 
 	var inviteSpectator bool

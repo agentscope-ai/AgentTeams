@@ -142,3 +142,32 @@ func TestMainTaskIndexUnconfirmedLeaderCorrection(t *testing.T) {
 		})
 	}
 }
+
+func TestBlockedStepWorkbenchStatus(t *testing.T) {
+	store := ossfake.NewMemory()
+	h := newTaskTestHandler(t, store, team("alpha-team"))
+	for _, tc := range []struct{ phase, step, want string }{
+		{"in_progress", "blocked", "blocked"}, {"in_progress", "assigned", "in_progress"},
+		{"in_progress", "revision", "in_progress"}, {"completed", "blocked", "completed"},
+		{"cancelled", "blocked", "cancelled"},
+	} {
+		main := map[string]any{"task_id": "t1", "task_kind": "main", "status": tc.phase, "task_plan": map[string]any{"id": "p1"}, "tasks": []any{map[string]any{"task_id": "a", "status": "in_progress"}, map[string]any{"task_id": "b", "status": tc.step}}}
+		putTask(store, taskMetaKey, main)
+		req := httptest.NewRequest("GET", "/api/v1/tasks/t1?team=alpha-team", nil)
+		req.SetPathValue("id", "t1")
+		req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
+		w := httptest.NewRecorder()
+		h.GetTaskResource(w, req)
+		var result struct{ Task taskResource }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Task.Status != tc.want {
+			t.Fatalf("%v: %s", tc, w.Body.String())
+		}
+		rows, err := h.listMainTasks(req.Context(), []string{"teams/alpha-team/shared/tasks/"}, nil, "")
+		if err != nil || len(rows) != 3 || rows[0].Status != tc.want || rows[1].Status != "in_progress" || rows[2].Status != tc.step {
+			t.Fatalf("%v: %v %+v", tc, err, rows)
+		}
+		if publicTaskResource("t1", "alpha-team", main).Status != tc.phase || workbenchTaskStatus(t.Context(), tc.phase, tc.step) != tc.phase {
+			t.Fatal("changed execution phase")
+		}
+	}
+}

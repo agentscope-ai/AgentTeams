@@ -147,6 +147,7 @@ func (h *TaskHandler) listMainTasks(ctx context.Context, prefixes []string, acce
 				}
 				tasks = append(tasks, row)
 			}
+			parentIndex := len(tasks)
 			add(main, "")
 			// Historic node IDs were project-local. Never join a snapshot
 			// to a live execution that happens to share the same ID.
@@ -178,6 +179,8 @@ func (h *TaskHandler) listMainTasks(ctx context.Context, prefixes []string, acce
 					merged["depends_on"] = dependencies
 				}
 				add(merged, id)
+				parent := &tasks[parentIndex]
+				parent.Status = workbenchTaskStatus(ctx, parent.Status, tasks[len(tasks)-1].Status)
 			}
 		}
 	}
@@ -216,4 +219,15 @@ func (h *TaskHandler) correctionAwaitingVerification(ctx context.Context, team s
 	}
 	// A lost response can leave an unknown receipt for an already applied change.
 	return coordinationMap(main, "task_plan_amendments")[op.CorrectionID] == nil
+}
+
+// A blocked current step prevents delivery even when siblings can still run.
+// Keep the stored phase and Agent-facing API live for recovery and dispatch.
+func workbenchTaskStatus(ctx context.Context, phase, step string) string {
+	if phase == "in_progress" && step == "blocked" {
+		if caller := authpkg.CallerFromContext(ctx); caller != nil && (caller.Role == authpkg.RoleAdmin || caller.Role == authpkg.RoleHuman) {
+			return "blocked"
+		}
+	}
+	return phase
 }

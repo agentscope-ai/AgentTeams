@@ -255,7 +255,7 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 		// Use the exact inspected image even if the local tag is updated concurrently.
 		req.Image = inspected.ID
 	}
-	if SupportsDockerWorkerVolume(req.Runtime) && req.Labels[v1beta1.LabelWorker] != "" {
+	if SupportsWorkerDataVolume(req.Runtime) && req.Labels[v1beta1.LabelWorker] != "" {
 		volumeName := containerName + "-volume"
 		if req.Runtime == RuntimeAntigravity {
 			// Never let a replacement member inherit a namesake's project or toolchain.
@@ -271,11 +271,16 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 				cfg.EventRecorder.Event(owner, corev1.EventTypeWarning, "WorkerVolumeCreateFailed", message)
 			}
 		} else {
-			req.Volumes = append(req.Volumes, VolumeMount{HostPath: volumeName, ContainerPath: "/opt/agent-data"})
-			if projectWorker {
-				if req.Env == nil {
-					req.Env = make(map[string]string)
+			req.Volumes = append(req.Volumes, VolumeMount{HostPath: volumeName, ContainerPath: workerDataPath})
+			if req.Env == nil {
+				req.Env = make(map[string]string)
+			}
+			for key, value := range workerCacheEnv() {
+				if _, set := req.Env[key]; !set {
+					req.Env[key] = value
 				}
+			}
+			if projectWorker {
 				req.Env["AGENTTEAMS_AGY_PROJECT_EXEC"] = "1"
 			}
 		}

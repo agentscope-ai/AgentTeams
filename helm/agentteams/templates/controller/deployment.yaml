@@ -254,6 +254,10 @@ spec:
                   name: {{ . | quote }}
                   key: AGENTTEAMS_SPEECH_DASHSCOPE_API_KEY
             {{- end }}
+            {{- if and .Values.controller.env.AGENTTEAMS_K8S_WORKER_DATA_STORAGE_CLASS (not .Values.controller.env.AGENTTEAMS_K8S_WORKER_DATA_INIT_IMAGE) }}
+            - name: AGENTTEAMS_K8S_WORKER_DATA_INIT_IMAGE
+              value: "{{ .Values.controller.image.repository }}:{{ $tag }}"
+            {{- end }}
             {{- range $k, $v := .Values.controller.env }}
             {{- if $v }}
             - name: {{ $k }}

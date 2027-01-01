@@ -860,3 +860,36 @@ func min(a, b int) int {
 	}
 	return b
 }
+
+func TestResolveHTTP_SameFileName(t *testing.T) {
+	ctx := context.Background()
+	downloads := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		downloads++
+		fmt.Fprint(w, r.URL.RequestURI())
+	}))
+	defer srv.Close()
+
+	pr := NewPackageResolver(t.TempDir())
+	for _, uri := range []string{
+		"/alice/worker.zip",
+		"/bob/worker.zip",
+		"/carol/worker.zip?sig=" + strings.Repeat("a", 300),
+		"/alice/worker.zip", // cached
+	} {
+		path, err := pr.Resolve(ctx, srv.URL+uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != uri {
+			t.Fatalf("got package %q, want %q", string(data), uri)
+		}
+	}
+	if downloads != 3 {
+		t.Fatalf("downloads = %d, want 3", downloads)
+	}
+}

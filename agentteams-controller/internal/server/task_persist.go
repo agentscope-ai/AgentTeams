@@ -310,6 +310,14 @@ func (h *TaskHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 409, "watch expired")
 			return
 		}
+		// Healthy assignments report their own submissions. Advance the probe
+		// clock without scheduling a duplicate model turn. A stalled probe,
+		// blocker, submission or completed plan still reaches the Leader.
+		if wake && quietProgress(task, in.Details) {
+			p["lastWake"] = now.Format(time.RFC3339)
+			delete(p, "pullRequests")
+			wake = false
+		}
 		if wake {
 			notices := coordinationMap(task, "task_notifications")
 			if notices == nil {
@@ -365,4 +373,21 @@ func (h *TaskHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 		_ = h.reconcileTaskPlan(r.Context(), key)
 	}
 	httputil.WriteJSON(w, 200, map[string]any{"ok": true, "task": publicTaskResource(id, team, task)})
+}
+
+func quietProgress(task, details map[string]any) bool {
+	if details["stalled"] == true {
+		return false
+	}
+	running := false
+	for _, s := range persistSteps(task) {
+		switch s[1] {
+		case "in_progress":
+			running = true
+		case "planned", "completed":
+		default:
+			return false
+		}
+	}
+	return running
 }

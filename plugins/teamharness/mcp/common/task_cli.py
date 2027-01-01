@@ -43,7 +43,7 @@ TASK_SCHEMA = {
     "description": (
         "Operate on tasks through the common task-system CLI/API. Interpret Human intent before choosing an operation. "
         "Manager/Leader: create only when current Human intent authorizes dispatch; honor explicit confirmation boundaries and do not invent preparation Tasks. Manager/Leader: cancel the intended existing main task; "
-        "Leader: use amend on an unfinished execution to update its requirements, or on a planned main Task with replacementNodes to add missing correction steps. Use local node IDs, with dependsOn=[] on entry nodes. Verify all required work before completion. "
+        "Leader: use amend on an unfinished execution to update its requirements, or on a planned main Task with replacementNodes only for new deliverables. Rework an accepted producer for repeated fixes and rechecks. Use local node IDs, with dependsOn=[] on entry nodes. Verify all required work before completion. "
         "Worker: begin and submit truthful outputs; write all generated files under the prepared outputDirectory and temporary files under scratchDirectory; keep inputs read-only. Normal planned SUCCESS hands off directly to ready downstream Workers. Use REVISION_NEEDED for failed checks, not SUCCESS. Use task IDs and artifact IDs, not Project or storage paths. "
         "The task system prepares rooms and dispatches dependencies. For amendments, the task system persists and delivers the supplement. "
         "Do not send a separate @ notification or post stage files to the room. The system sends one acceptance report "
@@ -209,7 +209,7 @@ def schema(role: str) -> dict:
             "Defective pending submission: reject. Defect after acceptance (completed step): rework. Failed review notification only: recover_review."
         )
         properties["taskId"]["description"] += " For rework, use the affected execution's taskId from the current plan."
-        properties["spec"]["description"] += " For rework, required correction instructions for the accepted execution."
+        properties["spec"]["description"] += " For rework, supply all still-applicable corrections for the accepted execution. This replaces earlier correction notes and preserves the base requirements."
         properties["note"]["description"] += " For rework, describe the observed defect and evidence."
     if role in {"worker", "remote-member"}:
         result["description"] = (

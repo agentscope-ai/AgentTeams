@@ -15,6 +15,7 @@ import (
 // taskResource is the public task view. Storage records and notification routes
 // stay behind the API; callers use task/submission identities rather than keys.
 type taskResource struct {
+	ProgressGroups         []taskProgressGroup    `json:"progressGroups,omitempty"`
 	Workbenches            *[]string              `json:"workbenches,omitempty"`
 	Recovery               *executionRecoveryView `json:"recovery,omitempty"`
 	Persist                map[string]any         `json:"persist,omitempty"`
@@ -307,7 +308,7 @@ func publicTaskResource(id, team string, record map[string]any) taskResource {
 			notices[kind] = taskNotificationStatus{Status: intent.Status, EventID: intent.EventID, Recipient: intent.Recipient}
 		}
 	}
-	return taskResource{Workbenches: taskWorkbenchHints(record), Persist: persistView(record), HumanApproval: humanReviewState(record), RoomID: coordinationString(record, "room_id"),
+	return taskResource{ProgressGroups: progressGroups(record), Workbenches: taskWorkbenchHints(record), Persist: persistView(record), HumanApproval: humanReviewState(record), RoomID: coordinationString(record, "room_id"),
 		Cancellation: cancellation, CancellationProjection: cancellationProjection,
 		RevisionOf: coordinationString(record, "revision_of"), Candidate: publicTaskCandidate(record),
 		PlanID: plan.ID, Nodes: nodes,

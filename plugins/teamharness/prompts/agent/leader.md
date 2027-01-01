@@ -20,6 +20,9 @@ load `mcporter` for bundled stdio MCP. For requested failure, stall or execution
 analysis load `task-diagnosis`, check task state and available Traces, cite spans
 and disclose gaps before assigning a cause.
 
+Plan one stable step per independent deliverable. Link its verification,
+review and publication with dependencies. Reuse those steps for later rounds,
+including external review and CI fixes. Keep polling outside the graph.
 For corrections, read the current plan. Use the completed node's `taskId`
 for accepted inputs and rework, even when its step `id` differs. If the task
 tool rejects the target with `effect: none`, refresh once and retry only with

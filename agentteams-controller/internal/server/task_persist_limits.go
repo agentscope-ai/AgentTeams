@@ -25,7 +25,10 @@ func persistView(task map[string]any) map[string]any {
 		watch = maps.Clone(watch)
 		watch["state"] = "expired"
 	}
-	return watch
+	if watch == nil {
+		return nil
+	}
+	return progressWatch(watch, progressGroups(task))
 }
 
 // Only count model generations. Parent spans may repeat their children's usage.

@@ -253,6 +253,18 @@ def prepare(kind, event, result):
     if not isinstance(task, dict) or result.get("ok") is False:
         raise ValueError("task preparation unavailable")
     if kind == "task_persist" and (event.get("delivery_id") or "").startswith("followup-"):
+        admission = event.get("admission_step")
+        if admission:
+            if (task.get("kind") != "main" or task.get("id") != event.get("main_task_id")
+                    or task.get("status") not in {"planned", "assigned", "in_progress", "blocked"}
+                    or task.get("cancellation") or not any(n.get("taskId") == admission and n.get("status") == "planned"
+                                                          for n in task.get("nodes", []))):
+                raise ValueError("room admission superseded")
+            return {"context": task, "fact": (
+                f"Check the Worker and Matrix room membership for step {admission}. The Worker cannot join. "
+                "The original dispatch retries automatically. Preserve assignments and approval gates. "
+                "Do not redispatch or change monitoring. Report the responsible Worker and missing access "
+                "only if intervention is necessary. Otherwise return NO_REPLY.")}
         step = event.get("blocked_step")
         if (not step or task.get("kind") != "main" or task.get("id") != event.get("main_task_id")
                 or task.get("status") not in {"assigned", "in_progress", "blocked"} or task.get("persist")

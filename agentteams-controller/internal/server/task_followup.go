@@ -13,13 +13,28 @@ import (
 
 // Share the private task_persist transport, never its user-owned watch.
 // One receipt per immutable review survives restarts and competing scans.
+const roomAdmissionError = "Worker could not join the task room"
+
+func admissionID(main, n map[string]any) string {
+	return followupPrefix + "room-" + canonicalNativeHash([]any{n["task_id"], coordinationMap(main, "task_plan")["id"]})[:24]
+}
+func admissionPending(main, n, child map[string]any, now time.Time) bool {
+	a := coordinationMap(coordinationMap(child, "task_notifications"), "assigned")
+	return inputResumeAllowed(n) && inputResumeAllowed(child) && child["status"] == "prepared" && n["status"] == "planned" &&
+		child["task_id"] == n["task_id"] && child["main_task_id"] == main["task_id"] && child["assigned_to"] == n["assigned_to"] &&
+		child["team_id"] == main["team_id"] && child["room_id"] == main["room_id"] && child["task_plan_id"] == coordinationMap(main, "task_plan")["id"] &&
+		coordinationString(child, "notifyTxn") != "" && child["notifyTxn"] == coordinationMap(a, "event")["delivery_id"] && a["status"] == "pending" && a["error"] == roomAdmissionError &&
+		progressDue(coordinationString(a, "updated_at"), now, followupGrace)
+}
+
 const followupPrefix = "followup-"
 const followupGrace = 5 * time.Minute
 
-func ordinaryFollowup(main map[string]any) bool {
+func ordinaryFollowup(main map[string]any) bool { return inspectionAllowed(main, false) }
+func inspectionAllowed(main map[string]any, admission bool) bool {
 	plan := coordinationMap(main, "task_plan")
 	decision := coordinationString(main, "decision_status")
-	return main["task_kind"] == "main" && (main["status"] == "in_progress" || main["status"] == "assigned") && main["persist"] == nil &&
+	return main["task_kind"] == "main" && (main["status"] == "in_progress" || main["status"] == "assigned" || (admission && main["status"] == "planned")) && (main["persist"] == nil || (admission && !persistPaused(main))) &&
 		inputResumeAllowed(main) && (decision == "" || decision == "open") &&
 		coordinationString(plan, "id") != "" && coordinationString(plan, "actor_name") != "" &&
 		coordinationString(main, "room_id") != "" && main["room_id"] == plan["room_id"]
@@ -29,16 +44,23 @@ func currentInspection(main map[string]any, delivery string) bool {
 	if !strings.HasPrefix(delivery, followupPrefix) {
 		return persistRunnable(main) && coordinationMap(main, "persist")["delivery"] == delivery
 	}
-	if !ordinaryFollowup(main) {
+	intent := coordinationMap(coordinationMap(main, "task_notifications"), delivery)
+	step := coordinationString(intent, "admission_step")
+	if !inspectionAllowed(main, step != "") {
 		return false
 	}
-	intent := coordinationMap(coordinationMap(main, "task_notifications"), delivery)
 	if coordinationMap(intent, "event")["delivery_id"] != delivery || (intent["status"] != "pending" && intent["status"] != "queued") {
 		return false
 	}
 	nodes, _ := main["tasks"].([]any)
 	for _, item := range nodes {
 		n, _ := item.(map[string]any)
+		if step != "" {
+			if inputResumeAllowed(n) && step == n["task_id"] && n["status"] == "planned" && delivery == admissionID(main, n) {
+				return true
+			}
+			continue
+		}
 		if inputResumeAllowed(n) && n["status"] == "blocked" && coordinationString(n, "review_id") != "" && delivery == followupPrefix+coordinationString(n, "review_id") {
 			return true
 		}
@@ -62,12 +84,15 @@ func leaderFollowupDue(main, node, child map[string]any, now time.Time) bool {
 // Called by the existing task recovery scan. No extra storage reads on healthy
 // plans. Only the Leader can decide whether an intervention is appropriate.
 func (h *TaskHandler) recoverLeaderFollowup(ctx context.Context, key string, body []byte, now time.Time) {
+	h.inspectPlan(ctx, key, body, now, "")
+}
+func (h *TaskHandler) inspectPlan(ctx context.Context, key string, body []byte, now time.Time, step string) {
 	strict, ok := h.oss.(conditionalWriter)
 	if !ok || h.coordination == nil {
 		return
 	}
 	var main map[string]any
-	if json.Unmarshal(body, &main) != nil || !ordinaryFollowup(main) {
+	if json.Unmarshal(body, &main) != nil || !inspectionAllowed(main, step != "") {
 		return
 	}
 	id := coordinationString(main, "task_id")
@@ -95,7 +120,15 @@ func (h *TaskHandler) recoverLeaderFollowup(ctx context.Context, key string, bod
 		review := coordinationString(n, "review_id")
 		delivery := followupPrefix + review
 		childID := coordinationString(n, "task_id")
-		if n["status"] != "blocked" || review == "" || !isSafeTaskID(childID) {
+		if !isSafeTaskID(childID) {
+			continue
+		}
+		if step != "" {
+			if step != childID || n["status"] != "planned" {
+				continue
+			}
+			delivery = admissionID(main, n)
+		} else if n["status"] != "blocked" || review == "" {
 			continue
 		}
 		var retry *coordinationDelivery
@@ -106,7 +139,7 @@ func (h *TaskHandler) recoverLeaderFollowup(ctx context.Context, key string, bod
 			}
 		}
 		child, err := h.coordination.read(ctx, path.Join(path.Dir(path.Dir(key)), childID, "meta.json"))
-		if err != nil || !leaderFollowupDue(main, n, child, now) {
+		if err != nil || (step == "" && !leaderFollowupDue(main, n, child, now)) || (step != "" && !admissionPending(main, n, child, now)) {
 			continue
 		}
 		leader, err := h.coordination.worker(ctx, coordinationString(coordinationMap(main, "task_plan"), "actor_name"))
@@ -124,7 +157,7 @@ func (h *TaskHandler) recoverLeaderFollowup(ctx context.Context, key string, bod
 			}
 			priorID = retry.Event.ID
 		}
-		notices[delivery] = taskNotificationIntent{RetryOf: priorID, Event: coordinationEvent{Kind: "task_persist", MainTaskID: id, DeliveryID: delivery}, ActorRole: authpkg.RoleTeamLeader, ActorName: leader.Name, Team: team.Name, Status: "pending", UpdatedAt: now.UTC().Format(time.RFC3339Nano)}
+		notices[delivery] = taskNotificationIntent{AdmissionStep: step, RetryOf: priorID, Event: coordinationEvent{Kind: "task_persist", MainTaskID: id, DeliveryID: delivery}, ActorRole: authpkg.RoleTeamLeader, ActorName: leader.Name, Team: team.Name, Status: "pending", UpdatedAt: now.UTC().Format(time.RFC3339Nano)}
 		next, err := json.Marshal(main)
 		if err != nil || len(next) > taskMetaCommitMaxBytes || strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)) != nil {
 			return

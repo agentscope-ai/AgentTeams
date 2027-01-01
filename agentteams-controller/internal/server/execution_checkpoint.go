@@ -111,6 +111,7 @@ func validateWorkCheckpoint(ctx context.Context, store oss.StorageClient, key, a
 		}
 		if evidence {
 			cp.failedBatch = failedBatch(old.Operation, data)
+			cp.outcome = toolOutcome(old.Operation, data)
 		}
 	}
 	if cp.Delivery != "" && cp.Delivery != "pending" && cp.Delivery != "delivered" {

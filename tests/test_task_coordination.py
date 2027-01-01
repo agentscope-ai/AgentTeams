@@ -312,3 +312,26 @@ def test_private_blocker_check_is_bound_to_live_review(packet):
     plan["tasks"][0]["review_id"] = "new"
     with pytest.raises(protocol.IgnoredNotification):
         check()
+
+
+def test_private_admission_check_revalidates_worker_join(packet):
+    content, receipt, child, plan, fetch = packet
+    delivery = "followup-room-test"
+    for control in (content["org.agentteams.coordination"], receipt["control"]):
+        control["channel_meta"]["agent_matrix_user_id"] = "@lead:test"
+        control["channel_meta"]["teamharness_coordination"].update(
+            kind="task_persist", task_id="", delivery_id=delivery)
+    receipt.update(recipient="@lead:test", native_id="matrix:$wake")
+    plan.update(room_id="!room:test", task_id="main", status="planned",
+                task_notifications={delivery: {"event": {"delivery_id": delivery},
+                                                "admission_step": "leaf", "status": "queued"}})
+    plan["tasks"][0].update(status="planned", notifyTxn="delivery")
+    child.update(room_id="!room:test", status="prepared", task_notifications={"assigned": {"status": "pending"}})
+
+    def check():
+        return protocol.notification(content, "!room:test", "@lead:test", "@lead:test", fetch=fetch, event_id="$wake")
+
+    assert check()["meta"]["teamharness_coordination"]["admission_step"] == "leaf"
+    child["status"] = "assigned"
+    with pytest.raises(protocol.IgnoredNotification):
+        check()

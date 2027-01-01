@@ -15,6 +15,7 @@ import (
 )
 
 type taskNotificationIntent struct {
+	AdmissionStep     string            `json:"admission_step,omitempty"`
 	RetryOf           string            `json:"retry_of,omitempty"`
 	ProgressEvidence  string            `json:"progress_evidence,omitempty"`
 	ReadyAt           string            `json:"ready_at,omitempty"`
@@ -130,6 +131,22 @@ func (h *TaskHandler) flushTaskNotification(ctx context.Context, key, kind strin
 				return taskNotificationStatus{Status: "pending", Error: "assignment task room unavailable"}
 			}
 			if err := h.coordination.ensureTaskPlanWorkerInRoom(ctx, main, plan, coordinationString(execution, "assigned_to")); err != nil {
+				if execution["status"] == "prepared" && intent.Status == "pending" {
+					if intent.Error != roomAdmissionError || intent.UpdatedAt == "" {
+						intent.Error = roomAdmissionError
+						intent.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+						intents[kind] = intent
+						task["task_notifications"], _ = json.Marshal(intents)
+						next, _ := json.Marshal(task)
+						if strict, ok := h.oss.(conditionalWriter); ok {
+							_ = strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body))
+						}
+					} else if progressDue(intent.UpdatedAt, time.Now(), followupGrace) {
+						if raw, err := h.oss.GetObject(ctx, mainKey); err == nil {
+							h.inspectPlan(ctx, mainKey, raw, time.Now(), intent.Event.TaskID)
+						}
+					}
+				}
 				return taskNotificationStatus{Status: "pending", Error: err.Error()}
 			}
 		}
@@ -217,6 +234,7 @@ func (h *TaskHandler) flushTaskNotification(ctx context.Context, key, kind strin
 			return taskNotificationStatus{Status: "pending", Error: "native notification not admitted"}
 		}
 		result := taskNotificationStatus{Status: "queued", EventID: admitted.EventID, Recipient: admitted.Recipient}
+		intent.Error = ""
 		intent.Status, intent.EventID, intent.Recipient = "queued", admitted.EventID, admitted.Recipient
 		if kind == "assigned" {
 			intent.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)

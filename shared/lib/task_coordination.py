@@ -211,15 +211,31 @@ def notification(content, room, sender, own, *, fetch=controller_json, event_id=
                 intent = (plan.get("task_notifications") or {}).get(delivery) or {}
                 target = next((n for n in plan.get("tasks", []) if n.get("status") == "blocked"
                                and n.get("review_id") and "followup-" + n["review_id"] == delivery), None)
+                admission = intent.get("admission_step")
+                if admission:
+                    target = next((n for n in plan.get("tasks", []) if n.get("status") == "planned"
+                                   and n.get("task_id") == admission), None)
+                allowed = {"planned", "assigned", "in_progress"} if admission else {"assigned", "in_progress"}
                 if (receipt.get("protocol") != "task/v1" or sender != own or plan.get("room_id") != room
                         or plan.get("task_id") != canonical["main_task_id"] or plan.get("task_kind") != "main"
-                        or plan.get("status") not in {"assigned", "in_progress"} or plan.get("task_cancellation")
-                        or plan.get("decision_status") not in {None, "", "open"} or plan.get("persist") is not None
+                        or plan.get("status") not in allowed or plan.get("task_cancellation")
+                        or plan.get("decision_status") not in {None, "", "open"} or (not admission and plan.get("persist") is not None)
                         or intent.get("status") not in {"pending", "queued"}
                         or (intent.get("event") or {}).get("delivery_id") != delivery
                         or intent.get("event_id") not in {None, "", identity} or not target):
                     raise IgnoredNotification("blocker follow-up superseded")
                 private = dict(packet["channel_meta"], private_inspection=True)
+                if admission:
+                    child = verified_get("tasks/" + urllib.parse.quote(admission, safe="") + "/meta")
+                    assignment = (child.get("task_notifications") or {}).get("assigned") or {}
+                    if (child.get("status") != "prepared" or child.get("task_id") != admission
+                            or child.get("main_task_id") != plan["task_id"] or child.get("room_id") != room
+                            or not child.get("notifyTxn") or child.get("task_plan_id") != (plan.get("task_plan") or {}).get("id")
+                            or assignment.get("status") != "pending" or child.get("task_cancellation")):
+                        raise IgnoredNotification("room admission already changed")
+                    private["teamharness_coordination"] = dict(canonical, admission_step=admission)
+                    return {"text": "Privately inspect the pending Worker room join. Do not redispatch. "
+                            "Return NO_REPLY unless new intervention is needed.", "session_id": packet["session_id"], "meta": private}
                 private["teamharness_coordination"] = dict(canonical, blocked_step=target["task_id"])
                 return {"text": "Private follow-up for blocked step " + target["task_id"] +
                         ". Check the actual plan and review. Coordinate only authorized missing work. "

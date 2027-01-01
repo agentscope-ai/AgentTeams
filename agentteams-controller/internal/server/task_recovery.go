@@ -32,6 +32,7 @@ type taskRetiredRun struct {
 }
 
 type taskExecution struct {
+	Progress     *progressWindow   `json:"progress_window,omitempty"`
 	Guard        *executionGuard   `json:"guard,omitempty"`
 	ClaimedAt    string            `json:"claimed_at,omitempty"`
 	Interrupted  *taskOperation    `json:"interrupted_operation,omitempty"`
@@ -71,6 +72,7 @@ type matrixReplyAttempt struct {
 }
 
 type taskCheckpoint struct {
+	outcome        string
 	failedBatch    bool                // derived only from validated evidence, never wire input
 	Version        uint64              `json:"version"`
 	CompletedSteps []string            `json:"completed_steps"`
@@ -733,6 +735,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 				execution.ReplyGeneration = execution.Generation
 			}
 		}
+		execution.observeCheckpoint(input.Checkpoint)
 		execution.Checkpoint = input.Checkpoint
 		execution.State = "active"
 		if unresolvedOperation(input.Checkpoint) {

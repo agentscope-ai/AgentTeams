@@ -483,7 +483,7 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			d.HTTPStatus = http.StatusOK
 			d.FailureKind, d.LastErrorDetail = "", ""
 			d.NativeID, d.MatrixEventID = "matrix:"+id, id
-			if e.Protocol == "task/v1" && (e.Kind == "handoff" || e.Kind == "main_task_ready" || e.Kind == "task_submitted") {
+			if e.Protocol == "task/v1" && (e.Kind == "handoff" || e.Kind == "main_task_ready" || e.Kind == "task_submitted" || (e.Kind == "task_persist" && strings.HasPrefix(e.DeliveryID, followupPrefix))) {
 				d.HandoffCheckAt = time.Now().UTC().Add(handoffReceiptTimeout)
 				if e.Kind == "main_task_ready" {
 					d.CompletionCheckAt = time.Now().UTC().Add(time.Minute)
@@ -535,6 +535,10 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		case "main_task_ready":
 			h.recoverUnfinishedPhase(ctx, d, e)
 		case "handoff", "task_persist":
+			if e.Kind == "task_persist" && strings.HasPrefix(e.DeliveryID, followupPrefix) && supportsInternalTaskWake(e.RecipientRuntime) {
+				h.recoverMissingPhase(ctx, d, e)
+				return
+			}
 			d.Status, d.Error = "completed", ""
 		case "task_submitted":
 			if coordinationString(t, "status") == "submitted" {

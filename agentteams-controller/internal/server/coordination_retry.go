@@ -219,6 +219,7 @@ func (d *coordinationDelivery) queueNativeRetry() bool {
 }
 
 func (d *coordinationDelivery) queueNextNativeAttempt() {
+	d.Inbox = nil
 	d.PreviousNativeIDs = append(d.PreviousNativeIDs, d.NativeID)
 	d.NativeID, d.MatrixEventID, d.Error = "", "", ""
 	d.NativeStart = nil
@@ -262,14 +263,55 @@ func (h *CoordinationHandler) recoverMissingPhase(ctx context.Context, d *coordi
 		d.Error = "handoff inbox unavailable"
 		return
 	}
-	if input != nil && input.Intent != "context" {
-		var run taskExecution
-		if json.Unmarshal(input.Execution, &run) == nil && d.recordExhaustedPhase(e, run) {
+	d.Error = ""
+	if input != nil && (input.Intent != "context" || input.Work != nil || len(input.Execution) > 0 || input.NativeCommit != nil) {
+		d.HandoffCheckAt = now.Add(handoffReceiptTimeout)
+		if len(input.Execution) > 0 {
+			var run taskExecution
+			if json.Unmarshal(input.Execution, &run) != nil {
+				d.Error = "invalid inbox execution"
+				return
+			}
+			if d.recordExhaustedPhase(e, run) {
+				return
+			}
+			if e.Kind == "task_persist" && run.State == "completed" && !unresolvedOperation(run.Checkpoint) && run.Interrupted == nil {
+				d.Status, d.Error = "completed", ""
+			}
 			return
 		}
-		// A durable input can still be waiting behind another turn.
-		d.HandoffCheckAt = now.Add(handoffReceiptTimeout)
-		return
+		if input.NativeCommit != nil || input.ContentDigest != "" {
+			d.Error = "native receipt requires verification"
+			return
+		}
+		state, _, err := store.Load(ctx, worker.Spec.EffectiveWorkerName(worker.Name))
+		if err != nil {
+			d.Error = "inbox queue unavailable"
+			return
+		}
+		key := service.WorkerMatrixEventKey(e.RoomID, eventID)
+		pos := slices.Index(state.Pending, key)
+		// An advancing queue is live. For an idle head, allow an entire
+		// quiet window before replacing the wake. Unknown occupancy stays
+		// with the original consumer. Its pending record is never removed.
+		d.Inbox = d.Inbox.observe(fmt.Sprintf("%s:%d", key, pos), now.Format(time.RFC3339Nano))
+		if h.waitForTaskWake(ctx, e, d) {
+			return
+		}
+		busy := worker.Status.RunningTaskCount != nil && *worker.Status.RunningTaskCount > 0
+		if pos > 0 || busy || (pos == 0 && worker.Status.RunningTaskCount == nil) {
+			if progressDue(d.Inbox.Since, now, executionQuietWindow) {
+				d.Error = "inbox waiting for consumer verification"
+			}
+			return
+		}
+		grace := handoffReceiptTimeout
+		if pos == 0 {
+			grace = executionQuietWindow
+		}
+		if !progressDue(d.Inbox.Since, now, grace) {
+			return
+		}
 	}
 	// The outbox CAS fences a concurrent NativePhase begin on this receipt.
 	if pending, err := h.coordinationPhasePending(ctx, e); err == nil && pending {
@@ -299,6 +341,8 @@ func (h *CoordinationHandler) coordinationPhasePending(ctx context.Context, even
 	}
 	pending := false
 	switch e.Kind {
+	case "task_persist":
+		pending = currentInspection(main, e.DeliveryID)
 	case "handoff":
 		pending, err = h.handoffNeedsPlan(ctx, e)
 		if err != nil {

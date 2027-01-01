@@ -208,6 +208,7 @@ func (h *TaskHandler) GetTaskResource(w http.ResponseWriter, r *http.Request) {
 		// Closure consumes saved accepted evidence, never guessed task identities.
 		storedNodes, _ := record["tasks"].([]any)
 		for i, node := range resource.Nodes {
+			resource.Status = workbenchTaskStatus(r.Context(), resource.Status, node.Status)
 			if node.Status != "completed" {
 				continue
 			}

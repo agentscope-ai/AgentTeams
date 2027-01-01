@@ -158,6 +158,10 @@ func compactJSON(raw json.RawMessage) ([]byte, error) {
 func (h *TaskHandler) resolveTaskMetaCommitKey(
 	w http.ResponseWriter, r *http.Request, taskID string,
 ) (key string, team string, ok bool) {
+	return h.resolveTaskRecord(w, r, taskID, false)
+}
+
+func (h *TaskHandler) resolveTaskRecord(w http.ResponseWriter, r *http.Request, taskID string, review bool) (key string, team string, ok bool) {
 	ctx := r.Context()
 	caller := authpkg.CallerFromContext(ctx)
 	teamFilter := strings.TrimSpace(r.URL.Query().Get("team"))
@@ -241,6 +245,10 @@ func (h *TaskHandler) resolveTaskMetaCommitKey(
 				return "", "", false
 			}
 		}
+	}
+	if !h.scopedHumanRecord(r, key, team, review) {
+		writeError(w, http.StatusNotFound, "task not found")
+		return "", "", false
 	}
 	return key, team, true
 }

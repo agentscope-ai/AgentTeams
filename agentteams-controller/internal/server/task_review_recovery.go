@@ -115,7 +115,7 @@ func (h *TaskHandler) ReviewIntervention(mode string) http.HandlerFunc {
 		if mode == "approve" {
 			input.Decision = "approved"
 		}
-		key, team, ok := h.resolveTaskMetaCommitKey(w, r, id)
+		key, team, ok := h.resolveTaskRecord(w, r, id, mode == "review-decision")
 		if !ok {
 			return
 		}
@@ -165,6 +165,10 @@ func (h *TaskHandler) ReviewIntervention(mode string) http.HandlerFunc {
 				if input.Decision == "rejected" {
 					action = "decline_submission"
 				}
+				if coordinatorTask(main) && mode != "review-decision" {
+					writeError(w, 403, "shared review requires the bound card")
+					return
+				}
 				if mode == "review-decision" {
 					card := coordinationMap(notice, "review_card")
 					requester := coordinationString(coordinationMap(main, "task_origin"), "requester")
@@ -174,10 +178,24 @@ func (h *TaskHandler) ReviewIntervention(mode string) http.HandlerFunc {
 						writeError(w, 409, "approval card has changed")
 						return
 					}
-					roster, err := h.coordination.memberTeam(ctx, coordinationString(card, "leader"), "team_leader", coordinationString(main, "team_id"))
-					if err != nil || caller.Username == "" || caller.MatrixUserID != requester || h.reviewRequester(ctx, roster, requester) != caller.Username {
-						writeError(w, 403, "only the current requester can decide this card")
-						return
+					if coordinatorTask(main) {
+						expected := "task-review-v1:" + canonicalNativeHash([]string{coordinationString(main, "room_id"), id, input.SubmissionID})[:32]
+						if input.RequestID != expected || card["leader"] != coordinationMap(main, "task_origin")["leader_name"] || main["team_id"] != team {
+							writeError(w, 409, "shared approval binding changed")
+							return
+						}
+						// Re-read both roles on every CAS attempt, including idempotent retries.
+						a, err := h.coordination.mainAudience(ctx, main)
+						if err != nil || !a.allows(caller.MatrixUserID, caller.Username) {
+							writeError(w, 403, "current coordinator requester or team admin required")
+							return
+						}
+					} else {
+						roster, err := h.coordination.memberTeam(ctx, coordinationString(card, "leader"), "team_leader", coordinationString(main, "team_id"))
+						if err != nil || caller.Username == "" || caller.MatrixUserID != requester || h.reviewRequester(ctx, roster, requester) != caller.Username {
+							writeError(w, 403, "only the current requester can decide this card")
+							return
+						}
 					}
 				}
 			}

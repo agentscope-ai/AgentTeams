@@ -341,6 +341,16 @@ func (h *TaskHandler) recoverTaskNotifications(ctx context.Context) {
 				if json.Unmarshal(body, &task) != nil {
 					continue
 				}
+				var origin struct {
+					Authorization string `json:"authorization"`
+				}
+				sharedRoom := json.Unmarshal(task["task_origin"], &origin) == nil && origin.Authorization == "team_coordinator"
+				if sharedRoom && h.coordination != nil {
+					var main map[string]any
+					if json.Unmarshal(body, &main) == nil && main["team_id"] == candidateTeam(prefix) && main["task_id"] == path.Base(path.Dir(key)) {
+						h.coordination.syncCoordinatorRoom(ctx, main)
+					}
+				}
 				if len(task["task_cancellation"]) > 0 || string(task["task_cancellation_applied"]) == "false" {
 					_ = h.reconcileTaskCancellation(ctx, key)
 				}
@@ -387,7 +397,7 @@ func (h *TaskHandler) recoverTaskNotifications(ctx context.Context) {
 				if submitted, ok := intents["submitted"]; ok && (submitted.ReviewCard != nil || string(task["status"]) == `"submitted"` && (string(task["decision_class"]) == `"r1"` || string(task["decisionClass"]) == `"r1"`)) {
 					checked = h.reconcileReviewCard(ctx, key, body, submitted) && checked
 				}
-				if checked && len(settled) < maxSettledTaskVersions && etag != "" &&
+				if !sharedRoom && checked && len(settled) < maxSettledTaskVersions && etag != "" &&
 					strings.EqualFold(etag, contentETag(body)) && taskHasNoRecoveryWork(task, intents) {
 					settled[key] = etag
 				}

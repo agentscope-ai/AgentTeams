@@ -586,7 +586,7 @@ func TestDeployTeamRuntimeConfigsHermesPublishesTaskToolScope(t *testing.T) {
 		},
 		runtimeName: "hermes-worker",
 	}}
-	err := r.deployTeamRuntimeConfigs(context.Background(), &v1beta1.Team{}, members, "leader", "team-a", "leader", &service.TeamRoomResult{TeamRoomID: "!team:matrix.local"})
+	err := r.deployTeamRuntimeConfigs(context.Background(), &v1beta1.Team{}, nil, members, "leader", "team-a", "leader", &service.TeamRoomResult{TeamRoomID: "!team:matrix.local"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -622,7 +622,7 @@ func TestDeployTeamRuntimeConfigsDeepSeekHarnessUsesProjectedContract(t *testing
 		runtimeName: "dsh-lead",
 	}}
 
-	err := r.deployTeamRuntimeConfigs(context.Background(), team, members, "dsh-lead", "team-a", "dsh-lead", &service.TeamRoomResult{
+	err := r.deployTeamRuntimeConfigs(context.Background(), team, teamChannelHumanIDs(team, team), members, "dsh-lead", "team-a", "dsh-lead", &service.TeamRoomResult{
 		TeamRoomID:     "!team:matrix.local",
 		LeaderDMRoomID: "!leader-dm:matrix.local",
 	})
@@ -696,7 +696,7 @@ func TestReconcileTeamTeamReferences_SyncsAccessibleTeamHumanStatus(t *testing.T
 		t.Fatalf("ProvisionTeamRooms calls=%d, want 1", len(rig.provisioner.Calls.ProvisionTeamRooms))
 	}
 	members := rig.provisioner.Calls.ProvisionTeamRooms[0].HumanMembers
-	if len(members) != 1 || members[0].Name != "alice" || members[0].MatrixUserID != "@alice:matrix.local" {
+	if len(members) != 1 || members[0].Name != "alice" || members[0].Role != "member" || members[0].MatrixUserID != "@alice:matrix.local" {
 		t.Fatalf("HumanMembers=%+v, want alice from Human.spec.accessibleTeams", members)
 	}
 
@@ -2301,5 +2301,39 @@ func TestWorkerStatusChangePredicateTracksWorkspacePromptMigration(t *testing.T)
 	unrelated.Annotations["unrelated"] = "changed"
 	if p.Update(event.UpdateEvent{ObjectOld: updated, ObjectNew: unrelated}) {
 		t.Fatal("unrelated annotations must not enqueue the team")
+	}
+}
+
+func TestTeamChannelLegacyAccessWithoutCoordinatorRole(t *testing.T) {
+	raw := &v1beta1.Team{ObjectMeta: metav1.ObjectMeta{Name: "alpha", Namespace: "default"}}
+	raw.Spec.HumanMembers = []v1beta1.TeamMemberSpec{
+		{Name: "blank", MatrixUserID: "@blank:test"},
+		{Name: "normal", Role: "member", MatrixUserID: "@normal:test"},
+		{Name: "bob", Role: "coordinator", MatrixUserID: "@bob:test"},
+	}
+	scheme := runtime.NewScheme()
+	if err := v1beta1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	human := &v1beta1.Human{ObjectMeta: metav1.ObjectMeta{Name: "access", Namespace: "default"}, Spec: v1beta1.HumanSpec{PermissionLevel: 2, AccessibleTeams: []string{"alpha"}}, Status: v1beta1.HumanStatus{Phase: "Active", MatrixUserID: "@access:test"}}
+	r := &TeamReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(human).Build()}
+	resolved := r.deriveTeamWithResolvedIdentities(t.Context(), raw, teamAdminActor{})
+	ids := teamChannelHumanIDs(raw, resolved)
+	if got := teamCoordinatorIDs(resolved); len(got) != 1 || got[0] != "@bob:test" {
+		t.Fatalf("task coordinator list: %v", got)
+	}
+	members := []teamWorkerMember{{ref: v1beta1.TeamWorkerRef{Name: "lead"}, runtimeName: "lead"}, {ref: v1beta1.TeamWorkerRef{Name: "worker"}, runtimeName: "worker"}}
+	for i, role := range []MemberRole{RoleTeamLeader, RoleTeamWorker} {
+		policy := r.teamChannelPolicy(resolved, ids, members, "lead", members[i], role)
+		for _, list := range [][]string{policy.GroupAllowFrom, policy.DMAllowFrom} {
+			for _, id := range []string{"@blank:test", "@access:test", "@bob:test"} {
+				if !containsString(list, id) {
+					t.Fatalf("%v missing %s in %v", role, id, list)
+				}
+			}
+			if containsString(list, "@normal:test") {
+				t.Fatalf("ordinary member granted access: %v", list)
+			}
+		}
 	}
 }

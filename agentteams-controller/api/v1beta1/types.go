@@ -647,7 +647,7 @@ type TeamAdminSpec struct {
 type TeamMemberSpec struct {
 	Name         string `json:"name"`
 	MatrixUserID string `json:"matrixUserId,omitempty"`
-	Role         string `json:"role,omitempty"` // coordinator (default) or member
+	Role         string `json:"role,omitempty"` // explicit coordinator or member (default)
 }
 
 type TeamStatus struct {

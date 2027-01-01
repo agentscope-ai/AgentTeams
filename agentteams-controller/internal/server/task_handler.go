@@ -96,6 +96,16 @@ func (h *TaskHandler) checkTaskTeamAccess(caller *authpkg.CallerIdentity, team s
 	return &accessDeniedError{msg: "cannot access task outside team " + caller.Team}
 }
 
+// Resolve the parent even on direct execution/file reads. Team membership alone
+// is insufficient for tasks created with a coordinator grant.
+func (h *TaskHandler) scopedHumanRecord(r *http.Request, key, team string, review bool) bool {
+	caller := authpkg.CallerFromContext(r.Context())
+	if !taskHumanCaller(caller) || review {
+		return true
+	}
+	return h.humanRecordAccess(r.Context(), caller, key, team, r.Method != http.MethodGet)
+}
+
 func callerTaskPrefixes(caller *authpkg.CallerIdentity, crToEffective map[string]string) map[string]bool {
 	if caller == nil || (caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleHuman) {
 		return nil

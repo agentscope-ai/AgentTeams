@@ -1265,7 +1265,7 @@ func (p *Provisioner) resolveTeamMemberMatrixIDs(members []v1beta1.TeamMemberSpe
 }
 
 func teamMemberIsCoordinator(member v1beta1.TeamMemberSpec) bool {
-	return member.Role == "" || member.Role == "coordinator"
+	return member.Role == "coordinator"
 }
 
 func appendUniqueStrings(base []string, values ...string) []string {

@@ -179,7 +179,7 @@ func (r *TeamReconciler) appendAccessibleTeamHumans(ctx context.Context, t *v1be
 		}
 		t.Spec.HumanMembers = append(t.Spec.HumanMembers, v1beta1.TeamMemberSpec{
 			Name:         human.Name,
-			Role:         "coordinator",
+			Role:         "member",
 			MatrixUserID: matrixUserID,
 		})
 		seen[human.Name] = struct{}{}
@@ -327,6 +327,7 @@ func (r *TeamReconciler) reconcileTeam(ctx context.Context, t *v1beta1.Team, pat
 		return r.failTeam(ctx, t, patchBase, err.Error())
 	}
 	derivedTeam := r.deriveTeamWithResolvedIdentities(ctx, t, adminActor)
+	channelIDs := teamChannelHumanIDs(t, derivedTeam)
 
 	// 4. Team-level infrastructure
 	teamRuntimeName := t.Spec.EffectiveTeamName(t.Name)
@@ -528,7 +529,7 @@ func (r *TeamReconciler) reconcileTeam(ctx context.Context, t *v1beta1.Team, pat
 			role = RoleTeamLeader
 		}
 		if !backend.UsesMemberRuntimeConfig(r.teamMemberRuntime(rm)) {
-			policy := r.teamChannelPolicy(derivedTeam, members, leaderRef.Name, rm, role)
+			policy := r.teamChannelPolicy(derivedTeam, channelIDs, members, leaderRef.Name, rm, role)
 			if err := r.Deployer.InjectChannelPolicy(ctx, service.InjectChannelPolicyRequest{
 				WorkerName:     rm.runtimeName,
 				GroupAllowFrom: policy.GroupAllowFrom,
@@ -540,7 +541,7 @@ func (r *TeamReconciler) reconcileTeam(ctx context.Context, t *v1beta1.Team, pat
 	}
 
 	// Publish the standard transport after the current Team policy is applied.
-	if err := r.deployTeamRuntimeConfigs(ctx, derivedTeam, members, leaderRef.Name, teamRuntimeName, leaderRuntimeName, rooms); err != nil {
+	if err := r.deployTeamRuntimeConfigs(ctx, derivedTeam, channelIDs, members, leaderRef.Name, teamRuntimeName, leaderRuntimeName, rooms); err != nil {
 		return r.failTeam(ctx, t, patchBase, err.Error())
 	}
 
@@ -672,6 +673,7 @@ func teamWorkerEntries(members []teamWorkerMember, leaderName string) []service.
 func (r *TeamReconciler) deployTeamRuntimeConfigs(
 	ctx context.Context,
 	t *v1beta1.Team,
+	channelIDs []string,
 	members []teamWorkerMember,
 	leaderName string,
 	teamRuntimeName string,
@@ -743,7 +745,7 @@ func (r *TeamReconciler) deployTeamRuntimeConfigs(
 			TeamMembers:       roster,
 		}
 		if backend.UsesMemberRuntimeConfig(runtime) && deployMode != v1beta1.DeployModeEdge {
-			policy := r.teamChannelPolicy(t, members, leaderName, member, role)
+			policy := r.teamChannelPolicy(t, channelIDs, members, leaderName, member, role)
 			req.MatrixAllowLists = &policy
 		}
 		if role == RoleTeamLeader {
@@ -795,7 +797,7 @@ func runtimeConfigTeamMembers(t *v1beta1.Team, members []teamWorkerMember, leade
 	for _, human := range t.Spec.HumanMembers {
 		role := human.Role
 		if role == "" {
-			role = "coordinator"
+			role = "member"
 		}
 		roster = append(roster, service.RuntimeConfigTeamMember{
 			Name:         human.Name,
@@ -931,7 +933,7 @@ func (r *TeamReconciler) detachTeamMember(ctx context.Context, t *v1beta1.Team, 
 	return nil
 }
 
-func (r *TeamReconciler) teamChannelPolicy(t *v1beta1.Team, members []teamWorkerMember, leaderName string, current teamWorkerMember, role MemberRole) teamChannelAllowLists {
+func (r *TeamReconciler) teamChannelPolicy(t *v1beta1.Team, channelIDs []string, members []teamWorkerMember, leaderName string, current teamWorkerMember, role MemberRole) teamChannelAllowLists {
 	resolve := func(value string) string {
 		if value == "" || strings.HasPrefix(value, "@") {
 			return value
@@ -947,7 +949,6 @@ func (r *TeamReconciler) teamChannelPolicy(t *v1beta1.Team, members []teamWorker
 
 	leaderRuntimeName := teamLeaderMember(members, leaderName).runtimeName
 	managerMatrixID := resolve(service.ManagerAccount(r.ManagerLocalpart))
-	coordinatorIDs := teamCoordinatorIDs(t)
 
 	// Always include the system admin so the operator retains visibility.
 	var systemAdminID string
@@ -961,7 +962,7 @@ func (r *TeamReconciler) teamChannelPolicy(t *v1beta1.Team, members []teamWorker
 	switch role {
 	case RoleTeamLeader:
 		groupAllow = append(groupAllow, managerMatrixID, systemAdminID)
-		groupAllow = appendResolved(groupAllow, resolve, coordinatorIDs...)
+		groupAllow = appendResolved(groupAllow, resolve, channelIDs...)
 		for _, member := range members {
 			if member.ref.Name == leaderName {
 				continue
@@ -969,11 +970,11 @@ func (r *TeamReconciler) teamChannelPolicy(t *v1beta1.Team, members []teamWorker
 			groupAllow = append(groupAllow, resolve(member.runtimeName))
 		}
 		dmAllow = append(dmAllow, managerMatrixID, systemAdminID)
-		dmAllow = appendResolved(dmAllow, resolve, coordinatorIDs...)
+		dmAllow = appendResolved(dmAllow, resolve, channelIDs...)
 	default:
 		leaderMatrixID := resolve(leaderRuntimeName)
 		groupAllow = append(groupAllow, leaderMatrixID, systemAdminID)
-		groupAllow = appendResolved(groupAllow, resolve, coordinatorIDs...)
+		groupAllow = appendResolved(groupAllow, resolve, channelIDs...)
 		if t.Spec.PeerMentions == nil || *t.Spec.PeerMentions {
 			for _, member := range members {
 				if member.ref.Name == leaderName || member.ref.Name == current.ref.Name {
@@ -983,7 +984,7 @@ func (r *TeamReconciler) teamChannelPolicy(t *v1beta1.Team, members []teamWorker
 			}
 		}
 		dmAllow = append(dmAllow, leaderMatrixID, systemAdminID)
-		dmAllow = appendResolved(dmAllow, resolve, coordinatorIDs...)
+		dmAllow = appendResolved(dmAllow, resolve, channelIDs...)
 	}
 
 	groupAllow = append(groupAllow, current.humanMatrixIDs...)
@@ -1353,7 +1354,7 @@ func (r *TeamReconciler) runtimeConfigTeamMembers(t *v1beta1.Team, desiredMember
 	for _, human := range t.Spec.HumanMembers {
 		role := human.Role
 		if role == "" {
-			role = "coordinator"
+			role = "member"
 		}
 		roster = append(roster, service.RuntimeConfigTeamMember{
 			Name:         human.Name,
@@ -1378,6 +1379,28 @@ func teamAdminName(t *v1beta1.Team) string {
 	return t.Spec.Admin.Name
 }
 
+// Preserve legacy messaging for blank roles and accessibleTeams additions.
+// Explicit ordinary members still need a separate grant. Never use this list
+// for task authorization or the coordinator roster.
+func teamChannelHumanIDs(raw, resolved *v1beta1.Team) []string {
+	explicit := make(map[string]bool, len(raw.Spec.HumanMembers))
+	for _, member := range raw.Spec.HumanMembers {
+		explicit[member.Name] = true
+	}
+	ids := teamCoordinatorIDs(resolved)
+	for _, member := range resolved.Spec.HumanMembers {
+		if member.Role != "" && explicit[member.Name] {
+			continue
+		}
+		if member.MatrixUserID != "" {
+			ids = append(ids, member.MatrixUserID)
+		} else {
+			ids = append(ids, member.Name)
+		}
+	}
+	return uniqueTeamStrings(ids)
+}
+
 func teamCoordinatorIDs(t *v1beta1.Team) []string {
 	ids := make([]string, 0, 1+len(t.Spec.HumanMembers))
 	if adminID := teamAdminMatrixID(t); adminID != "" {
@@ -1398,7 +1421,7 @@ func teamCoordinatorIDs(t *v1beta1.Team) []string {
 }
 
 func teamMemberIsCoordinator(member v1beta1.TeamMemberSpec) bool {
-	return member.Role == "" || member.Role == "coordinator"
+	return member.Role == "coordinator"
 }
 
 func uniqueTeamStrings(values []string) []string {

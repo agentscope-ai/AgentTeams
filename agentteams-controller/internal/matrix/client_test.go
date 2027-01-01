@@ -1547,3 +1547,27 @@ func TestEnsureUser_OrphanRecovery_IgnoresStaleCachedToken(t *testing.T) {
 		t.Error("expected the reset-password admin command to be sent")
 	}
 }
+
+func TestCreateRoomCoordinatorReadOnly(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Levels struct {
+				Users         map[string]int `json:"users"`
+				EventsDefault int            `json:"events_default"`
+				Invite        int            `json:"invite"`
+			} `json:"power_level_content_override"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if body.Levels.Users["@bob:test"] >= body.Levels.EventsDefault || body.Levels.Invite != 100 {
+			t.Errorf("unsafe override: %+v", body.Levels)
+		}
+		json.NewEncoder(w).Encode(map[string]string{"room_id": "!new:test.domain"})
+	}))
+	defer server.Close()
+	c := NewTuwunelClient(Config{ServerURL: server.URL, Domain: "test.domain"}, server.Client())
+	if _, err := c.CreateRoom(t.Context(), CreateRoomRequest{Name: "new", CreatorToken: "test", LockInvites: true, ReadOnlyUser: "@bob:test"}); err != nil {
+		t.Fatal(err)
+	}
+}

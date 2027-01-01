@@ -15,15 +15,16 @@ import (
 // Stored under the server-owned submitted notification. A new delivery of
 // the same submission must not generate a second authorization prompt.
 type taskReviewCard struct {
-	EventID    string `json:"event_id"`
-	RequestID  string `json:"request_id"`
-	Submission string `json:"submission_id"`
-	Room       string `json:"room_id"`
-	Leader     string `json:"leader"`
-	Agent      string `json:"agent_id"`
-	Requester  string `json:"requester"`
-	Format     string `json:"format,omitempty"`
-	Receipt    string `json:"receipt,omitempty"`
+	EventID    string   `json:"event_id"`
+	RequestID  string   `json:"request_id"`
+	Submission string   `json:"submission_id"`
+	Room       string   `json:"room_id"`
+	Leader     string   `json:"leader"`
+	Agent      string   `json:"agent_id"`
+	Recipients []string `json:"recipients,omitempty"`
+	Requester  string   `json:"requester"`
+	Format     string   `json:"format,omitempty"`
+	Receipt    string   `json:"receipt,omitempty"`
 }
 
 const reviewCardTool = "确认任务交付"
@@ -41,7 +42,11 @@ func (c taskReviewCard) content(task map[string]any, status string) map[string]a
 		data["parameters"] = "执行节点 " + coordinationString(task, "task_id") + "\n提交版本 " + c.Submission
 		data["risk_details"] = "是否批准「" + title + "」这份提交？队长验收通过后将启动后续步骤，可能产生费用。拒绝会暂停后续执行。"
 	}
-	return map[string]any{"msgtype": "m.text", "body": body, "org.agentteams.approval": data, "m.mentions": map[string]any{"user_ids": []string{c.Requester}}}
+	recipients := c.Recipients
+	if len(recipients) == 0 {
+		recipients = []string{c.Requester}
+	}
+	return map[string]any{"msgtype": "m.text", "body": body, "org.agentteams.approval": data, "m.mentions": map[string]any{"user_ids": recipients}}
 }
 
 func (h *TaskHandler) reviewRequester(ctx context.Context, team *v1beta1.Team, mxid string) string {
@@ -79,6 +84,9 @@ func (h *TaskHandler) recordReviewDecision(ctx context.Context, task map[string]
 	}
 	record["resolved"], record["resolvedActor"], record["resolvedRole"] = true, "human:"+actor, "human"
 	record["decision"] = decision
+	if mxid != "" {
+		record["resolvedMatrixUserId"] = mxid
+	}
 	record["resolvedVia"], record["resolvedAt"] = "task_api", time.Now().UTC().Format(time.RFC3339Nano)
 	return nil
 }
@@ -169,10 +177,22 @@ func (h *TaskHandler) reconcileReviewCard(ctx context.Context, key string, body 
 			d.Event.TaskID != id || d.Event.SubmissionID != sub || d.Event.RoomID != room || d.Event.Recipient != leader.Status.MatrixUserID {
 			return false
 		}
-		if h.reviewRequester(ctx, team, requester) == "" {
+		var recipients []string
+		identity := []string{room, id, sub}
+		if coordinatorTask(main) {
+			a, err := hnd.mainAudience(ctx, main)
+			recipients = a.recipients()
+			if err != nil || len(recipients) == 0 {
+				return false
+			}
+		} else {
+			// Preserve already-issued transaction IDs for legacy tasks.
+			identity = append(identity, requester)
+		}
+		if !coordinatorTask(main) && h.reviewRequester(ctx, team, requester) == "" {
 			return false
 		}
-		c = &taskReviewCard{Format: "task_review", RequestID: "task-review-v1:" + canonicalNativeHash([]string{room, id, sub, requester})[:32], Submission: sub, Room: room, Leader: leader.Name, Agent: leader.Status.MatrixUserID, Requester: requester}
+		c = &taskReviewCard{Format: "task_review", Recipients: recipients, RequestID: "task-review-v1:" + canonicalNativeHash(identity)[:32], Submission: sub, Room: room, Leader: leader.Name, Agent: leader.Status.MatrixUserID, Requester: requester}
 		c.EventID, err = hnd.sendMatrixContent(ctx, "worker", c.Leader, c.Room, c.RequestID+"-node", c.content(task, "pending"), false)
 		if err != nil {
 			return false

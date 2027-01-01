@@ -11,6 +11,14 @@ GET /api/v1/tasks/{id}/traces?team=alpha
 
 先查列表和详情，核对主任务、执行步骤和依赖。文件接口列出任务声明的产物。追踪接口使用主任务标识，查询主任务及执行节点的调用记录。命令行可用 `agt get tasks --team alpha -o json` 和 `agt tracing task <main-task-id> --team alpha`。
 
+## 协调用户发起的任务
+
+仅当团队原始 `spec.humanMembers` 显式包含 `role: coordinator` 且 Human 身份有效时，用户才能在本队团队房间请 Leader 建单。空角色、普通成员和仅通过 `accessibleTeams` 加入的用户没有此授权。升级前请核实历史数据中已写入的协调角色。
+
+发起人可只读跟进本人任务、节点和结果。主任务的 `requester` 和 `task_origin.requester` 均为原消息发送者的 Matrix ID，`assigned_to` 仍为 Leader。Manager 转交和私聊沿用原规则。
+
+发起协调用户和本队现任管理员共用一张审批卡。名单取自 `m.mentions.user_ids`，仅表示发卡时的收件人。首次成功写入的决定生效，同决定重试保留原审批人，反向决定或旧提交返回 409。撤权后审批返回 403，另一方仍可操作。两人都失去资格时审批暂停。房间成员按后台扫描异步更新，已同步到客户端的历史消息无法收回。
+
 ## 持续跟进与升级
 
 使用 [Persist](../../design/task-persist.zh-CN.md) 跟进同一个目标。可按用户要求设置截止时间和 Token 预算。关闭跟进时保留任务。

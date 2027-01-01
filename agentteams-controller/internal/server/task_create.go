@@ -188,6 +188,10 @@ func (h *TaskHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	directLeader := caller.Role == authpkg.RoleTeamLeader
 	if directLeader {
 		event, err = h.coordination.resolve(r.Context(), event, caller)
+		if err == nil && resolved.coordinatorSource != event.coordinatorSource {
+			writeError(w, 403, "task source authorization changed")
+			return
+		}
 		if err == nil {
 			err = h.coordination.registerHandoffTasks(r.Context(), event)
 		}

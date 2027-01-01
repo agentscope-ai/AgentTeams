@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"sync"
+
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 )
 
 // An explicit empty list disables discovery. Absent hints leave it to the client.
@@ -86,6 +88,9 @@ func (h *TaskHandler) listMainTasks(ctx context.Context, prefixes []string, acce
 		for id, main := range records {
 			history := main["task_kind"] == historicalTaskKind
 			if !history && coordinationString(main, "task_kind") != "main" {
+				continue
+			}
+			if caller := authpkg.CallerFromContext(ctx); taskHumanCaller(caller) && !h.humanTaskAccess(ctx, caller, main, false) {
 				continue
 			}
 			add := func(record map[string]any, parent string) {

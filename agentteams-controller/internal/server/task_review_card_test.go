@@ -1,26 +1,52 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
-	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
-	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func TestReviewCardBackfillAndDecision(t *testing.T) {
 	for _, outcome := range []string{"completed", "failed"} {
-		t.Run(outcome, func(t *testing.T) { checkReviewDecision(t, outcome) })
+		t.Run(outcome, func(t *testing.T) { checkReviewDecision(t, outcome, false) })
 	}
 }
 
-func checkReviewDecision(t *testing.T, outcome string) {
+// Force two handlers to read the same ETag. The other decision commits
+// between this handler's read and conditional write, without timing sleeps.
+type competingReviewStore struct {
+	*ossfake.Memory
+	beforeWrite func()
+}
+
+func (s *competingReviewStore) PutObjectIfMatchStrict(ctx context.Context, key string, data []byte, etag string) error {
+	if run := s.beforeWrite; run != nil {
+		s.beforeWrite = nil
+		run()
+	}
+	return s.Memory.PutObjectIfMatchStrict(ctx, key, data, etag)
+}
+
+func TestSharedCoordinatorReview(t *testing.T) {
+	checkReviewDecision(t, "completed", true)
+}
+
+func checkReviewDecision(t *testing.T, outcome string, shared bool) {
 	for _, decision := range []string{"approved", "rejected"} {
 		t.Run(decision, func(t *testing.T) {
-			h, store, leader, _ := taskPlanFixture(t)
+			h, store, leader, planMatrix := taskPlanFixture(t)
+			if shared {
+				h.coordination.deps.MatrixClient = &revocationMatrix{leaderIntakeMatrix: &leaderIntakeMatrix{planMatrix}}
+			}
 			ctx := t.Context()
 			plan := planRequest()
 			plan.Nodes = plan.Nodes[:1]
@@ -34,6 +60,24 @@ func checkReviewDecision(t *testing.T, outcome string) {
 			const mainKey = "teams/alpha/shared/tasks/main/meta.json"
 			main, _ := h.coordination.read(ctx, mainKey)
 			main["task_origin"] = map[string]any{"requester": "@alice:test"}
+			if shared {
+				var team v1beta1.Team
+				if err := h.client.Get(ctx, client.ObjectKey{Namespace: "default", Name: "alpha"}, &team); err != nil {
+					t.Fatal(err)
+				}
+				team.Spec.Admin = &v1beta1.TeamAdminSpec{Name: "alice"}
+				team.Spec.HumanMembers = []v1beta1.TeamMemberSpec{{Name: "bob", Role: "coordinator"}}
+				if err := h.client.Update(ctx, &team); err != nil {
+					t.Fatal(err)
+				}
+				bob := coordinatorHuman("bob")
+				if err := h.client.Create(ctx, &bob); err != nil {
+					t.Fatal(err)
+				}
+				main["requester"], main["source_room_id"] = "@bob:test", "!team:test"
+				main["task_origin"] = map[string]any{"authorization": "team_coordinator", "requester": "@bob:test",
+					"room_id": "!team:test", "event_id": "$source", "leader_name": "lead-cr", "dispatch_agent": "lead-cr"}
+			}
 			putTask(store, mainKey, main)
 			human := &v1beta1.Human{}
 			human.Name, human.Namespace = "alice", "default"
@@ -83,6 +127,12 @@ func checkReviewDecision(t *testing.T, outcome string) {
 				if card["context_id"] != sub || card["reply_format"] != "task_review" || card["task_id"] != id || card["runtime"] != "task" {
 					t.Error("wrong card scope")
 				}
+				if shared {
+					ids, _ := coordinationMap(content, "m.mentions")["user_ids"].([]any)
+					if len(ids) != 2 || ids[0] != "@bob:test" || ids[1] != "@alice:test" {
+						t.Error("missing shared Matrix audience")
+					}
+				}
 				state := coordinationString(card, "status")
 				if state != "pending" && failReceipt {
 					failReceipt = false
@@ -128,12 +178,53 @@ func checkReviewDecision(t *testing.T, outcome string) {
 			decide(alice, decision, c.RequestID, "$other", sub, 409)
 			decide(alice, decision, c.RequestID, c.EventID, "old", 409)
 			decide(alice, "", c.RequestID, c.EventID, sub, 400)
-			decide(alice, decision, c.RequestID, c.EventID, sub, 202)
-			delivered := read().EventID
-			decide(alice, decision, c.RequestID, c.EventID, sub, 202)
+			firstActor, secondActor := alice, alice
+			if shared {
+				bob := &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "bob", MatrixUserID: "@bob:test", Teams: []string{"alpha"}}
+				if decision == "approved" {
+					firstActor = bob
+				} else {
+					secondActor = bob
+				}
+			}
 			opposite := map[string]string{"approved": "rejected", "rejected": "approved"}[decision]
-			decide(alice, opposite, c.RequestID, c.EventID, sub, 409)
+			if shared {
+				competing := &competingReviewStore{Memory: store, beforeWrite: func() {
+					decide(firstActor, decision, c.RequestID, c.EventID, sub, 202)
+				}}
+				h.oss = competing
+				decide(secondActor, opposite, c.RequestID, c.EventID, sub, 409)
+				h.oss = store
+				if competing.beforeWrite != nil {
+					t.Fatal("did not reach conditional write")
+				}
+			} else {
+				decide(firstActor, decision, c.RequestID, c.EventID, sub, 202)
+			}
+			delivered := read().EventID
+			decide(secondActor, decision, c.RequestID, c.EventID, sub, 202)
+			decide(secondActor, opposite, c.RequestID, c.EventID, sub, 409)
+			if shared {
+				var team v1beta1.Team
+				if err := h.client.Get(ctx, client.ObjectKey{Namespace: "default", Name: "alpha"}, &team); err != nil {
+					t.Fatal(err)
+				}
+				if firstActor.Username == "alice" {
+					team.Spec.Admin = nil
+				} else {
+					team.Spec.HumanMembers = nil
+				}
+				if err := h.client.Update(ctx, &team); err != nil {
+					t.Fatal(err)
+				}
+				decide(firstActor, decision, c.RequestID, c.EventID, sub, 403)
+				decide(secondActor, decision, c.RequestID, c.EventID, sub, 202)
+			}
 			node, _ := h.coordination.read(ctx, key)
+			record, err := ensureReviewRequest(node)
+			if err != nil || record["resolvedActor"] != "human:"+firstActor.Username || record["resolvedMatrixUserId"] != firstActor.MatrixUserID {
+				t.Fatal("the first actor was overwritten")
+			}
 			delete(node, "task_notifications")
 			if humanReviewState(node) != decision {
 				t.Fatal("decision must survive missing notifications")

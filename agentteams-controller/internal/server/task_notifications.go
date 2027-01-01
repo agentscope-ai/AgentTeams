@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,20 +15,25 @@ import (
 )
 
 type taskNotificationIntent struct {
-	ProgressEvidence  string            `json:"progress_evidence,omitempty"`
-	ReadyAt           string            `json:"ready_at,omitempty"`
-	CheckedGeneration uint64            `json:"checked_generation,omitempty"`
-	CheckedReply      string            `json:"checked_reply,omitempty"`
-	ReviewCard        *taskReviewCard   `json:"review_card,omitempty"`
-	Event             coordinationEvent `json:"event"`
-	ActorRole         string            `json:"actor_role"`
-	ActorName         string            `json:"actor_name"`
-	Team              string            `json:"team"`
-	Status            string            `json:"status"`
-	EventID           string            `json:"event_id,omitempty"`
-	Recipient         string            `json:"recipient,omitempty"`
-	Error             string            `json:"error,omitempty"`
-	UpdatedAt         string            `json:"updated_at,omitempty"`
+	EvidenceResults    []string          `json:"evidence_results,omitempty"`
+	EvidenceStep       string            `json:"evidence_step,omitempty"`
+	EvidenceSubmission string            `json:"evidence_submission,omitempty"`
+	AdmissionStep      string            `json:"admission_step,omitempty"`
+	RetryOf            string            `json:"retry_of,omitempty"`
+	ProgressEvidence   string            `json:"progress_evidence,omitempty"`
+	ReadyAt            string            `json:"ready_at,omitempty"`
+	CheckedGeneration  uint64            `json:"checked_generation,omitempty"`
+	CheckedReply       string            `json:"checked_reply,omitempty"`
+	ReviewCard         *taskReviewCard   `json:"review_card,omitempty"`
+	Event              coordinationEvent `json:"event"`
+	ActorRole          string            `json:"actor_role"`
+	ActorName          string            `json:"actor_name"`
+	Team               string            `json:"team"`
+	Status             string            `json:"status"`
+	EventID            string            `json:"event_id,omitempty"`
+	Recipient          string            `json:"recipient,omitempty"`
+	Error              string            `json:"error,omitempty"`
+	UpdatedAt          string            `json:"updated_at,omitempty"`
 }
 
 type taskNotificationStatus struct {
@@ -128,6 +134,22 @@ func (h *TaskHandler) flushTaskNotification(ctx context.Context, key, kind strin
 				return taskNotificationStatus{Status: "pending", Error: "assignment task room unavailable"}
 			}
 			if err := h.coordination.ensureTaskPlanWorkerInRoom(ctx, main, plan, coordinationString(execution, "assigned_to")); err != nil {
+				if execution["status"] == "prepared" && intent.Status == "pending" {
+					if intent.Error != roomAdmissionError || intent.UpdatedAt == "" {
+						intent.Error = roomAdmissionError
+						intent.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+						intents[kind] = intent
+						task["task_notifications"], _ = json.Marshal(intents)
+						next, _ := json.Marshal(task)
+						if strict, ok := h.oss.(conditionalWriter); ok {
+							_ = strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body))
+						}
+					} else if progressDue(intent.UpdatedAt, time.Now(), followupGrace) {
+						if raw, err := h.oss.GetObject(ctx, mainKey); err == nil {
+							h.inspectPlan(ctx, mainKey, raw, time.Now(), intent.Event.TaskID)
+						}
+					}
+				}
 				return taskNotificationStatus{Status: "pending", Error: err.Error()}
 			}
 		}
@@ -163,6 +185,15 @@ func (h *TaskHandler) flushTaskNotification(ctx context.Context, key, kind strin
 		}
 		caller := &authpkg.CallerIdentity{Role: intent.ActorRole, Username: intent.ActorName, Team: intent.Team}
 		var admitted coordinationAdmission
+		if strings.HasPrefix(kind, followupPrefix) {
+			var main map[string]any
+			if json.Unmarshal(body, &main) != nil || !currentInspection(main, kind) {
+				if result := supersede(); result != nil {
+					return *result
+				}
+				continue
+			}
+		}
 		if strings.HasPrefix(kind, "blocker-check-") {
 			var main map[string]any
 			if json.Unmarshal(body, &main) != nil {
@@ -206,6 +237,7 @@ func (h *TaskHandler) flushTaskNotification(ctx context.Context, key, kind strin
 			return taskNotificationStatus{Status: "pending", Error: "native notification not admitted"}
 		}
 		result := taskNotificationStatus{Status: "queued", EventID: admitted.EventID, Recipient: admitted.Recipient}
+		intent.Error = ""
 		intent.Status, intent.EventID, intent.Recipient = "queued", admitted.EventID, admitted.Recipient
 		if kind == "assigned" {
 			intent.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -359,6 +391,9 @@ func (h *TaskHandler) recoverTaskNotifications(ctx context.Context) {
 					active[key] = true
 				}
 				if len(task["task_plan"]) > 0 {
+					if len(task["persist"]) == 0 && (string(task["status"]) == `"in_progress"` || string(task["status"]) == `"assigned"`) && (bytes.Contains(task["tasks"], []byte(`"blocked"`)) || (bytes.Contains(task["tasks"], []byte(`"r1"`)) && bytes.Contains(task["tasks"], []byte(`"completed"`)))) {
+						h.recoverLeaderFollowup(ctx, key, body, time.Now())
+					}
 					plans[key] = struct{}{}
 				}
 				if len(task["task_handoff"]) > 0 {

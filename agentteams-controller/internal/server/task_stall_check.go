@@ -16,7 +16,7 @@ const stallCheckKind = "execution-check"
 const executionQuietWindow = 10 * time.Minute
 
 // Inspect quiet executions independently of reminders. Ask for inspection
-// once per active generation. Never revoke a lease or infer completion here.
+// once per quiet interval. Never revoke a lease or infer completion here.
 // False keeps a changing or not-yet-due snapshot out of the settled cache.
 func (h *TaskHandler) checkStalledExecution(ctx context.Context, key string, body []byte, task map[string]json.RawMessage, intents map[string]taskNotificationIntent, now time.Time) bool {
 	preparing := string(task["status"]) == `"assigned"`
@@ -36,8 +36,15 @@ func (h *TaskHandler) checkStalledExecution(ctx context.Context, key string, bod
 	}
 	if !unclaimed && (json.Unmarshal(task["execution"], &run) != nil ||
 		run.Generation == 0 || (run.State != "active" && run.State != "needs_verification") || run.Verification != nil ||
-		(preparing && run.ClaimedAt == "") || intents[stallCheckKind].CheckedGeneration >= run.Generation) {
+		(preparing && run.ClaimedAt == "")) {
 		return true
+	}
+	if prior := intents[stallCheckKind]; !unclaimed && prior.CheckedGeneration >= run.Generation {
+		checked, err := time.Parse(time.RFC3339Nano, prior.UpdatedAt)
+		at, parseErr := time.Parse(time.RFC3339Nano, run.progressAt())
+		if prior.CheckedGeneration > run.Generation || err != nil || parseErr != nil || !at.After(checked) {
+			return true
+		}
 	}
 	session := coordinationString(child, "session_state")
 	if strings.HasPrefix(session, "waiting") || session == "paused" {
@@ -56,8 +63,7 @@ func (h *TaskHandler) checkStalledExecution(ctx context.Context, key string, bod
 	}
 	cutoff := now.Add(-executionQuietWindow)
 	quiet := func(s string) bool {
-		t, err := time.Parse(time.RFC3339Nano, s)
-		return err == nil && !t.IsZero() && !t.After(cutoff)
+		return progressDue(s, now, executionQuietWindow)
 	}
 	room := coordinationString(child, "room_id")
 	runID := fmt.Sprintf("task:%s:%s:%d", assigned.Team, ev.TaskID, run.Generation)
@@ -82,7 +88,7 @@ func (h *TaskHandler) checkStalledExecution(ctx context.Context, key string, bod
 		if cp.Result != nil || cp.Delivery != "" || cp.ReplyEvent != "" || (unresolvedOperation(cp) && run.State != "needs_verification") {
 			return true
 		}
-		if hint == "" && !quiet(cp.SavedAt) {
+		if hint == "" && !quiet(run.progressAt()) {
 			return false
 		}
 	}
@@ -144,8 +150,9 @@ func (h *TaskHandler) checkStalledExecution(ctx context.Context, key string, bod
 		}
 		reason = "执行中断。"
 		evidence = "当前执行已报告失败，请检查失败记录。"
-	} else if active {
-		return false
+	}
+	if active && hint == "" {
+		evidence = "工具仍活跃，但未发现结果变化。请核对作业进度，不要中断或重派。"
 	}
 	current, err := h.oss.GetObject(ctx, key)
 	if err != nil || !bytes.Equal(current, body) {
@@ -153,6 +160,9 @@ func (h *TaskHandler) checkStalledExecution(ctx context.Context, key string, bod
 	}
 	guidance := "确认旧执行已结束、依赖已恢复且可安全重试后，仅对该节点使用 agt task retry-execution。"
 	phase := fmt.Sprintf("第 %d 代", run.Generation)
+	if active && hint == "" {
+		guidance = "工具活跃不能证明业务进度。只核对已有作业和产物，禁止重派或中断。"
+	}
 	if unclaimed {
 		phase = "尚未认领，"
 		guidance = "请核对分派通知和 Worker 可用性，勿重复派发。"
@@ -166,6 +176,9 @@ func (h *TaskHandler) checkStalledExecution(ctx context.Context, key string, bod
 		"body": fmt.Sprintf("%s 执行节点 %s %s%s%s 请核对当前代次、工具进程、审批和副作用。正常运行则等待，勿重复催办。%s", event.Actor, event.TaskID, phase, reason, evidence, guidance),
 	}
 	txn := fmt.Sprintf("%s-%s-%d", stallCheckKind, event.ID, run.Generation)
+	if run.Checkpoint != nil {
+		txn += "-" + canonicalNativeHash(run.progressAt())[:16]
+	}
 	id, err := h.coordination.sendMatrixContent(ctx, authpkg.RoleWorker, event.RecipientName, room, txn, content, false)
 	if err != nil || id == "" {
 		return false

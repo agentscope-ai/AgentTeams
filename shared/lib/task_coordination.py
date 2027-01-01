@@ -6,6 +6,7 @@ projection: use the authenticated receipt's input, never the untrusted body.
 from __future__ import annotations
 
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -206,6 +207,83 @@ def notification(content, room, sender, own, *, fetch=controller_json, event_id=
                 raise IgnoredNotification("plan is not ready to close")
         elif kind == "task_persist":
             plan = verified_get("tasks/" + urllib.parse.quote(canonical["main_task_id"], safe="") + "/meta")
+            delivery = canonical.get("delivery_id") or ""
+            if delivery.startswith("followup-"):
+                intent = (plan.get("task_notifications") or {}).get(delivery) or {}
+                target = next((n for n in plan.get("tasks", []) if n.get("status") == "blocked"
+                               and n.get("review_id") and "followup-" + n["review_id"] == delivery), None)
+                proposal = intent.get("evidence_step")
+                if proposal:
+                    submission = intent.get("evidence_submission")
+                    results = {n["task_id"]: n["submission_id"] for n in plan.get("tasks", [])
+                               if n.get("status") == "completed" and n.get("submission_id")}
+                    snapshot = json.dumps(["reports", proposal, submission, results], sort_keys=True, separators=(",", ":"))
+                    if not results or delivery != "followup-evidence-" + hashlib.sha256(snapshot.encode()).hexdigest()[:32]:
+                        raise IgnoredNotification("evidence snapshot changed")
+                    target = next((n for n in plan["tasks"] if n.get("task_id") == proposal
+                                   and n.get("decision_class") == "r1" and n.get("status") in {"in_progress", "submitted"}), None)
+                admission = intent.get("admission_step")
+                if admission:
+                    target = next((n for n in plan.get("tasks", []) if n.get("status") == "planned"
+                                   and n.get("task_id") == admission), None)
+                allowed = {"planned", "assigned", "in_progress"} if admission else {"assigned", "in_progress"}
+                if (receipt.get("protocol") != "task/v1" or sender != own or plan.get("room_id") != room
+                        or plan.get("task_id") != canonical["main_task_id"] or plan.get("task_kind") != "main"
+                        or plan.get("status") not in allowed or plan.get("task_cancellation")
+                        or plan.get("decision_status") not in {None, "", "open"} or (not admission and plan.get("persist") is not None)
+                        or intent.get("status") not in {"pending", "queued"}
+                        or (intent.get("event") or {}).get("delivery_id") != delivery
+                        or intent.get("event_id") not in {None, "", identity} or not target):
+                    raise IgnoredNotification("blocker follow-up superseded")
+                private = dict(packet["channel_meta"], private_inspection=True)
+                if proposal:
+                    child = verified_get("tasks/" + urllib.parse.quote(proposal, safe="") + "/meta")
+                    if (child.get("status") != "submitted" or child.get("task_id") != proposal
+                            or child.get("main_task_id") != plan["task_id"] or child.get("room_id") != room
+                            or child.get("task_plan_id") != (plan.get("task_plan") or {}).get("id")
+                            or child.get("task_cancellation") or child.get("submission_id") != submission
+                            or not any(a.get("kind") == "approval" and a.get("submissionId") == submission
+                                       and not a.get("resolved") for a in child.get("attention", []))):
+                        raise IgnoredNotification("proposal superseded")
+                    reports = intent.get("evidence_results")
+                    if not reports or not all(key in results for key in reports):
+                        raise IgnoredNotification("new reports unavailable")
+                    private["teamharness_coordination"] = dict(canonical, evidence_step=proposal,
+                                                                evidence_submission=submission, evidence_results=reports)
+                    text = (
+                        f"Privately reassess main task {plan['task_id']}. Proposal taskId={proposal} "
+                        f"submissionId={submission} predates completed reports with taskIds {', '.join(reports)}. "
+                        "Use only the native task tool. Get the main task, this proposal and each listed report "
+                        "by taskId. Read relevant artifacts via files_read. Never search local sessions or use shell. "
+                        "Compare the latest evidence and baselines with the original request and proposal. "
+                        "Decide whether the proposal is still accurate and sufficient for approval. "
+                        "If it omits required proof, relies on an outdated baseline or needs correction, "
+                        "return the current pending proposal to its owner now via action=reject with the exact taskId, "
+                        "submissionId, evidence in note and replacementSpec including report findings, references "
+                        "and updated requirements. Keep the original step. Verify the assignment receipt. "
+                        "For an affected accepted result use rework with its current submissionId, spec and note. "
+                        "Preserve independent work and require fresh Human approval of revisions. Do not approve, "
+                        "start implementation or change monitoring. If unchanged return NO_REPLY. "
+                        "Use PUBLIC_REPLY on its own first line only for a new actionable update.")
+                    return {"text": text, "session_id": packet["session_id"], "meta": private}
+                if admission:
+                    child = verified_get("tasks/" + urllib.parse.quote(admission, safe="") + "/meta")
+                    assignment = (child.get("task_notifications") or {}).get("assigned") or {}
+                    if (child.get("status") != "prepared" or child.get("task_id") != admission
+                            or child.get("main_task_id") != plan["task_id"] or child.get("room_id") != room
+                            or not child.get("notifyTxn") or child.get("task_plan_id") != (plan.get("task_plan") or {}).get("id")
+                            or assignment.get("status") != "pending" or child.get("task_cancellation")):
+                        raise IgnoredNotification("room admission already changed")
+                    private["teamharness_coordination"] = dict(canonical, admission_step=admission)
+                    return {"text": "Privately inspect the pending Worker room join. Do not redispatch. "
+                            "Return NO_REPLY unless new intervention is needed.", "session_id": packet["session_id"], "meta": private}
+                private["teamharness_coordination"] = dict(canonical, blocked_step=target["task_id"])
+                return {"text": "Private follow-up for blocked step " + target["task_id"] +
+                        ". Check the actual plan and review. Coordinate only authorized missing work. "
+                        "Never bypass a decision or repeat uncertain effects. Do not enable monitoring. "
+                        "Return NO_REPLY for unchanged state. Use PUBLIC_REPLY on its own first line only "
+                        "for a new decision or actionable change.",
+                        "session_id": packet["session_id"], "meta": private}
             watch = plan.get("persist") or {}
             deadline = watch.get("deadline")
             if (watch.get("state") in {"budget_reached", "usage_unavailable", "expired"}

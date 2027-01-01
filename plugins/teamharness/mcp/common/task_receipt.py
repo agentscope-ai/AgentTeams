@@ -334,6 +334,8 @@ def review_receipt(result: object, task_id: str, submission_id: str, action: str
         if accepted or not isinstance(replacement, str) or not _ID.fullmatch(replacement) or replacement == task_id:
             return None
         fact += f" Task system saved correction requirements for replacement execution {replacement}; the rejected attempt remains terminal."
+    if state == "blocked" and not replacement and dispatch_key is None:
+        fact += " No follow-up assignment confirmed. A review note does not dispatch work."
     identity = json.dumps([action, task_id, submission_id, review["id"], projection, notice_key, dispatch_key, replacement], separators=(",", ":"))
     return identity, (f"[Task system receipt]\nTask system saved your {'acceptance' if accepted else 'rejection'} of "
                       f"candidate {submission_id} for task {task_id}; execution is {state}. {fact} "

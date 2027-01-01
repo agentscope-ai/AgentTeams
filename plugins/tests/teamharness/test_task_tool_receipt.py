@@ -293,3 +293,17 @@ def test_model_context_check_reports_only_binding_metadata():
     unavailable = public.input_context_check(messages, "current public contract", sources,
                                              roster_context=roster, tools=[plan])
     assert unavailable["managerRosterPresent"] is False and unavailable["taskCreateAvailable"] is False
+
+
+def test_blocked_note_does_not_imply_assignment():
+    public = module()
+    result = {"task": {"id": "old", "submissionId": "s1", "status": "blocked"},
+              "review": {"id": "r1", "submissionId": "s1", "accepted": False, "status": "blocked",
+                         "note": "I will ask a colleague to supply the missing input"},
+              "mainProjection": "applied"}
+    def receipt():
+        return public.review_receipt(result, "old", "s1", "reject")[1]
+    assert "No follow-up assignment confirmed" in receipt()
+    result["replacementTaskId"] = "new"
+    assert "No follow-up assignment confirmed" not in receipt()
+    assert "replacement execution new" in receipt()

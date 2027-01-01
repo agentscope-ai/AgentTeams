@@ -236,6 +236,9 @@ func (h *TaskHandler) ReviewTask(accepted bool) http.HandlerFunc {
 			}
 			task["review"] = map[string]any{"verdict": verdict, "reviewer": review.Actor, "note": review.Note, "submission_id": review.SubmissionID, "review_id": review.ID}
 			task["reviewed_at"] = time.Now().UTC().Format(time.RFC3339)
+			if !accepted {
+				supersedeApproval(task)
+			}
 			appendTaskOperationHistory(task, previousStatus, status, "review_task", review.Actor)
 			next, _ := json.Marshal(task)
 			strict, supported := h.oss.(conditionalWriter)

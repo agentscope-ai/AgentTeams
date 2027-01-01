@@ -253,6 +253,9 @@ def test_recovery_review_does_not_treat_missing_artifacts_as_failed_work():
     prepared = context.prepare("task_submitted", event, {"task": task})
     assert prepared["review"] == ("t1", "s1")
     assert "prior receipt" in prepared["fact"]
+    assert "assigns nobody" in prepared["fact"]
+    assert "replacementSpec and replacementNodes in this same reject" in prepared["fact"]
+    assert "dependsOn=[]" in prepared["fact"]
     assert "include replacementSpec now" in prepared["fact"]
     assert "omit replacementSpec" in prepared["fact"]
     task["humanApproval"] = "rejected"
@@ -640,3 +643,23 @@ def test_dispatch_probe_never_delegates_external_inspection():
     assert "NO_REPLY" in prepared["fact"] and "Do not delegate polling" in prepared["fact"]
     stalled = scheduled_check([dict(taskId="qa", status="assigned")], details={"stalled": True})
     assert stalled["context"]["persistCheck"]["inspectExecution"] == ["qa"]
+
+
+def test_ordinary_followup_has_no_persist_turn():
+    event = {"main_task_id": "main", "delivery_id": "followup-r", "blocked_step": "leaf"}
+    task = {"id": "main", "kind": "main", "status": "in_progress", "nodes": [{"taskId": "leaf", "status": "blocked"}]}
+    result = context.prepare("task_persist", event, {"task": task})
+    assert "persistTurn" not in result and "replacementNodes" in result["fact"]
+    task["nodes"][0]["status"] = "completed"
+    with pytest.raises(ValueError):
+        context.prepare("task_persist", event, {"task": task})
+
+
+def test_new_evidence_leaves_decision_to_leader():
+    event = dict(main_task_id="main", delivery_id="followup-evidence-test", evidence_step="proposal", evidence_submission="v2")
+    task = dict(id="main", kind="main", status="in_progress")
+    result = context.prepare("task_persist", event, {"task": task})
+    assert "replacementSpec" in result["fact"] and "rework" in result["fact"] and "persistTurn" not in result
+    task["status"] = "completed"
+    with pytest.raises(ValueError):
+        context.prepare("task_persist", event, {"task": task})

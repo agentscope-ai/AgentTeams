@@ -226,6 +226,21 @@ func taskAttentionRows(raw map[string]any, team, taskID string, now time.Time) [
 			RoomID:      roomID,
 			URL:         "/tasks/" + taskID,
 		}
+		if sub := str(m["submissionId"]); row.Kind == "approval" && sub != "" && sub == str(raw["submission_id"]) {
+			// Older executions retired the Matrix card but left the inbox entry open.
+			review := coordinationMap(raw, "task_review")
+			if !row.Resolved && raw["status"] == "revision" && review["submissionId"] == sub && review["accepted"] == false {
+				row.Resolved, row.Overdue = true, false
+				row.ResolvedVia, row.ResolvedAt = optionalString("superseded"), optionalString(raw["reviewed_at"])
+			}
+			card := coordinationMap(coordinationMap(coordinationMap(raw, "task_notifications"), "submitted"), "review_card")
+			if row.EventID == nil && roomID != "" && card["room_id"] == roomID && card["submission_id"] == sub {
+				row.EventID = optionalString(card["event_id"])
+			}
+			if title := str(raw["title"]); title != "" && row.Question == reviewApprovalQuestion {
+				row.Question = "请确认是否允许队长验收「" + title + "」并继续后续步骤。"
+			}
+		}
 		rows = append(rows, row)
 	}
 	return rows

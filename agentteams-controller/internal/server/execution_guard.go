@@ -189,7 +189,7 @@ func stalledIssue(record map[string]any, run taskExecution) *executionIssue {
 			}
 		}
 		if run.Checkpoint != nil {
-			saved, err := time.Parse(time.RFC3339Nano, run.Checkpoint.SavedAt)
+			saved, err := time.Parse(time.RFC3339Nano, run.progressAt())
 			checked, _ := time.Parse(time.RFC3339Nano, notice.UpdatedAt)
 			if err == nil && saved.After(checked) {
 				return nil

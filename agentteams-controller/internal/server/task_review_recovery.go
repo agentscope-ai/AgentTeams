@@ -54,6 +54,8 @@ func submissionDecision(task map[string]any) string {
 	return ""
 }
 
+const reviewApprovalQuestion = "请确认是否允许队长验收这次提交并继续后续步骤。"
+
 // A managed approval is bound to one immutable submission. Older records may
 // also contain unrelated requests for input.
 func ensureReviewRequest(task map[string]any) (map[string]any, error) {
@@ -79,7 +81,7 @@ func ensureReviewRequest(task map[string]any) (map[string]any, error) {
 	}
 	record := map[string]any{"kind": "approval", "attempt": attempt, "submissionId": task["submission_id"],
 		"requestedAt": time.Now().UTC().Format(time.RFC3339Nano), "resolved": false,
-		"question": "请确认是否允许队长验收这次提交并继续后续步骤。"}
+		"question": reviewApprovalQuestion}
 	task["attention"] = append(records, record)
 	return record, nil
 }

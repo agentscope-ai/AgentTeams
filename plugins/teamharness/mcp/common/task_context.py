@@ -252,6 +252,49 @@ def prepare(kind, event, result):
     task = result.get("task") if isinstance(result, dict) else None
     if not isinstance(task, dict) or result.get("ok") is False:
         raise ValueError("task preparation unavailable")
+    if kind == "task_persist" and (event.get("delivery_id") or "").startswith("followup-"):
+        proposal = event.get("evidence_step")
+        if proposal:
+            submission = event.get("evidence_submission")
+            if (task.get("kind") != "main" or task.get("id") != event.get("main_task_id")
+                    or task.get("status") != "in_progress" or task.get("cancellation") or not submission):
+                raise ValueError("evidence review superseded")
+            return {"context": task, "fact": (
+                f"New results {event.get('evidence_results', [])} arrived after proposal {proposal} submission {submission}. "
+                "Use task get and files_read only for evidence. Read this execution and "
+                "the new completed reports. Compare them with the Human request. If this exact submission is still "
+                "pending and needs revision, use reject with its taskId, submissionId, evidence in note and "
+                "replacementSpec including the relevant findings and references for the original owner. "
+                "For an affected accepted step use rework with its current submissionId, spec and note. "
+                "Keep the same logical step and require fresh approval for a changed proposal. Never approve on "
+                "the Human's behalf. Do not restart unrelated work, create duplicate steps or enable monitoring. "
+                "Return NO_REPLY if unchanged. Use PUBLIC_REPLY on its own first line for actionable changes.")}
+        admission = event.get("admission_step")
+        if admission:
+            if (task.get("kind") != "main" or task.get("id") != event.get("main_task_id")
+                    or task.get("status") not in {"planned", "assigned", "in_progress", "blocked"}
+                    or task.get("cancellation") or not any(n.get("taskId") == admission and n.get("status") == "planned"
+                                                          for n in task.get("nodes", []))):
+                raise ValueError("room admission superseded")
+            return {"context": task, "fact": (
+                f"Check the Worker and Matrix room membership for step {admission}. The Worker cannot join. "
+                "The original dispatch retries automatically. Preserve assignments and approval gates. "
+                "Do not redispatch or change monitoring. Report the responsible Worker and missing access "
+                "only if intervention is necessary. Otherwise return NO_REPLY.")}
+        step = event.get("blocked_step")
+        if (not step or task.get("kind") != "main" or task.get("id") != event.get("main_task_id")
+                or task.get("status") not in {"assigned", "in_progress", "blocked"} or task.get("persist")
+                or task.get("cancellation") or not any(n.get("taskId") == step and n.get("status") == "blocked"
+                                                       for n in task.get("nodes", []))):
+            raise ValueError("blocker follow-up superseded")
+        return {"context": task, "fact": (
+            f"Privately inspect reviewed blocker {step} with task get. Compare the review note to the current "
+            "plan and dispatch receipts. A note alone does not assign work. Check available team capabilities. "
+            "If safe and still needed, continue the exact blocked submission with reject, its submissionId, "
+            "note and replacementSpec. When a teammate must supply an input, include replacementNodes for "
+            "the prerequisite and dependent retry together. Verify the receipt. Preserve existing work. "
+            "Do not duplicate assignments, retry unchanged failures, change monitoring, or cross approval gates. "
+            "Wait silently for pending human decisions or external inputs. Never claim an unverified dispatch.")}
     if kind == "task_persist":
         watch = task.get("persist") or {}
         if (task.get("id") != event.get("main_task_id") or task.get("kind") != "main"
@@ -341,9 +384,12 @@ def prepare(kind, event, result):
                           "For reassignment include note, replacementSpec and replacementNodes in the same call. ")
             return {"fact": f"{tools}Review blocker {task_id} using the Task tool. Check the report and available evidence. "
                     "Missing local files alone do not establish that a previous action failed. "
-                    "Use reject with a concrete note. Whenever independent work remains, include replacementSpec now for safe remaining work, "
-                    "such as verifying a prior receipt or collecting an existing result. If the blocker remains, "
-                    "if the only missing input is an exact named main attachment, use resumeInput to retry once when available. Otherwise omit replacementSpec and follow up when resolved. Preserve Human approval requirements.",
+                    "Reject with evidence in note. A note alone parks the step and assigns nobody. "
+                    "For safe remaining work (e.g. verifying a prior receipt), include replacementSpec now. "
+                    "If a teammate can supply a missing prerequisite, include replacementSpec and replacementNodes in this same reject: "
+                    "authorized producer with dependsOn=[], then original work depending on that producer's local ID. "
+                    "Use resumeInput only to await one exact named main attachment. For an external blocker omit replacementSpec and state what is needed. "
+                    "Report dispatch only as confirmed by the receipt. Preserve Human approval requirements.",
                     "context": task, "review": (task_id, submission)}
         return {"fact": f"Review this exact candidate against its task spec. REVISION_NEEDED means the reviewed deliverable needs correction even when the Reviewer correctly found the defect: do not accept it as pipeline success. Locate the source of the defect. If an already accepted input is wrong, inspect the main Task and its versioned evidence. Use rework on the responsible accepted execution with taskId, submissionId, correction spec and evidence in note. This refreshes dependent work too. For a defect in the current pending candidate, use reject with correction requirements and, when needed, Developer fix then independent Reviewer recheck. Replacement entry dependsOn is [], inherited upstream inputs are automatic; dependencies may name only other replacementNodes IDs. This is a public snapshot, not a completed business review. Your review is inspection of the published evidence, not another test execution. Read missing report or artifact evidence once. For accept or reject, set taskId to {task_id} and give a concrete note. Omit submissionId in the native tool to use the prepared candidate. Recorded test results belong to the Worker; do not claim you ran them. Accepting this step releases its dependencies, not final acceptance of the whole request: do not wait for downstream QA that depends on this step. This is a decision-only phase: only common Task operations are available. Do not download files to assemble a test environment, repeat unchanged reads, execute or edit outputs, or seek batch execution, subagents or another workflow. If required proof is missing or inconsistent, reject with explicit replacementSpec instead of trying to execute checks yourself. Only if failed independent review needs a missing producer, provide replacementNodes containing Developer correction then independent Reviewer recheck; the task system dispatches the correction and dependencies.",
                 "context": task, "review": (task_id, submission)}

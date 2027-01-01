@@ -47,13 +47,13 @@ func workerDataInit(image string, mount corev1.VolumeMount) corev1.Container {
 	no, yes := false, true
 	return corev1.Container{Name: "init-worker-data", Image: image, ImagePullPolicy: corev1.PullIfNotPresent,
 		SecurityContext: &corev1.SecurityContext{RunAsUser: &root, RunAsNonRoot: &no, AllowPrivilegeEscalation: &no, ReadOnlyRootFilesystem: &yes},
-		Command: []string{"/bin/sh", "-ec", `cd /opt/agent-data
-for dir in tools cache projects; do
+		Command: []string{"/bin/sh", "-ec", fmt.Sprintf(`cd %s
+for dir in %s; do
   test ! -L "$dir"
   mkdir -p "$dir"
-  chown 10302:10302 "$dir"
+  chown %d:%d "$dir"
   chmod 0750 "$dir"
-done`}, VolumeMounts: []corev1.VolumeMount{mount}}
+done`, workerDataPath, strings.Join(workerDataDirs[:], " "), workerDataUID, workerDataUID)}, VolumeMounts: []corev1.VolumeMount{mount}}
 }
 
 func (k *K8sBackend) attachWorkerData(ctx context.Context, p *corev1.Pod, req CreateRequest) error {
@@ -126,10 +126,10 @@ func (k *K8sBackend) attachWorkerData(ctx context.Context, p *corev1.Pod, req Cr
 	p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: workerDataVolume, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: name}}})
 	p.Spec.InitContainers = append(p.Spec.InitContainers, workerDataInit(k.config.WorkerDataInitImage, mount))
 	c.VolumeMounts = append(c.VolumeMounts, mount)
-	defaults := workerCacheEnv()
+	existing := make(map[string]string)
 	for _, entry := range c.Env {
-		delete(defaults, entry.Name)
+		existing[entry.Name] = entry.Value
 	}
-	c.Env = append(c.Env, buildK8sEnvVars(defaults)...)
+	c.Env = append(c.Env, buildK8sEnvVars(workerCacheEnv(existing))...)
 	return nil
 }

@@ -130,10 +130,10 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 		return nil, fmt.Errorf("Qoder requires qoder-subscription and individual account login")
 	}
 	for _, mount := range req.Volumes {
-		if req.Runtime == RuntimeAntigravity {
+		if req.Runtime == RuntimeAntigravity || SupportsWorkerDataVolume(req.Runtime) && req.Labels[v1beta1.LabelWorker] != "" {
 			target := path.Clean(mount.ContainerPath)
-			if target == "/opt" || target == "/opt/agent-data" || strings.HasPrefix(target, "/opt/agent-data/") {
-				return nil, fmt.Errorf("reserved Antigravity data mount")
+			if target == "/" || target == "/opt" || target == workerDataPath || strings.HasPrefix(target, workerDataPath+"/") {
+				return nil, fmt.Errorf("reserved Worker data mount")
 			}
 		}
 		if strings.HasPrefix(mount.HostPath, "agentteams-native-") {
@@ -255,6 +255,7 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 		// Use the exact inspected image even if the local tag is updated concurrently.
 		req.Image = inspected.ID
 	}
+	prepareData := false
 	if SupportsWorkerDataVolume(req.Runtime) && req.Labels[v1beta1.LabelWorker] != "" {
 		volumeName := containerName + "-volume"
 		if req.Runtime == RuntimeAntigravity {
@@ -275,10 +276,9 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 			if req.Env == nil {
 				req.Env = make(map[string]string)
 			}
-			for key, value := range workerCacheEnv() {
-				if _, set := req.Env[key]; !set {
-					req.Env[key] = value
-				}
+			prepareData = true
+			for key, value := range workerCacheEnv(req.Env) {
+				req.Env[key] = value
 			}
 			if projectWorker {
 				req.Env["AGENTTEAMS_AGY_PROJECT_EXEC"] = "1"
@@ -313,6 +313,12 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 		containerID, err := d.doCreate(ctx, containerName, body, req.Labels[RuntimeHandoffLabel] == "")
 		if err != nil {
 			return nil, err
+		}
+		if prepareData {
+			if err := d.prepareWorkerData(ctx, containerID); err != nil {
+				_, _ = d.dockerInstanceRequest(ctx, http.MethodDelete, containerID, "?force=true")
+				return nil, fmt.Errorf("prepare Worker data directories: %w", err)
+			}
 		}
 		if req.AuthToken != "" && req.AuthTokenFile != "" {
 			if err := d.writeContainerFile(ctx, containerID, req.AuthTokenFile, req.AuthToken); err != nil {
@@ -547,8 +553,31 @@ func (d *DockerBackend) writeContainerFileWithMode(ctx context.Context, containe
 		return fmt.Errorf("close archive: %w", err)
 	}
 
-	u := fmt.Sprintf("http://localhost/containers/%s/archive?path=%s", url.PathEscape(containerName), url.QueryEscape(path.Dir(cleanPath)))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(archive.Bytes()))
+	return d.uploadArchive(ctx, containerName, path.Dir(cleanPath), archive.Bytes(), false)
+}
+
+// Prepare only the directory entries on the mounted volume before startup.
+// Never replace a non-directory or recursively change existing contents.
+func (d *DockerBackend) prepareWorkerData(ctx context.Context, id string) error {
+	var archive bytes.Buffer
+	tw := tar.NewWriter(&archive)
+	for _, dir := range workerDataDirs {
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: dir, Mode: 0750, Uid: workerDataUID, Gid: workerDataUID}); err != nil {
+			return err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	return d.uploadArchive(ctx, id, workerDataPath, archive.Bytes(), true)
+}
+
+func (d *DockerBackend) uploadArchive(ctx context.Context, containerName, dir string, data []byte, dirsOnly bool) error {
+	u := fmt.Sprintf("http://localhost/containers/%s/archive?path=%s", url.PathEscape(containerName), url.QueryEscape(dir))
+	if dirsOnly {
+		u += "&noOverwriteDirNonDir=1"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(data))
 	if err != nil {
 		return fmt.Errorf("build archive request: %w", err)
 	}

@@ -131,6 +131,10 @@ func (config langfuseQuery) readPages(ctx context.Context, resource string, para
 // readTraceObservations batches only already-authorized trace IDs. Every page
 // must succeed and every returned observation must remain inside that batch.
 func (config langfuseQuery) readTraceObservations(ctx context.Context, ids []string) (map[string][]map[string]any, error) {
+	return config.observationPages(ctx, ids, nil)
+}
+
+func (config langfuseQuery) observationPages(ctx context.Context, ids []string, types []string) (map[string][]map[string]any, error) {
 	batches := make([][]map[string]any, (len(ids)+99)/100)
 	group, ctx := errgroup.WithContext(ctx)
 	group.SetLimit(4)
@@ -141,8 +145,15 @@ func (config langfuseQuery) readTraceObservations(ctx context.Context, ids []str
 			for _, id := range batch {
 				allowed[id] = true
 			}
-			filter, _ := json.Marshal([]map[string]any{{"type": "stringOptions", "column": "traceId", "operator": "any of", "value": batch}})
-			rows, err := config.readPages(ctx, "observations", url.Values{"filter": {string(filter)}})
+			filters := []map[string]any{{"type": "stringOptions", "column": "traceId", "operator": "any of", "value": batch}}
+			params := url.Values{}
+			if len(types) > 0 {
+				filters = append(filters, map[string]any{"type": "stringOptions", "column": "type", "operator": "any of", "value": types})
+				params.Set("fields", "core,usage")
+			}
+			filter, _ := json.Marshal(filters)
+			params.Set("filter", string(filter))
+			rows, err := config.readPages(ctx, "observations", params)
 			if err != nil {
 				return err
 			}

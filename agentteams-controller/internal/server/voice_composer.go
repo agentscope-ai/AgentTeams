@@ -56,7 +56,7 @@ type voiceContext struct {
 
 func (input voiceInput) composerContext() *voiceContext {
 	c := input.Context
-	if input.Mode != "composer" || c == nil || c.Language != "zh" {
+	if (input.Mode != "composer" && input.Mode != "dictation") || c == nil || c.Language != "zh" {
 		return nil
 	}
 	clip := func(text string, limit int) string {

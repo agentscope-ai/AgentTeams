@@ -332,6 +332,10 @@ func (h *TaskHandler) langfuseConfiguration(ctx context.Context) (langfuseQuery,
 	if secret == nil {
 		return langfuseQuery{}, fmt.Errorf("configure observability using the Controller API")
 	}
+	return queryFromConfig(config)
+}
+
+func queryFromConfig(config map[string]any) (langfuseQuery, error) {
 	if config["backend"] != "langfuse" {
 		return langfuseQuery{}, fmt.Errorf("task tracing currently requires Langfuse")
 	}

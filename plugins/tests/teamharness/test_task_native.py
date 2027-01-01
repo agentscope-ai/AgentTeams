@@ -1112,3 +1112,21 @@ def test_room_feedback_exposes_accepted_producers_beyond_first_page(bridge):
     assert "acceptedResults" not in view["task"] and "_roomContinuation" not in view
     assert task["acceptedResults"][0]["candidate"]["summary"] == "old report"
     assert bridge.task_context.model_context({"task": task})["task"]["nextOffset"] < 27
+
+
+def test_feedback_rework_counts_frozen_inputs_and_live_consumers_once(bridge):
+    task = {"kind": "main", "nodes": [
+        {"id": "a", "taskId": "a", "submissionId": "sa", "status": "completed"},
+        {"id": "old-b", "taskId": "b", "acceptedInputIds": ["a"], "status": "completed"},
+        {"taskId": "c", "dependsOn": ["a"], "status": "completed"},
+        {"taskId": "qa", "dependsOn": ["b", "c"], "status": "in_progress"},
+        {"taskId": "ship", "dependsOn": ["qa"], "status": "planned"},
+        {"taskId": "parallel", "status": "in_progress"}],
+        "acceptedResults": [{"id": "b", "submissionId": "sb"}]}
+    view = bridge.task_context.model_context({"task": task, "_roomContinuation": True})
+    a, b, *rest = view["task"]["nodes"]
+    assert a["reworkDownstream"] == 4 and a["affectedActive"] == ["qa"]
+    assert b["reworkDownstream"] == 2 and b["affectedActive"] == ["qa"]
+    assert b["id"] == "old-b" and b["submissionId"] == "sb"
+    assert all("reworkDownstream" not in row for row in rest)
+    assert task["nodes"][0]["id"] == "a" and "affectedActive" not in task["nodes"][0]

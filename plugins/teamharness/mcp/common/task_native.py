@@ -282,7 +282,10 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
                 "For feedback on existing work, including a new failing path, identify the responsible producer. "
                 "Use get for its evidence and requirements. Rework its accepted taskId and submissionId with spec "
                 "and note. Dependent QA, review and publication rerun automatically. Reject a pending defect or "
-                "amend unfinished requirements. Append only genuinely new deliverables. Use the current specification, "
+                "amend unfinished requirements. reworkDownstream counts dependent steps, affectedActive lists live ones. "
+                "Reuse the latest matching producer. If concurrent work would be disrupted, wait for its receipt. "
+                "Append only genuinely new deliverables with explicit minimal acceptedInputIds ([] if independent). "
+                "Use the current specification, "
                 "execution index and submission IDs below. This snapshot is context, not a new assignment "
                 "or permission to repeat completed work. Do not reconstruct Task requirements from Matrix chat history."}
     if operation == "prepare_event":

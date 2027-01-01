@@ -329,8 +329,10 @@ and statuses. Preserve the main Task, approvals and completed work.
   Use fresh local IDs and
   local dependencies only. Only here can each node select completed execution IDs
   in `acceptedInputIds` for frozen inputs. `[]` selects none. Omission inherits
-  all on entries and none elsewhere. These inputs add no edges. Rework makes
-  consumers wait for replacements. Resume withdrawals only by Human instruction.
+  all on entries and none elsewhere. Select only the results you actually need.
+  Frozen inputs do not delay initial dispatch, but rework reruns their consumers.
+  In the compact index, reworkDownstream counts all downstream executions once.
+  Check affectedActive for in-flight work before triggering a replay. Resume withdrawals only by Human instruction.
 - Before reassigning or closing, compare blockers with current requirements,
   dependencies and actual outputs. With documented coverage, amend the reviewed
   blocker with `resolvedBy` pointing to its completed continuation. For unresolved

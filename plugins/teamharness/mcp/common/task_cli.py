@@ -116,7 +116,7 @@ TASK_SCHEMA["inputSchema"]["properties"]["replacementNodes"] = {
 
 TASK_SCHEMA["inputSchema"]["properties"]["replacementNodes"]["items"]["properties"]["acceptedInputIds"] = {
     "type": "array", "items": {"type": "string"}, "uniqueItems": True, "maxItems": 50,
-    "description": "Main Task amend only. Read-only completed execution IDs from this Task. [] selects none. Omission inherits all on entries only.",
+    "description": "Main Task amend only. List just the completed execution IDs needed as inputs. Use [] for independent work. Omission on entry nodes consumes ALL completed results and couples their future rework to this chain.",
 }
 
 

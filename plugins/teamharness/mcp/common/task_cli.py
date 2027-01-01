@@ -186,7 +186,7 @@ def schema(role: str) -> dict:
     elif role == "leader":
         result["description"] = (
             "Create for your Team Admin outside Task rooms as yourself. Wait for admitted handoff. An existing main Task is already registered. "
-            "Use get to check state, plan once with overview and nodes, amend to rename, revise or append "
+            "Use get to check state, plan once with overview and nodes, amend to rename, revise unfinished work or add new scope with "
             "replacementNodes (acceptedInputIds selects historical inputs). Review exact submissionId: "
             "accept verified work, reject with corrections, rework defective accepted results. "
             "Use recover_review with submissionId and eventId only for failed notification delivery. "
@@ -204,7 +204,7 @@ def schema(role: str) -> dict:
             "Required for " + ", ".join(team_required) + ". Otherwise supply only to disambiguate a task ID."
         )
         properties["action"]["description"] = (
-            "First graph only: plan the execution work. You review and deliver on readiness, outside the graph. Existing plan changes (add, replace or revise steps): amend. "
+            "First graph only: plan the execution work. You review and deliver on readiness, outside the graph. Amend unfinished work or add missing scope. Rework the accepted producer for corrections, including new failure paths. Dependents rerun automatically. "
             "Ongoing follow-up, monitoring or turning it off: persist. Unknown state: get. "
             "Defective pending submission: reject. Defect after acceptance (completed step): rework. Failed review notification only: recover_review."
         )

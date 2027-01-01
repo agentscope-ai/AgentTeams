@@ -522,6 +522,16 @@ def prepared_text(prepared):
     return prepared["fact"] + "\n" + model_json(model_context(prepared.get("context") or {}), default=str)
 
 
+def _continuation_index(task):
+    """Expose reusable executions without replaying their reports. get retains full paging."""
+    accepted = {row["id"]: row for row in task.pop("acceptedResults", [])}
+    task["nodes"] = [
+        {**{k: n[k] for k in ("id", "taskId", "title", "assignedTo", "status") if k in n},
+         "submissionId": accepted.get(n.get("taskId"), {}).get("submissionId") or n.get("submissionId")}
+        for n in task["nodes"]]
+    task["nodeCount"] = len(task["nodes"])
+
+
 def model_context(value, *, offset=0, limit=NODE_PAGE_SIZE):
     """Project prepared evidence as references; preserve the canonical snapshot."""
     projected = copy.deepcopy(value)
@@ -538,6 +548,8 @@ def model_context(value, *, offset=0, limit=NODE_PAGE_SIZE):
     # The human-facing layout duplicates step IDs and status.
     for record in (task, projected.get("mainTask") or {}):
         record.pop("progressGroups", None)
+    if projected.pop("_roomContinuation", False) and task.get("kind") == "main" and task.get("nodes"):
+        _continuation_index(task)
     # The observer alone consumes the CAS fingerprint and snapshot digests.
     # Keep them in the receipt and public get, outside a scheduled prompt.
     if "persistCheck" in task and task.get("kind") == "main" and isinstance(task.get("persist"), dict):
@@ -547,14 +559,9 @@ def model_context(value, *, offset=0, limit=NODE_PAGE_SIZE):
         # without replaying every accepted report and artifact listing.
         pr = watch.get("pullRequests") or {}
         if (pr.get("complete") and pr.get("delivery") and pr.get("delivery") == watch.get("delivery")
-                and task.get("nodes") and not task.get("verifiedFileContents")
+                and task.get("nodes") and "nodeCount" not in task and not task.get("verifiedFileContents")
                 and all(n.get("status") == "completed" for n in task["nodes"])):
-            accepted = {row["id"]: row for row in task.pop("acceptedResults", [])}
-            task["nodes"] = [
-                {**{k: n[k] for k in ("id", "taskId", "title", "assignedTo", "status") if k in n},
-                 "submissionId": accepted.get(n["taskId"], {}).get("submissionId") or n.get("submissionId")}
-                for n in task["nodes"]]
-            task["nodeCount"] = len(task["nodes"])
+            _continuation_index(task)
         if isinstance(watch.get("details"), dict):
             watch["details"].pop("digest", None)
             watch["details"].pop("statusDigest", None)

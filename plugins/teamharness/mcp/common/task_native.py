@@ -278,8 +278,12 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
             prepared["context"].update(mainTask=result["task"], currentExecution=execution)
             prepared["fact"] += "This continuation is in the current Task room. Use Task state, not Matrix chat history."
             return json.loads(json.dumps(prepared, default=str))
-        return {"context": result, "fact": "This is the current Task room. Use the authoritative Task specification, "
-                "node summaries and versioned references below. This snapshot is context, not a new assignment "
+        return {"context": dict(result, _roomContinuation=True), "fact": "This is the current Task room. "
+                "For feedback on existing work, including a new failing path, identify the responsible producer. "
+                "Use get for its evidence and requirements. Rework its accepted taskId and submissionId with spec "
+                "and note. Dependent QA, review and publication rerun automatically. Reject a pending defect or "
+                "amend unfinished requirements. Append only genuinely new deliverables. Use the current specification, "
+                "execution index and submission IDs below. This snapshot is context, not a new assignment "
                 "or permission to repeat completed work. Do not reconstruct Task requirements from Matrix chat history."}
     if operation == "prepare_event":
         # Paths and tuples remain native in prepare(); JSON is this bridge's IO.

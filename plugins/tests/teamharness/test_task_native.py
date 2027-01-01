@@ -1099,3 +1099,16 @@ def test_scheduled_rework_requires_current_watch_and_parent(bridge, monkeypatch)
     with pytest.raises(ValueError, match="current main Task"):
         bridge.invoke(payload, call=call)
     assert writes == ["rework"]
+
+
+def test_room_feedback_exposes_accepted_producers_beyond_first_page(bridge):
+    task = {"kind": "main", "id": "main", "roomId": "!task:test",
+            "nodes": [{"taskId": str(i), "status": "completed", "spec": "long"} for i in range(27)],
+            "acceptedResults": [{"id": "26", "submissionId": "current", "candidate": {"summary": "old report"}}]}
+    prepared = bridge.invoke({"operation": "room_context", "room": "!task:test"},
+                             get_json=lambda _: {"taskId": "main"}, call=lambda _: {"task": task})
+    view = bridge.task_context.model_context(prepared["context"])
+    assert view["task"]["nodes"][-1] == {"taskId": "26", "status": "completed", "submissionId": "current"}
+    assert "acceptedResults" not in view["task"] and "_roomContinuation" not in view
+    assert task["acceptedResults"][0]["candidate"]["summary"] == "old report"
+    assert bridge.task_context.model_context({"task": task})["task"]["nextOffset"] < 27

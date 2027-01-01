@@ -671,3 +671,30 @@ func TestMissingReviewReceiptWaitsForDecisionWithoutAnotherTurn(t *testing.T) {
 		t.Fatalf("settling notification must preserve the approval: %v", err)
 	}
 }
+
+func TestSelfAssignmentIsInternalWithReceiptAndNoMention(t *testing.T) {
+	e := coordinationEvent{ID: "receipt", Protocol: "task/v1", Kind: "task_assigned", Actor: "@worker:test", Recipient: "@worker:test", TaskID: "deploy", Handoff: "verify the updated commit"}
+	plan := map[string]any{"tasks": []any{map[string]any{"task_id": "deploy", "title": "更新草稿"}}}
+	for _, rt := range []string{"codex", "qwenpaw", "hermes", "claudecode", "antigravity", "deepseek-harness", "openhuman", "qoder-subscription", "legacy"} {
+		e.RecipientRuntime = rt
+		for _, replay := range []int{0, 1} {
+			d := coordinationDelivery{Replays: replay}
+			if (d.notificationEventType(e) == "org.agentteams.coordination") != (rt != "legacy") {
+				t.Fatal(rt, replay)
+			}
+		}
+	}
+	for _, c := range []map[string]any{coordinationMatrixNotification(e, plan), compactMatrixNotification(e)} {
+		if c["msgtype"] != "m.notice" || c["formatted_body"] != nil || len(coordinationMap(c, "m.mentions")["user_ids"].([]string)) != 0 || coordinationMap(c, "org.agentteams.coordination") == nil {
+			t.Fatal(c)
+		}
+	}
+	if coordinationMatrixNotification(e, plan)["body"] != "接下来我会处理「更新草稿」。" {
+		t.Fatal("wrong fallback")
+	}
+	e.Actor = "@other:test"
+	e.RecipientRuntime = "codex"
+	if (coordinationDelivery{}).notificationEventType(e) != "m.room.message" || coordinationMap(coordinationMatrixNotification(e, plan), "m.mentions")["user_ids"].([]string)[0] != e.Recipient {
+		t.Fatal("lost real handoff")
+	}
+}

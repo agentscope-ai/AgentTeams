@@ -729,15 +729,38 @@ func coordinationHandoffTaskIDs(e coordinationEvent) string {
 	return strings.Join(ids, ", ")
 }
 
-func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[string]any {
-	content := coordinationMatrixAssignment(e, p)
-	if e.Kind == "handoff" && e.Protocol == "task/v1" && e.Actor == e.Recipient {
-		content["msgtype"] = "m.notice"
-		content["body"] = "任务房间已创建，请在这里规划并执行已受理的需求。"
-		content["m.mentions"] = map[string]any{"user_ids": []string{}}
-		delete(content, "formatted_body")
-		return content
+// A transition within one Matrix identity is a continuation, not a
+// handover. The receipt retains the full handoff for the next native turn.
+// Older transports use a short, non-mentioning notice instead.
+func (e coordinationEvent) continuationNotice() string {
+	if e.Protocol != "task/v1" || e.Actor == "" || e.Actor != e.Recipient {
+		return ""
 	}
+	switch e.Kind {
+	case "task_assigned":
+		return "我会接着处理下一步。"
+	case "main_task_ready":
+		return "各项结果已提交，我会核对最终交付。"
+	case "handoff":
+		return "任务房间已创建，请在这里规划并执行已受理的需求。"
+	case "task_persist":
+		return "正在核对任务进展。"
+	}
+	return ""
+}
+
+func continuationContent(notice string, payload map[string]any) map[string]any {
+	return map[string]any{"msgtype": "m.notice", "body": notice, "m.mentions": map[string]any{"user_ids": []string{}}, "org.agentteams.coordination": payload}
+}
+
+func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[string]any {
+	if notice := e.continuationNotice(); notice != "" {
+		if title := coordinationTaskTitle(e, p); e.Kind == "task_assigned" && title != "" && title != e.TaskID {
+			notice = "接下来我会处理「" + title + "」。"
+		}
+		return continuationContent(notice, matrixCoordinationPayload(e))
+	}
+	content := coordinationMatrixAssignment(e, p)
 	caption := ""
 	switch e.Kind {
 	case "task_persist":
@@ -801,7 +824,7 @@ func supportsInternalTaskWake(runtime string) bool {
 
 func (d coordinationDelivery) notificationEventType(e coordinationEvent) string {
 	// A previous dispatch already notified the room. Only wake the restarted recipient.
-	selfCheck := e.Kind == "main_task_ready" && e.Actor != "" && e.Actor == e.Recipient
+	selfCheck := e.continuationNotice() != ""
 	if (d.Replays > 0 || e.Kind == "task_persist" || selfCheck) && e.Protocol == "task/v1" && supportsInternalTaskWake(e.RecipientRuntime) {
 		return "org.agentteams.coordination"
 	}

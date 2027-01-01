@@ -85,6 +85,9 @@ func matrixCoordinationPayload(e coordinationEvent) map[string]any {
 func compactMatrixNotification(e coordinationEvent) map[string]any {
 	payload := matrixCoordinationPayload(e)
 	payload["text"] = "Notification payload omitted from the Matrix message for PDU safety. Full coordination payload is available from GET /api/v1/coordination/events/" + e.ID + "."
+	if notice := e.continuationNotice(); notice != "" {
+		return continuationContent(notice, payload)
+	}
 	body := e.Recipient + " 协作事件 " + e.ID + " 的任务内容已通过 controller receipt 提供，请在任务房间读取后继续。"
 	if e.TaskID != "" || e.MainTaskID != "" {
 		task := e.TaskID

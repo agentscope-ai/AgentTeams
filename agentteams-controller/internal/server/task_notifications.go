@@ -15,6 +15,7 @@ import (
 )
 
 type taskNotificationIntent struct {
+	RetryOf           string            `json:"retry_of,omitempty"`
 	ProgressEvidence  string            `json:"progress_evidence,omitempty"`
 	ReadyAt           string            `json:"ready_at,omitempty"`
 	CheckedGeneration uint64            `json:"checked_generation,omitempty"`

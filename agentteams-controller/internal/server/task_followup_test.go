@@ -69,6 +69,32 @@ func TestOrdinaryLeaderFollowup(t *testing.T) {
 	if string(before) != string(after) {
 		t.Fatal("duplicate wake")
 	}
+	original := notice["event_id"].(string)
+	raw, _ := store.GetObject(ctx, coordinationPending+original+".json")
+	var out coordinationDelivery
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.coordination.resolve(ctx, out.Event, leader); err != nil {
+		t.Fatalf("queued event no longer resolves: %v", err)
+	}
+	out.Status = "ignored"
+	out.NativeID = "matrix:$already"
+	save(coordinationDone+original+".json", out)
+	if h.undeliveredFollowup(ctx, got, delivery) != nil {
+		t.Fatal("ambiguous delivery replayed")
+	}
+	out.NativeID = ""
+	save(coordinationDone+original+".json", out)
+	h.recoverLeaderFollowup(ctx, key, before, later.Add(time.Hour))
+	got = read()
+	retry := coordinationMap(coordinationMap(got, "task_notifications"), delivery)
+	if retry["status"] != "queued" || retry["event_id"] == original || retry["retry_of"] != original {
+		t.Fatalf("missing fenced recovery: %v", retry)
+	}
+	if h.undeliveredFollowup(ctx, got, delivery) != nil {
+		t.Fatal("unbounded retries")
+	}
 	got["tasks"].([]any)[0].(map[string]any)["status"] = "completed"
 	if currentInspection(got, delivery) {
 		t.Fatal("stale wake")

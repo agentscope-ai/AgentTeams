@@ -397,7 +397,6 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		}
 		switch e.Kind {
 		case "task_persist":
-
 			owner := coordinationString(mainTask, "assigned_to")
 			if caller.Role != authpkg.RoleTeamLeader || e.MainTaskID == "" || e.TaskID != "" || e.DeliveryID == "" || !currentInspection(mainTask, e.DeliveryID) || !matchesTaskWorker(actor, owner) {
 				return reject()
@@ -414,6 +413,9 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 				e.Text = "Private coordination check for main Task " + e.MainTaskID + "."
 			}
 			fence = e.MainTaskID + "\x00" + e.DeliveryID
+			if prior := coordinationString(coordinationMap(coordinationMap(mainTask, "task_notifications"), e.DeliveryID), "retry_of"); strings.HasPrefix(e.DeliveryID, followupPrefix) && prior != "" {
+				fence += "\x00" + prior
+			}
 		case "task_assigned":
 			e.Handoff = ""
 			var notices map[string]taskNotificationIntent

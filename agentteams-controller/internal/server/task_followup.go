@@ -95,8 +95,15 @@ func (h *TaskHandler) recoverLeaderFollowup(ctx context.Context, key string, bod
 		review := coordinationString(n, "review_id")
 		delivery := followupPrefix + review
 		childID := coordinationString(n, "task_id")
-		if n["status"] != "blocked" || review == "" || notices[delivery] != nil || !isSafeTaskID(childID) {
+		if n["status"] != "blocked" || review == "" || !isSafeTaskID(childID) {
 			continue
+		}
+		var retry *coordinationDelivery
+		if notices[delivery] != nil {
+			retry = h.undeliveredFollowup(ctx, main, delivery)
+			if retry == nil {
+				continue
+			}
 		}
 		child, err := h.coordination.read(ctx, path.Join(path.Dir(path.Dir(key)), childID, "meta.json"))
 		if err != nil || !leaderFollowupDue(main, n, child, now) {
@@ -110,7 +117,14 @@ func (h *TaskHandler) recoverLeaderFollowup(ctx context.Context, key string, bod
 		if err != nil || !team.DeletionTimestamp.IsZero() || team.Spec.EffectiveTeamName(team.Name) != candidateTeam(key) {
 			return
 		}
-		notices[delivery] = taskNotificationIntent{Event: coordinationEvent{Kind: "task_persist", MainTaskID: id, DeliveryID: delivery}, ActorRole: authpkg.RoleTeamLeader, ActorName: leader.Name, Team: team.Name, Status: "pending", UpdatedAt: now.UTC().Format(time.RFC3339Nano)}
+		priorID := ""
+		if retry != nil {
+			if retry.Event.Actor != leader.Status.MatrixUserID || retry.Event.ActorName != leader.Name || retry.Event.Team != team.Name {
+				continue
+			}
+			priorID = retry.Event.ID
+		}
+		notices[delivery] = taskNotificationIntent{RetryOf: priorID, Event: coordinationEvent{Kind: "task_persist", MainTaskID: id, DeliveryID: delivery}, ActorRole: authpkg.RoleTeamLeader, ActorName: leader.Name, Team: team.Name, Status: "pending", UpdatedAt: now.UTC().Format(time.RFC3339Nano)}
 		next, err := json.Marshal(main)
 		if err != nil || len(next) > taskMetaCommitMaxBytes || strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)) != nil {
 			return
@@ -119,4 +133,27 @@ func (h *TaskHandler) recoverLeaderFollowup(ctx context.Context, key string, bod
 		log.Printf("Leader follow-up team=%s task=%s step=%s status=%s event=%s", team.Name, id, childID, result.Status, result.EventID)
 		return
 	}
+}
+
+// During a rolling upgrade an older replica may retire a new private event
+// before dispatch. Re-admit once only when the archive proves no delivery.
+// Keep the original receipt immutable and bind the next ID to it.
+func (h *TaskHandler) undeliveredFollowup(ctx context.Context, main map[string]any, delivery string) *coordinationDelivery {
+	intent := coordinationMap(coordinationMap(main, "task_notifications"), delivery)
+	id := coordinationString(intent, "event_id")
+	if intent["status"] != "queued" || len(id) != 32 || !isSafeTaskID(id) || intent["retry_of"] != nil || !currentInspection(main, delivery) {
+		return nil
+	}
+	raw, err := h.oss.GetObject(ctx, coordinationDone+id+".json")
+	var old coordinationDelivery
+	if err != nil || json.Unmarshal(raw, &old) != nil || old.Status != "ignored" || old.Transport != "matrix" ||
+		old.NativeID != "" || old.NativeStart != nil || old.MatrixEventID != "" || len(old.PreviousNativeIDs) != 0 || old.Replays != 0 || !old.DeliveredAt.IsZero() {
+		return nil
+	}
+	e := old.Event
+	if e.ID != id || e.Kind != "task_persist" || e.Protocol != "task/v1" || e.DeliveryID != delivery || e.MainTaskID != main["task_id"] ||
+		e.RoomID != main["room_id"] || e.Actor != e.Recipient || e.ActorName != e.RecipientName {
+		return nil
+	}
+	return &old
 }

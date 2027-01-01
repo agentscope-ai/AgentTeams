@@ -15,6 +15,7 @@ import (
 )
 
 type taskNotificationIntent struct {
+	EvidenceResults    []string          `json:"evidence_results,omitempty"`
 	EvidenceStep       string            `json:"evidence_step,omitempty"`
 	EvidenceSubmission string            `json:"evidence_submission,omitempty"`
 	AdmissionStep      string            `json:"admission_step,omitempty"`

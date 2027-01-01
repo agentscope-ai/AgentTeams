@@ -260,7 +260,8 @@ def prepare(kind, event, result):
                     or task.get("status") != "in_progress" or task.get("cancellation") or not submission):
                 raise ValueError("evidence review superseded")
             return {"context": task, "fact": (
-                f"New results arrived after proposal {proposal} submission {submission}. Read this execution and "
+                f"New results {event.get('evidence_results', [])} arrived after proposal {proposal} submission {submission}. "
+                "Use task get and files_read only for evidence. Read this execution and "
                 "the new completed reports. Compare them with the Human request. If this exact submission is still "
                 "pending and needs revision, use reject with its taskId, submissionId, evidence in note and "
                 "replacementSpec including the relevant findings and references for the original owner. "

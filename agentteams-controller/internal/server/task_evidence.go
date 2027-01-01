@@ -24,19 +24,20 @@ func evidenceID(main map[string]any, target, submission string) string {
 	if !found || len(results) == 0 || submission == "" {
 		return ""
 	}
-	return followupPrefix + "evidence-" + canonicalNativeHash([]any{target, submission, results})[:32]
+	return followupPrefix + "evidence-" + canonicalNativeHash([]any{"reports", target, submission, results})[:32]
 }
 
-func (h *TaskHandler) newerEvidence(ctx context.Context, key string, main, proposal map[string]any) bool {
+func (h *TaskHandler) newerEvidence(ctx context.Context, key string, main, proposal map[string]any) []string {
 	at, err := time.Parse(time.RFC3339Nano, coordinationString(proposal, "submitted_at"))
 	if err != nil || humanReviewState(proposal) != "pending" || !taskReviewMembership(main, proposal) || proposal["task_cancellation"] != nil {
-		return false
+		return nil
 	}
+	var reports []string
 	matches := func(child map[string]any) bool {
 		return child["main_task_id"] == main["task_id"] && child["team_id"] == main["team_id"] && child["room_id"] == main["room_id"] && child["task_plan_id"] == coordinationMap(main, "task_plan")["id"]
 	}
 	if !matches(proposal) {
-		return false
+		return nil
 	}
 	nodes, _ := main["tasks"].([]any)
 	for _, v := range nodes {
@@ -46,14 +47,17 @@ func (h *TaskHandler) newerEvidence(ctx context.Context, key string, main, propo
 			continue
 		}
 		result, err := h.coordination.read(ctx, path.Join(path.Dir(path.Dir(key)), id, "meta.json"))
-		if err != nil || !matches(result) || result["task_id"] != id || result["submission_id"] != n["submission_id"] || result["assigned_to"] != n["assigned_to"] || !taskResultCompleted(result) {
+		if err != nil {
+			return nil
+		}
+		if !matches(result) || result["task_id"] != id || result["submission_id"] != n["submission_id"] || result["assigned_to"] != n["assigned_to"] || !taskResultCompleted(result) {
 			continue
 		}
 		if when, err := time.Parse(time.RFC3339Nano, coordinationString(result, "submitted_at")); err == nil && when.After(at) {
-			return true
+			reports = append(reports, id)
 		}
 	}
-	return false
+	return reports
 }
 
 func supersedeApproval(task map[string]any) {

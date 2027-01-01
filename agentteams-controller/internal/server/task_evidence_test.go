@@ -38,7 +38,7 @@ func TestNewEvidenceReopensLeaderDecision(t *testing.T) {
 	save(ak, proposal)
 	proof["submitted_at"] = now.Add(-time.Minute).Format(time.RFC3339Nano)
 	save(bk, proof)
-	if h.newerEvidence(ctx, key, main, proposal) {
+	if len(h.newerEvidence(ctx, key, main, proposal)) != 0 {
 		t.Fatal("prior results must not wake Leader")
 	}
 	proof["submitted_at"] = now.Add(time.Minute).Format(time.RFC3339Nano)
@@ -48,7 +48,7 @@ func TestNewEvidenceReopensLeaderDecision(t *testing.T) {
 	got, _ := h.coordination.read(ctx, key)
 	delivery := evidenceID(main, a["task_id"].(string), "candidate")
 	notice := coordinationMap(coordinationMap(got, "task_notifications"), delivery)
-	if !currentInspection(got, delivery) || notice["status"] != "queued" {
+	if len(notice["evidence_results"].([]any)) != 1 || !currentInspection(got, delivery) || notice["status"] != "queued" {
 		t.Fatalf("no evidence inspection: %v", notice)
 	}
 	before, _ := store.GetObject(ctx, key)

@@ -217,7 +217,7 @@ def notification(content, room, sender, own, *, fetch=controller_json, event_id=
                     submission = intent.get("evidence_submission")
                     results = {n["task_id"]: n["submission_id"] for n in plan.get("tasks", [])
                                if n.get("status") == "completed" and n.get("submission_id")}
-                    snapshot = json.dumps([proposal, submission, results], sort_keys=True, separators=(",", ":"))
+                    snapshot = json.dumps(["reports", proposal, submission, results], sort_keys=True, separators=(",", ":"))
                     if not results or delivery != "followup-evidence-" + hashlib.sha256(snapshot.encode()).hexdigest()[:32]:
                         raise IgnoredNotification("evidence snapshot changed")
                     target = next((n for n in plan["tasks"] if n.get("task_id") == proposal
@@ -245,10 +245,27 @@ def notification(content, room, sender, own, *, fetch=controller_json, event_id=
                             or not any(a.get("kind") == "approval" and a.get("submissionId") == submission
                                        and not a.get("resolved") for a in child.get("attention", []))):
                         raise IgnoredNotification("proposal superseded")
-                    private["teamharness_coordination"] = dict(canonical, evidence_step=proposal, evidence_submission=submission)
-                    return {"text": "New results arrived while a submission awaited approval. Inspect the current plan "
-                            "and decide whether the evidence changes it. Never bypass approval. NO_REPLY if unchanged.",
-                            "session_id": packet["session_id"], "meta": private}
+                    reports = intent.get("evidence_results")
+                    if not reports or not all(key in results for key in reports):
+                        raise IgnoredNotification("new reports unavailable")
+                    private["teamharness_coordination"] = dict(canonical, evidence_step=proposal,
+                                                                evidence_submission=submission, evidence_results=reports)
+                    text = (
+                        f"Privately reassess main task {plan['task_id']}. Proposal taskId={proposal} "
+                        f"submissionId={submission} predates completed reports with taskIds {', '.join(reports)}. "
+                        "Use only the native task tool. Get the main task, this proposal and each listed report "
+                        "by taskId. Read relevant artifacts via files_read. Never search local sessions or use shell. "
+                        "Compare the latest evidence and baselines with the original request and proposal. "
+                        "Decide whether the proposal is still accurate and sufficient for approval. "
+                        "If it omits required proof, relies on an outdated baseline or needs correction, "
+                        "return the current pending proposal to its owner now via action=reject with the exact taskId, "
+                        "submissionId, evidence in note and replacementSpec including report findings, references "
+                        "and updated requirements. Keep the original step. Verify the assignment receipt. "
+                        "For an affected accepted result use rework with its current submissionId, spec and note. "
+                        "Preserve independent work and require fresh Human approval of revisions. Do not approve, "
+                        "start implementation or change monitoring. If unchanged return NO_REPLY. "
+                        "Use PUBLIC_REPLY on its own first line only for a new actionable update.")
+                    return {"text": text, "session_id": packet["session_id"], "meta": private}
                 if admission:
                     child = verified_get("tasks/" + urllib.parse.quote(admission, safe="") + "/meta")
                     assignment = (child.get("task_notifications") or {}).get("assigned") or {}

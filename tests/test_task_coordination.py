@@ -340,14 +340,14 @@ def test_private_admission_check_revalidates_worker_join(packet):
 def test_late_evidence_rechecks_snapshot_and_pending_decision(packet):
     import hashlib
     content, receipt, child, plan, fetch = packet
-    delivery = "followup-evidence-" + hashlib.sha256(b'["leaf","v2",{"proof":"new"}]').hexdigest()[:32]
+    delivery = "followup-evidence-" + hashlib.sha256(b'["reports","leaf","v2",{"proof":"new"}]').hexdigest()[:32]
     for control in (content["org.agentteams.coordination"], receipt["control"]):
         control["channel_meta"]["agent_matrix_user_id"] = "@lead:test"
         control["channel_meta"]["teamharness_coordination"].update(kind="task_persist", task_id="", delivery_id=delivery)
     receipt.update(recipient="@lead:test", native_id="matrix:$wake")
     plan.update(room_id="!room:test", task_id="main",
                 task_notifications={delivery: {"event": {"delivery_id": delivery}, "status": "queued",
-                                               "evidence_step": "leaf", "evidence_submission": "v2"}})
+                                               "evidence_step": "leaf", "evidence_submission": "v2", "evidence_results": ["proof"]}})
     plan["tasks"][0].update(status="in_progress", decision_class="r1")
     plan["tasks"].append(dict(task_id="proof", status="completed", submission_id="new"))
     child.update(room_id="!room:test", status="submitted", submission_id="v2",
@@ -356,7 +356,9 @@ def test_late_evidence_rechecks_snapshot_and_pending_decision(packet):
     def check():
         return protocol.notification(content, "!room:test", "@lead:test", "@lead:test", fetch=fetch, event_id="$wake")
 
-    assert check()["meta"]["teamharness_coordination"]["evidence_step"] == "leaf"
+    wake = check()
+    assert wake["meta"]["teamharness_coordination"]["evidence_step"] == "leaf"
+    assert all(word in wake["text"] for word in ("proof", "leaf", "v2", "replacementSpec", "rework"))
     child["attention"][0]["resolved"] = True
     with pytest.raises(protocol.IgnoredNotification):
         check()

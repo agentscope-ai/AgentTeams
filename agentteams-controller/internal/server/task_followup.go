@@ -127,6 +127,7 @@ func (h *TaskHandler) inspectPlan(ctx context.Context, key string, body []byte, 
 			continue
 		}
 		var evidence, submission string
+		var reports []string
 		var child map[string]any
 		var err error
 		if step != "" {
@@ -155,7 +156,8 @@ func (h *TaskHandler) inspectPlan(ctx context.Context, key string, body []byte, 
 			}
 		}
 		if evidence != "" {
-			if !h.newerEvidence(ctx, key, main, child) {
+			reports = h.newerEvidence(ctx, key, main, child)
+			if len(reports) == 0 {
 				continue
 			}
 		} else {
@@ -179,7 +181,7 @@ func (h *TaskHandler) inspectPlan(ctx context.Context, key string, body []byte, 
 			}
 			priorID = retry.Event.ID
 		}
-		notices[delivery] = taskNotificationIntent{EvidenceStep: evidence, EvidenceSubmission: submission, AdmissionStep: step, RetryOf: priorID, Event: coordinationEvent{Kind: "task_persist", MainTaskID: id, DeliveryID: delivery}, ActorRole: authpkg.RoleTeamLeader, ActorName: leader.Name, Team: team.Name, Status: "pending", UpdatedAt: now.UTC().Format(time.RFC3339Nano)}
+		notices[delivery] = taskNotificationIntent{EvidenceResults: reports, EvidenceStep: evidence, EvidenceSubmission: submission, AdmissionStep: step, RetryOf: priorID, Event: coordinationEvent{Kind: "task_persist", MainTaskID: id, DeliveryID: delivery}, ActorRole: authpkg.RoleTeamLeader, ActorName: leader.Name, Team: team.Name, Status: "pending", UpdatedAt: now.UTC().Format(time.RFC3339Nano)}
 		next, err := json.Marshal(main)
 		if err != nil || len(next) > taskMetaCommitMaxBytes || strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)) != nil {
 			return

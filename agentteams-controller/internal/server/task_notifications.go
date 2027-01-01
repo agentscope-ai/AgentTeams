@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -163,6 +164,15 @@ func (h *TaskHandler) flushTaskNotification(ctx context.Context, key, kind strin
 		}
 		caller := &authpkg.CallerIdentity{Role: intent.ActorRole, Username: intent.ActorName, Team: intent.Team}
 		var admitted coordinationAdmission
+		if strings.HasPrefix(kind, followupPrefix) {
+			var main map[string]any
+			if json.Unmarshal(body, &main) != nil || !currentInspection(main, kind) {
+				if result := supersede(); result != nil {
+					return *result
+				}
+				continue
+			}
+		}
 		if strings.HasPrefix(kind, "blocker-check-") {
 			var main map[string]any
 			if json.Unmarshal(body, &main) != nil {
@@ -359,6 +369,9 @@ func (h *TaskHandler) recoverTaskNotifications(ctx context.Context) {
 					active[key] = true
 				}
 				if len(task["task_plan"]) > 0 {
+					if len(task["persist"]) == 0 && (string(task["status"]) == `"in_progress"` || string(task["status"]) == `"assigned"`) && bytes.Contains(task["tasks"], []byte(`"blocked"`)) {
+						h.recoverLeaderFollowup(ctx, key, body, time.Now())
+					}
 					plans[key] = struct{}{}
 				}
 				if len(task["task_handoff"]) > 0 {

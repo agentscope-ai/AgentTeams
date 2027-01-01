@@ -285,3 +285,30 @@ def test_negative_cache_expires_and_tolerates_unwritable_storage(packet, tmp_pat
     monkeypatch.setattr(protocol, "_TOMBSTONE_FILE", str(path / "blocked"))
     protocol._receipt_tombstone(identity)
     assert not protocol._receipt_tombstoned(identity)
+
+
+def test_private_blocker_check_is_bound_to_live_review(packet):
+    content, receipt, _, plan, fetch = packet
+    for control in (content["org.agentteams.coordination"], receipt["control"]):
+        control["channel_meta"]["agent_matrix_user_id"] = "@lead:test"
+        control["channel_meta"]["teamharness_coordination"].update(
+            kind="task_persist", task_id="", delivery_id="followup-r1")
+    receipt.update(recipient="@lead:test", native_id="matrix:$wake")
+    plan.update(room_id="!room:test", task_id="main",
+                task_notifications={"followup-r1": {"event": {"delivery_id": "followup-r1"}, "status": "queued"}})
+    plan["tasks"][0].update(status="blocked", review_id="r1")
+
+    def check():
+        return protocol.notification(content, "!room:test", "@lead:test", "@lead:test", fetch=fetch, event_id="$wake")
+
+    meta = check()["meta"]
+    assert meta["private_inspection"] and meta["teamharness_coordination"]["blocked_step"] == "leaf"
+    for key, value in (("persist", {"mode": "follow_up"}), ("decision_status", "pending"), ("status", "completed")):
+        old = plan.get(key)
+        plan[key] = value
+        with pytest.raises(protocol.IgnoredNotification):
+            check()
+        plan[key] = old
+    plan["tasks"][0]["review_id"] = "new"
+    with pytest.raises(protocol.IgnoredNotification):
+        check()

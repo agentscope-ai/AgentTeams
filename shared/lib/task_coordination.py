@@ -206,6 +206,27 @@ def notification(content, room, sender, own, *, fetch=controller_json, event_id=
                 raise IgnoredNotification("plan is not ready to close")
         elif kind == "task_persist":
             plan = verified_get("tasks/" + urllib.parse.quote(canonical["main_task_id"], safe="") + "/meta")
+            delivery = canonical.get("delivery_id") or ""
+            if delivery.startswith("followup-"):
+                intent = (plan.get("task_notifications") or {}).get(delivery) or {}
+                target = next((n for n in plan.get("tasks", []) if n.get("status") == "blocked"
+                               and n.get("review_id") and "followup-" + n["review_id"] == delivery), None)
+                if (receipt.get("protocol") != "task/v1" or sender != own or plan.get("room_id") != room
+                        or plan.get("task_id") != canonical["main_task_id"] or plan.get("task_kind") != "main"
+                        or plan.get("status") not in {"assigned", "in_progress"} or plan.get("task_cancellation")
+                        or plan.get("decision_status") not in {None, "", "open"} or plan.get("persist") is not None
+                        or intent.get("status") not in {"pending", "queued"}
+                        or (intent.get("event") or {}).get("delivery_id") != delivery
+                        or intent.get("event_id") not in {None, "", identity} or not target):
+                    raise IgnoredNotification("blocker follow-up superseded")
+                private = dict(packet["channel_meta"], private_inspection=True)
+                private["teamharness_coordination"] = dict(canonical, blocked_step=target["task_id"])
+                return {"text": "Private follow-up for blocked step " + target["task_id"] +
+                        ". Check the actual plan and review. Coordinate only authorized missing work. "
+                        "Never bypass a decision or repeat uncertain effects. Do not enable monitoring. "
+                        "Return NO_REPLY for unchanged state. Use PUBLIC_REPLY on its own first line only "
+                        "for a new decision or actionable change.",
+                        "session_id": packet["session_id"], "meta": private}
             watch = plan.get("persist") or {}
             deadline = watch.get("deadline")
             if (watch.get("state") in {"budget_reached", "usage_unavailable", "expired"}

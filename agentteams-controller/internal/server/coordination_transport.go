@@ -290,7 +290,7 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		return
 	}
 	if e.Kind == "task_persist" && h.taskNotifications != nil {
-		if !persistRunnable(p) || coordinationMap(p, "persist")["delivery"] != e.DeliveryID {
+		if !currentInspection(p, e.DeliveryID) {
 			d.Status, d.Error = "ignored", ""
 			return
 		}

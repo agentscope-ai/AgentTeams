@@ -252,6 +252,21 @@ def prepare(kind, event, result):
     task = result.get("task") if isinstance(result, dict) else None
     if not isinstance(task, dict) or result.get("ok") is False:
         raise ValueError("task preparation unavailable")
+    if kind == "task_persist" and (event.get("delivery_id") or "").startswith("followup-"):
+        step = event.get("blocked_step")
+        if (not step or task.get("kind") != "main" or task.get("id") != event.get("main_task_id")
+                or task.get("status") not in {"assigned", "in_progress", "blocked"} or task.get("persist")
+                or task.get("cancellation") or not any(n.get("taskId") == step and n.get("status") == "blocked"
+                                                       for n in task.get("nodes", []))):
+            raise ValueError("blocker follow-up superseded")
+        return {"context": task, "fact": (
+            f"Privately inspect reviewed blocker {step} with task get. Compare the review note to the current "
+            "plan and dispatch receipts. A note alone does not assign work. Check available team capabilities. "
+            "If safe and still needed, continue the exact blocked submission with reject, its submissionId, "
+            "note and replacementSpec. When a teammate must supply an input, include replacementNodes for "
+            "the prerequisite and dependent retry together. Verify the receipt. Preserve existing work. "
+            "Do not duplicate assignments, retry unchanged failures, change monitoring, or cross approval gates. "
+            "Wait silently for pending human decisions or external inputs. Never claim an unverified dispatch.")}
     if kind == "task_persist":
         watch = task.get("persist") or {}
         if (task.get("id") != event.get("main_task_id") or task.get("kind") != "main"

@@ -38,7 +38,23 @@ func TestOrdinaryLeaderFollowup(t *testing.T) {
 		t.Fatal("early wake")
 	}
 	later := now.Add(6 * time.Minute)
-	for _, field := range []string{"resumeInput", "replacementSpec"} {
+	for field, value := range map[string]any{
+		"decision_class": "r1", "decision_status": "pending", "task_deleting": true,
+		"attention": []any{map[string]any{"resolved": false}},
+		"room_id":   "!elsewhere:test", "team_id": "another", "submission_id": "different", "status": "completed",
+	} {
+		old, existed := child[field]
+		child[field] = value
+		if leaderFollowupDue(main, n, child, later) {
+			t.Fatalf("unsafe follow-up for %s", field)
+		}
+		if existed {
+			child[field] = old
+		} else {
+			delete(child, field)
+		}
+	}
+	for _, field := range []string{"resumeInput", "replacementSpec", "replacementNodes"} {
 		review[field] = "pending"
 		if leaderFollowupDue(main, n, child, later) {
 			t.Fatal(field)
@@ -75,8 +91,12 @@ func TestOrdinaryLeaderFollowup(t *testing.T) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.coordination.resolve(ctx, out.Event, leader); err != nil {
+	resolved, err := h.coordination.resolve(ctx, out.Event, leader)
+	if err != nil {
 		t.Fatalf("queued event no longer resolves: %v", err)
+	}
+	if out.notificationEventType(resolved) != "org.agentteams.coordination" {
+		t.Fatal("private check leaked into room chat")
 	}
 	out.Status = "ignored"
 	out.NativeID = "matrix:$already"

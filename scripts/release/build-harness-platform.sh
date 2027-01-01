@@ -87,7 +87,7 @@ case "$runtime" in
   codex)
     docker run --rm --platform "$platform" --entrypoint codex "$image" --version
     docker run --rm --platform "$platform" --network none --user 10302:10302 --entrypoint /usr/local/bin/codex-code-mode-host "$image" --help >/dev/null
-    docker run --rm --platform "$platform" --entrypoint /opt/venv/bin/python "$image" -c 'import agentteams_codex.bridge'
+    docker run --rm -i --network none --platform "$platform" --entrypoint /opt/venv/bin/python "$image" - < scripts/release/check-codex-subscription.py
     ;;
 esac
 if [[ "${HARNESS_VERIFY_ONLY:-false}" != true ]]; then

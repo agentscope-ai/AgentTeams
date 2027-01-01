@@ -42,9 +42,28 @@ needs all four variables on its server Deployment. Restart it after rotating
 the Secret. With no Secret, file storage remains disabled (HTTP 503).
 The Dashboard does not inherit MinIO root keys or OSS STS credentials.
 
-Use a gateway-backed model for Kubernetes. Native subscription login requires
-Docker account isolation. Publishing a Harness image alone does not enable
-that login flow. Before upgrading, review the CRD changes in crds/ and
+## Native subscriptions on Kubernetes
+
+Gateway models work without subscription storage. To enable native login for
+a Worker, Team Leader or Manager, set the credential storage class on the
+Controller, even if the Manager continues to use a gateway model. Matrix
+and MinIO storage settings apply only to those services.
+
+```yaml
+controller:
+  env:
+    AGENTTEAMS_K8S_ACCOUNT_STORAGE_CLASS: "private-encrypted-rwo"
+    AGENTTEAMS_K8S_ACCOUNT_SIZE: "1Gi"
+```
+
+Replace the example class with an existing encrypted ReadWriteOnce class
+with a Delete reclaim policy. Adjust the size to the provider minimum.
+Each subscribed member gets a separate claim and may incur disk charges.
+Use a trusted Harness image that supports login. See the
+[Codex guide](../../docs/usage/integrations/codex.md#kubernetes-subscriptions)
+for per-member sign-in and isolation requirements.
+
+Before upgrading, review the CRD changes in crds/ and
 apply them separately with your cluster administrator. Helm does not update
 existing CRDs during upgrades. Check explicit component tag overrides in
 your values and images pinned on existing Manager and Worker resources.

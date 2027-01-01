@@ -278,6 +278,8 @@ controller:
   #   AGENTTEAMS_K8S_WORKER_DATA_STORAGE_CLASS: private-rwo
   #   AGENTTEAMS_K8S_WORKER_DATA_SIZE: 10Gi
   # Set AGENTTEAMS_VOICE_NAVIGATION_MODEL here to override credentials.defaultModel for voice navigation.
+  # Native login for Workers or a Manager requires AGENTTEAMS_K8S_ACCOUNT_STORAGE_CLASS
+  # here. Set AGENTTEAMS_K8S_ACCOUNT_SIZE if the class requires more than 1Gi.
   env: {}
   timezone: "Asia/Shanghai"
   uninstallHook:

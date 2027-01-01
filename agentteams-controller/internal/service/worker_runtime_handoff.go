@@ -95,7 +95,13 @@ func (s WorkerRuntimeStore) Load(ctx context.Context, name string) (*WorkerRunti
 		case "preflight", "draining", "source_lost", "checkpointed", "stopping", "stopped", "creating":
 			valid = valid && op.Source == *state.ActiveStart && op.Target == nil
 		case "recovering", "completed":
-			valid = valid && op.Target != nil && validRuntimeStart(*op.Target) && (op.Phase == "completed" || *op.Target == *state.ActiveStart) && op.Target.Runtime == WorkerHarnessRuntime(op.TargetRuntime) && op.Target.InstanceID != op.Source.InstanceID
+			// Old completed operations may record the deployment profile.
+			// Never accept that value for a replacement awaiting registration.
+			legacy := op.Phase == "completed" && op.Target != nil && op.Target.Runtime == backend.RuntimeChatGPT && op.TargetRuntime == backend.RuntimeChatGPT
+			valid = valid && op.Target != nil && validRuntimeStart(*op.Target) &&
+				(op.Phase == "completed" || *op.Target == *state.ActiveStart) &&
+				(legacy || op.Target.Runtime == WorkerHarnessRuntime(op.TargetRuntime)) &&
+				op.Target.InstanceID != op.Source.InstanceID
 		default:
 			valid = false
 		}

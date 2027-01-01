@@ -192,6 +192,16 @@ func (r *WorkerReconciler) applyHandoffTargetSpec(ctx context.Context, w *v1beta
 	return r.Patch(ctx, w, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 }
 
+// A pending switch may outlive a rotation of the trusted account image.
+// Leave the default unset so the backend validates and selects its current
+// image. An explicit image remains pinned and is subject to both checks.
+func handoffCreateImage(kind, explicit string, op *service.WorkerHandoff) string {
+	if kind == "k8s" && explicit == "" && backend.IsSubscription(op.TargetRuntime) {
+		return ""
+	}
+	return op.TargetImage
+}
+
 // Never call the ordinary spec-change deletion path on the newly created
 // target. Adopt a surviving Create only when its handoff label matches.
 func (r *WorkerReconciler) reconcileHandoffTarget(ctx context.Context, w *v1beta1.Worker, d MemberDeps, m MemberContext, state *MemberState, op *service.WorkerHandoff, etag string) (reconcile.Result, error) {
@@ -214,12 +224,12 @@ func (r *WorkerReconciler) reconcileHandoffTarget(ctx context.Context, w *v1beta
 		if m.TeamName != "" && backend.UsesMemberRuntimeConfig(op.TargetRuntime) {
 			// TeamReconciler writes runtime.yaml after the Worker spec changes.
 			// A target started before that write can load the source config and exit.
-			if _, err := service.WorkerRuntimeConfigGeneration(ctx, r.RuntimeStore.Storage, w.Spec.EffectiveWorkerName(w.Name), op.TargetRuntime); err != nil {
+			if err := service.RequireHandoffRuntimeConfig(ctx, r.RuntimeStore.Storage, w.Spec.EffectiveWorkerName(w.Name), op.TargetRuntime); err != nil {
 				state.Message = "Waiting for the team runtime configuration for " + op.TargetRuntime
 				return wait, nil
 			}
 		}
-		m.Spec.Image = op.TargetImage
+		m.Spec.Image = handoffCreateImage(wb.Name(), w.Spec.Image, op)
 		m.PodLabels = maps.Clone(m.PodLabels)
 		if m.PodLabels == nil {
 			m.PodLabels = make(map[string]string)
@@ -258,6 +268,9 @@ func (r *WorkerReconciler) reconcileHandoffTarget(ctx context.Context, w *v1beta
 	// status write and be deleted again by the ordinary spec-change path.
 	if status.HandoffSpecHash != "" && w.Status.SpecHash != status.HandoffSpecHash {
 		w.Status.SpecHash = status.HandoffSpecHash
+		// Grant the registered target one idle window for account login.
+		// LastActiveAt may still describe the source. Do not renew on each poll.
+		w.Status.LastWakeAt = time.Now().UTC().Format(time.RFC3339)
 		return wait, nil
 	}
 	if op.Target == nil || *op.Target != start {

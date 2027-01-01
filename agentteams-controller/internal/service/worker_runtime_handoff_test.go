@@ -324,3 +324,39 @@ func TestSubscriptionHandoffUsesProjectedStartAndExactDeployment(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexLoginModeSwitchRequiresNewRegisteredCodexProcess(t *testing.T) {
+	for _, profile := range []string{backend.RuntimeChatGPT, backend.RuntimeCodex} {
+		t.Run(profile, func(t *testing.T) {
+			store := WorkerRuntimeStore{Storage: ossfake.NewMemory()}
+			source := WorkerStart{InstanceID: "k8s/old", ProcessID: "old-process", Runtime: backend.RuntimeCodex}
+			_, tag, err := store.Preflight(t.Context(), "leader", "switch", profile, "image:dev", source, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, step := range [][2]string{{"stopping", "stopped"}, {"stopped", "creating"}} {
+				_, tag, err = store.AdvanceLifecycle(t.Context(), "leader", "switch", step[0], step[1], tag, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, bad := range []WorkerStart{source, {InstanceID: "k8s/new", Runtime: backend.RuntimeCodex}, {InstanceID: "k8s/new", ProcessID: "new-process", Runtime: backend.RuntimeChatGPT}} {
+				if _, _, err := store.AdvanceLifecycle(t.Context(), "leader", "switch", "creating", "recovering", tag, &bad); !errors.Is(err, ErrWorkerStateInvalid) {
+					t.Fatalf("accepted invalid start %+v: %v", bad, err)
+				}
+			}
+			target := WorkerStart{InstanceID: "k8s/new", ProcessID: "new-process", Runtime: backend.RuntimeCodex}
+			state, tag, err := store.AdvanceLifecycle(t.Context(), "leader", "switch", "creating", "recovering", tag, &target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err = store.Complete(t.Context(), state, tag); err != nil {
+				t.Fatal(err)
+			}
+			state, _, err = store.Load(t.Context(), "leader")
+			if err != nil || *state.ActiveStart != target || state.Handoff.TargetRuntime != profile {
+				t.Fatalf("lost switch: %+v %v", state, err)
+			}
+		})
+	}
+}

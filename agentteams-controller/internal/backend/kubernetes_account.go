@@ -61,15 +61,21 @@ func (k *K8sBackend) accountImage(harness string) string {
 
 func (k *K8sBackend) validateAccountImage(profile, image string) error {
 	harness, _ := v1beta1.RuntimeFields(profile)
+	if !IsSubscription(profile) {
+		return errors.New("expected a native subscription profile")
+	}
 	trusted := k.accountImage(harness)
-	if !IsSubscription(profile) || strings.TrimSpace(trusted) == "" || k.config.AccountStorageClass == "" {
-		return fmt.Errorf("Kubernetes %s requires a configured Harness image and storage class", harness)
+	if strings.TrimSpace(trusted) == "" {
+		return fmt.Errorf("Kubernetes %s subscription requires a trusted Harness image configured on the Controller", harness)
+	}
+	if strings.TrimSpace(k.config.AccountStorageClass) == "" {
+		return fmt.Errorf("Kubernetes %s subscription requires a private storage class for credentials. Set controller.env.AGENTTEAMS_K8S_ACCOUNT_STORAGE_CLASS", harness)
 	}
 	if image != "" && image != trusted {
 		return errors.New("native account requires the operator-configured harness image")
 	}
 	if size, err := resource.ParseQuantity(k.config.AccountSize); err != nil || size.Sign() <= 0 {
-		return errors.New("invalid account volume size")
+		return errors.New("invalid account volume size. Set controller.env.AGENTTEAMS_K8S_ACCOUNT_SIZE to a positive storage quantity")
 	}
 	return nil
 }

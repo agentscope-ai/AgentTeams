@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
@@ -92,8 +94,9 @@ func SupportsAutonomousChecks(runtime string) bool {
 
 // SupportsWorkerDataVolume reports whether the Harness supports persistent tools.
 func SupportsWorkerDataVolume(runtime string) bool {
-	switch runtime {
-	case RuntimeCodex, RuntimeQwenPaw, RuntimeHermes, RuntimeDeepSeekHarness, RuntimeOpenHuman, RuntimeClaudeCode, RuntimeAntigravity:
+	harness, _ := v1beta1.RuntimeFields(runtime)
+	switch harness {
+	case RuntimeCodex, RuntimeQwenPaw, RuntimeHermes, RuntimeDeepSeekHarness, RuntimeOpenHuman, RuntimeClaudeCode, RuntimeAntigravity, RuntimeQoder:
 		return true
 	default:
 		return false

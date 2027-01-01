@@ -258,7 +258,7 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 	prepareData := false
 	if SupportsWorkerDataVolume(req.Runtime) && req.Labels[v1beta1.LabelWorker] != "" {
 		volumeName := containerName + "-volume"
-		if req.Runtime == RuntimeAntigravity {
+		if IsSubscription(req.Runtime) {
 			// Never let a replacement member inherit a namesake's project or toolchain.
 			// prepareNativeAccount has already validated the resource UID.
 			volumeName = nativeVolume(req.Runtime, string(req.Owner.GetUID())) + "-volume"
@@ -315,7 +315,7 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 			return nil, err
 		}
 		if prepareData {
-			if err := d.prepareWorkerData(ctx, containerID); err != nil {
+			if err := d.prepareWorkerData(ctx, containerID, workerDataUID(req.Runtime)); err != nil {
 				_, _ = d.dockerInstanceRequest(ctx, http.MethodDelete, containerID, "?force=true")
 				return nil, fmt.Errorf("prepare Worker data directories: %w", err)
 			}
@@ -558,11 +558,11 @@ func (d *DockerBackend) writeContainerFileWithMode(ctx context.Context, containe
 
 // Prepare only the directory entries on the mounted volume before startup.
 // Never replace a non-directory or recursively change existing contents.
-func (d *DockerBackend) prepareWorkerData(ctx context.Context, id string) error {
+func (d *DockerBackend) prepareWorkerData(ctx context.Context, id string, uid int) error {
 	var archive bytes.Buffer
 	tw := tar.NewWriter(&archive)
 	for _, dir := range workerDataDirs {
-		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: dir, Mode: 0750, Uid: workerDataUID, Gid: workerDataUID}); err != nil {
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: dir, Mode: 0750, Uid: uid, Gid: uid}); err != nil {
 			return err
 		}
 	}

@@ -43,7 +43,7 @@ Explicit Worker environment values take precedence. Check usage with `du -sh /op
 
 ## Operator setup
 
-Applies to controller-managed local Workers running Codex, QwenPaw, Hermes, DeepSeek Harness, OpenHuman, Claude Code or Antigravity. Managers, remote Workers and independent sandboxes do not inherit this mount. Migrate temporary files and let tasks finish before recreating existing containers.
+Applies to controller-managed local Workers running Codex, QwenPaw, Hermes, DeepSeek Harness, OpenHuman, Claude Code, Qoder or Antigravity, including ChatGPT subscription profiles for Codex, QwenPaw and DeepSeek. Managers, remote Workers and independent sandboxes do not inherit this mount. Migrate temporary files and let tasks finish before recreating existing containers.
 
 ### Docker
 
@@ -53,7 +53,7 @@ The controller mounts a named volume automatically. Check the destination and wr
 docker inspect --format '{{range .Mounts}}{{println .Name .Destination .RW}}{{end}}' "$CONTAINER"
 ```
 
-A Worker can start without persistence after a `WorkerVolumeCreateFailed` warning. Check disk space and the volume driver before recreation. Back up conflicting files or symlinks before preparing the three directories. Standard volume names follow the container name. Antigravity uses the member UID. Check detached volumes before reassigning names.
+A Worker can start without persistence after a `WorkerVolumeCreateFailed` warning. Check disk space and the volume driver before recreation. Back up conflicting files or symlinks before preparing the three directories. Standard volume names follow the container name. Subscription volumes use the profile and member UID. Switching profiles on Docker can select a different volume. Check detached volumes before reassigning names.
 
 ### Kubernetes
 
@@ -66,7 +66,7 @@ controller:
     AGENTTEAMS_K8S_WORKER_DATA_SIZE: 10Gi
 ```
 
-Replace private-rwo with your class and upgrade using your existing Helm settings. The root init container prepares the three directories for UID 10302 with mode 0750. Helm defaults to the controller image. Without Helm set `AGENTTEAMS_K8S_WORKER_DATA_INIT_IMAGE` to a trusted image containing sh, mkdir, chown and chmod.
+Replace private-rwo with your class and upgrade using your existing Helm settings. The root init container prepares the three directories for UID 10302 (10301 for Qoder) with mode 0750. Helm defaults to the controller image. Without Helm set `AGENTTEAMS_K8S_WORKER_DATA_INIT_IMAGE` to a trusted image containing sh, mkdir, chown and chmod.
 
 ```sh
 kubectl -n "$NS" get pvc -l agentteams.io/worker-data=true

@@ -42,7 +42,7 @@ func validWorkerDataMount(p *corev1.Pod, m corev1.VolumeMount) bool {
 
 // The account supervisor drops supplementary groups. Initialise only the private
 // data disk, without changing fsGroup or exposing the login or token volumes.
-func workerDataInit(image string, mount corev1.VolumeMount) corev1.Container {
+func workerDataInit(image string, mount corev1.VolumeMount, uid int) corev1.Container {
 	root := int64(0)
 	no, yes := false, true
 	return corev1.Container{Name: "init-worker-data", Image: image, ImagePullPolicy: corev1.PullIfNotPresent,
@@ -53,7 +53,7 @@ for dir in %s; do
   mkdir -p "$dir"
   chown %d:%d "$dir"
   chmod 0750 "$dir"
-done`, workerDataPath, strings.Join(workerDataDirs[:], " "), workerDataUID, workerDataUID)}, VolumeMounts: []corev1.VolumeMount{mount}}
+done`, workerDataPath, strings.Join(workerDataDirs[:], " "), uid, uid)}, VolumeMounts: []corev1.VolumeMount{mount}}
 }
 
 func (k *K8sBackend) attachWorkerData(ctx context.Context, p *corev1.Pod, req CreateRequest) error {
@@ -124,7 +124,7 @@ func (k *K8sBackend) attachWorkerData(ctx context.Context, p *corev1.Pod, req Cr
 	}
 	mount := corev1.VolumeMount{Name: workerDataVolume, MountPath: workerDataPath}
 	p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: workerDataVolume, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: name}}})
-	p.Spec.InitContainers = append(p.Spec.InitContainers, workerDataInit(k.config.WorkerDataInitImage, mount))
+	p.Spec.InitContainers = append(p.Spec.InitContainers, workerDataInit(k.config.WorkerDataInitImage, mount, workerDataUID(req.Runtime)))
 	c.VolumeMounts = append(c.VolumeMounts, mount)
 	existing := make(map[string]string)
 	for _, entry := range c.Env {

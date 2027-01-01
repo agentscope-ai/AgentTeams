@@ -253,6 +253,9 @@ def test_recovery_review_does_not_treat_missing_artifacts_as_failed_work():
     prepared = context.prepare("task_submitted", event, {"task": task})
     assert prepared["review"] == ("t1", "s1")
     assert "prior receipt" in prepared["fact"]
+    assert "assigns nobody" in prepared["fact"]
+    assert "replacementSpec and replacementNodes in this same reject" in prepared["fact"]
+    assert "dependsOn=[]" in prepared["fact"]
     assert "include replacementSpec now" in prepared["fact"]
     assert "omit replacementSpec" in prepared["fact"]
     task["humanApproval"] = "rejected"

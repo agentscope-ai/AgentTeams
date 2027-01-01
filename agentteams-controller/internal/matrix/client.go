@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -774,10 +775,11 @@ func (c *TuwunelClient) CreateRoom(ctx context.Context, req CreateRoomRequest) (
 		}
 	}
 
+	initialInvites := append([]string{}, req.Invite...)
 	body := map[string]interface{}{
 		"name":      req.Name,
 		"topic":     req.Topic,
-		"invite":    append([]string{}, req.Invite...),
+		"invite":    initialInvites,
 		"preset":    "trusted_private_chat",
 		"is_direct": req.IsDirect,
 	}
@@ -792,13 +794,20 @@ func (c *TuwunelClient) CreateRoom(ctx context.Context, req CreateRoomRequest) (
 		}
 	}
 
+	var inviteSpectator bool
 	if req.LockInvites {
 		// Let the homeserver assign creator power. v12 rejects an explicit
 		// creator entry, and trusted_private_chat would also elevate invitees.
 		body["preset"] = "private_chat"
 		levels := map[string]any{"invite": 100, "state_default": 100, "events": map[string]int{"room.meta": 100, "m.room.join_rules": 100, "m.room.history_visibility": 100, "m.room.power_levels": 100}}
 		if req.ReadOnlyUser != "" {
-			levels["users"] = map[string]int{req.ReadOnlyUser: -1}
+			// A users override replaces the v10 creator's 100, while v12
+			// forbids listing the creator. Defer only the spectator so other
+			// initial invitations stay atomic with room.meta.
+			inviteSpectator = slices.Contains(req.Invite, req.ReadOnlyUser)
+			body["invite"] = slices.DeleteFunc(initialInvites, func(id string) bool {
+				return id == req.ReadOnlyUser
+			})
 		}
 		body["power_level_content_override"] = levels
 	}
@@ -832,6 +841,16 @@ func (c *TuwunelClient) CreateRoom(ctx context.Context, req CreateRoomRequest) (
 		if resp.RoomID == "" {
 			return nil, fmt.Errorf("create room %q: empty room_id in response", req.Name)
 		}
+		if req.LockInvites && req.ReadOnlyUser != "" {
+			if err := EnsureRoomReadOnly(ctx, c, resp.RoomID, token, req.ReadOnlyUser); err != nil {
+				return nil, fmt.Errorf("prepare read-only membership: %w", err)
+			}
+			if inviteSpectator {
+				if err := c.InviteToRoomWithToken(ctx, resp.RoomID, req.ReadOnlyUser, token); err != nil {
+					return nil, err
+				}
+			}
+		}
 		return &RoomInfo{RoomID: resp.RoomID, Created: true}, nil
 	}
 
@@ -849,6 +868,8 @@ func (c *TuwunelClient) CreateRoom(ctx context.Context, req CreateRoomRequest) (
 			return nil, fmt.Errorf("create room %q: alias %s reported in use but resolve returned not found",
 				req.Name, alias)
 		}
+		// Never mutate a room based on its alias alone. The task handler
+		// verifies ownership before retrying power repair and invitations.
 		return &RoomInfo{RoomID: existingID, Created: false}, nil
 	}
 
@@ -858,6 +879,50 @@ func (c *TuwunelClient) CreateRoom(ctx context.Context, req CreateRoomRequest) (
 
 	return nil, fmt.Errorf("create room %q: HTTP %d %s %s: %s",
 		req.Name, statusCode, resp.ErrCode, resp.Error, truncate(respBody, 500))
+}
+
+// EnsureRoomReadOnly merges the spectator restriction into server-issued
+// power levels before an invitation, including on verified room reuse.
+func EnsureRoomReadOnly(ctx context.Context, mx Client, room, token, userID string) error {
+	if userID == "" {
+		return nil
+	}
+	const event = "m.room.power_levels"
+	levels, err := mx.GetRoomState(ctx, room, event, "", token)
+	if err != nil {
+		return err
+	}
+	if levels == nil {
+		return errors.New("task room power levels unavailable")
+	}
+	users, ok := levels["users"].(map[string]any)
+	if !ok {
+		if _, exists := levels["users"]; exists {
+			return errors.New("invalid task room user power levels")
+		}
+		users = map[string]any{}
+		levels["users"] = users
+	}
+	// Matrix JSON numbers decode as float64. Refuse an unexpected policy
+	// that would allow ordinary messages even at power -1.
+	events, ok := levels["events"].(map[string]any)
+	if _, exists := levels["events"]; exists && !ok {
+		return errors.New("invalid task room event power levels")
+	}
+	required, exists := events["m.room.message"]
+	if !exists {
+		required, exists = levels["events_default"]
+	}
+	if exists {
+		if n, ok := required.(float64); !ok || n < 0 {
+			return errors.New("unsafe task room message power level")
+		}
+	}
+	if n, ok := users[userID].(float64); ok && n <= -1 {
+		return nil
+	}
+	users[userID] = -1
+	return mx.SetRoomState(ctx, room, event, "", levels, token)
 }
 
 func (c *TuwunelClient) logCreateRoomFailureDiagnostics(ctx context.Context, req CreateRoomRequest, token, tokenSource string, statusCode int, errCode, errText string, respBody []byte) {

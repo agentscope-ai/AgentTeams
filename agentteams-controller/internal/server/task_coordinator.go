@@ -14,6 +14,7 @@ import (
 
 	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -39,47 +40,6 @@ func explicitCoordinator(team *v1.Team, human *v1.Human) bool {
 type taskAudience struct {
 	owner, admin string
 	names        map[string]string
-}
-
-// Older rooms created while the requester was ineligible may lack the
-// override. Repair them before inviting the requester, including alias reuse.
-func (h *CoordinationHandler) ensureCoordinatorReadOnly(ctx context.Context, room, token string, a taskAudience) error {
-	if a.owner == "" {
-		return nil
-	}
-	const event = "m.room.power_levels"
-	mx := h.deps.MatrixClient
-	levels, err := mx.GetRoomState(ctx, room, event, "", token)
-	if err != nil {
-		return err
-	}
-	if levels == nil {
-		return errors.New("task room power levels unavailable")
-	}
-	users, ok := levels["users"].(map[string]any)
-	if !ok {
-		if _, exists := levels["users"]; exists {
-			return errors.New("invalid task room user power levels")
-		}
-		users = map[string]any{}
-		levels["users"] = users
-	}
-	// Matrix JSON numbers decode as float64. Refuse an unexpected policy
-	// that would allow ordinary messages even at power -1.
-	required, exists := coordinationMap(levels, "events")["m.room.message"]
-	if !exists {
-		required, exists = levels["events_default"]
-	}
-	if exists {
-		if n, ok := required.(float64); !ok || n < 0 {
-			return errors.New("unsafe task room message power level")
-		}
-	}
-	if n, ok := users[a.owner].(float64); ok && n <= -1 {
-		return nil
-	}
-	users[a.owner] = -1
-	return mx.SetRoomState(ctx, room, event, "", levels, token)
 }
 
 func (a taskAudience) recipients() []string {
@@ -304,7 +264,7 @@ func (h *CoordinationHandler) reconcileCoordinatorRoom(ctx context.Context, main
 			return err
 		}
 	}
-	if err := h.ensureCoordinatorReadOnly(ctx, room, token, a); err != nil {
+	if err := matrix.EnsureRoomReadOnly(ctx, mx, room, token, a.owner); err != nil {
 		return err
 	}
 	next := []map[string]string{}

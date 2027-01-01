@@ -1549,25 +1549,128 @@ func TestEnsureUser_OrphanRecovery_IgnoresStaleCachedToken(t *testing.T) {
 }
 
 func TestCreateRoomCoordinatorReadOnly(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Levels struct {
-				Users         map[string]int `json:"users"`
-				EventsDefault int            `json:"events_default"`
-				Invite        int            `json:"invite"`
-			} `json:"power_level_content_override"`
+	const owner, creator = "@bob:test", "@lead:test"
+	for _, version := range []string{"v10", "v12"} {
+		for _, mode := range []string{"fresh", "retry", "not-invited"} {
+			t.Run(version+"/"+mode, func(t *testing.T) {
+				var writes, invites, creates int
+				levels := map[string]any{"invite": 100, "state_default": 100, "events": map[string]int{"room.meta": 100}}
+				if version == "v10" {
+					levels["users"] = map[string]int{creator: 100, "@other:test": 25}
+				}
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/_matrix/client/v3/login":
+						adminLoginHandler(t, w)
+					case "/_matrix/client/v3/createRoom":
+						creates++
+						var body struct {
+							Preset string
+							Invite []string
+							Levels map[string]any `json:"power_level_content_override"`
+						}
+						if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+							t.Error(err)
+						}
+						if _, set := body.Levels["users"]; set || body.Preset != "private_chat" || body.Levels["invite"] != float64(100) || len(body.Invite) != 1 || body.Invite[0] != "@worker:test" {
+							t.Errorf("unsafe initial request: %+v", body)
+						}
+						if creates > 1 {
+							w.WriteHeader(400)
+							fmt.Fprint(w, `{"errcode":"M_ROOM_IN_USE"}`)
+							return
+						}
+						fmt.Fprint(w, `{"room_id":"!new:test"}`)
+					case "/_matrix/client/v3/directory/room/#task:test":
+						fmt.Fprint(w, `{"room_id":"!new:test"}`)
+					case "/_matrix/client/v3/rooms/!new:test/state/m.room.power_levels/":
+						if r.Method == http.MethodGet {
+							json.NewEncoder(w).Encode(levels)
+							return
+						}
+						if r.Method != http.MethodPut {
+							t.Error("unexpected method")
+						}
+						writes++
+						if mode == "retry" && writes == 1 {
+							w.WriteHeader(403)
+							fmt.Fprint(w, `{"errcode":"M_FORBIDDEN"}`)
+							return
+						}
+						var next map[string]any
+						if err := json.NewDecoder(r.Body).Decode(&next); err != nil {
+							t.Error(err)
+						}
+						users, _ := next["users"].(map[string]any)
+						events, _ := next["events"].(map[string]any)
+						if users[owner] != float64(-1) || next["invite"] != float64(100) || events["room.meta"] != float64(100) {
+							t.Errorf("bad merge: %v", next)
+						}
+						if version == "v10" && (users[creator] != float64(100) || users["@other:test"] != float64(25)) {
+							t.Error("lost explicit creator or peer")
+						}
+						if _, ok := users[creator]; version == "v12" && ok {
+							t.Error("implicit creator must not be listed")
+						}
+						levels = next
+						fmt.Fprint(w, `{}`)
+					case "/_matrix/client/v3/rooms/!new:test/invite":
+						var body struct {
+							ID string `json:"user_id"`
+						}
+						users, _ := levels["users"].(map[string]any)
+						if json.NewDecoder(r.Body).Decode(&body) != nil || body.ID != owner || users[owner] != float64(-1) {
+							t.Error("invitation before read-only restriction")
+						}
+						invites++
+						fmt.Fprint(w, `{}`)
+					default:
+						t.Errorf("unexpected path %s", r.URL.Path)
+						w.WriteHeader(404)
+					}
+				}))
+				defer server.Close()
+				c := NewTuwunelClient(Config{ServerURL: server.URL, Domain: "test", AdminUser: "admin", AdminPassword: "pw"}, server.Client())
+				req := CreateRoomRequest{CreatorToken: "test", RoomAliasName: "task", LockInvites: true, ReadOnlyUser: owner, Invite: []string{"@worker:test"}, PowerLevels: map[string]int{creator: 100}}
+				if mode != "not-invited" {
+					req.Invite = append(req.Invite, owner)
+				}
+				ctx := t.Context()
+				room, err := c.CreateRoom(ctx, req)
+				if mode == "retry" {
+					if err == nil || invites != 0 {
+						t.Fatal("failed write must block invitation")
+					}
+				} else if err != nil || !room.Created {
+					t.Fatalf("create: %v", err)
+				}
+				room, err = c.CreateRoom(ctx, req)
+				if err != nil || room.Created || room.RoomID != "!new:test" || writes != 1 {
+					t.Fatalf("alias reuse: %+v %v writes=%d", room, err, writes)
+				}
+				// The task handler validates room.meta before repairing a reused room.
+				if err := EnsureRoomReadOnly(ctx, c, room.RoomID, req.CreatorToken, owner); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "retry" {
+					if err := c.InviteToRoomWithToken(ctx, room.RoomID, owner, req.CreatorToken); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := EnsureRoomReadOnly(ctx, c, room.RoomID, req.CreatorToken, owner); err != nil {
+					t.Fatal(err)
+				}
+				wantWrites, wantInvites := 1, 1
+				if mode == "retry" {
+					wantWrites = 2
+				}
+				if mode == "not-invited" {
+					wantInvites = 0
+				}
+				if writes != wantWrites || invites != wantInvites {
+					t.Fatalf("writes=%d invites=%d", writes, invites)
+				}
+			})
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Error(err)
-		}
-		if body.Levels.Users["@bob:test"] >= body.Levels.EventsDefault || body.Levels.Invite != 100 {
-			t.Errorf("unsafe override: %+v", body.Levels)
-		}
-		json.NewEncoder(w).Encode(map[string]string{"room_id": "!new:test.domain"})
-	}))
-	defer server.Close()
-	c := NewTuwunelClient(Config{ServerURL: server.URL, Domain: "test.domain"}, server.Client())
-	if _, err := c.CreateRoom(t.Context(), CreateRoomRequest{Name: "new", CreatorToken: "test", LockInvites: true, ReadOnlyUser: "@bob:test"}); err != nil {
-		t.Fatal(err)
 	}
 }

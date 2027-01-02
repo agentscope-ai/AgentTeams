@@ -14,8 +14,10 @@ import (
 	audit "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/audit"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/credentialapproval"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/credentials"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/grants"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
@@ -25,12 +27,14 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig/openclaw"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/skillscan"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/pkg/envproxy"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // ServerDeps aggregates all dependencies needed by the HTTP API handlers.
 type ServerDeps struct {
+	DataDir          string
 	PodLogClient     podLogClient
 	HandoffMatrix    service.WorkerHandoffMatrix
 	WorkerEnvBuilder *service.WorkerEnvBuilder
@@ -683,6 +687,15 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("PUT /api/v1/gateway/manager-mcp/mcpServer/consumers", managerMCPHandler)
 	assets := &gatewayAssets{gateway: deps.Gateway, resources: rh, gatewayURL: deps.GatewayURL, workerKey: probe.key, modelProbeKey: managerProbe.key}
 	taskHandler.prRead = assets.readPR
+	if deps.KubeMode == "embedded" && deps.Backend != nil && deps.DataDir != "" {
+		docker, _ := deps.Backend.GetWorkerBackend(context.Background(), "docker")
+		if source, ok := docker.(credentialapproval.Source); ok {
+			gate := credentialapproval.New(assistant.reader(), deps.Namespace, source, grants.NewFile(deps.DataDir))
+			mux.HandleFunc("POST "+envproxy.CheckPath, gate.Check)
+			mux.Handle("GET "+credentialapproval.API, mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(gate))
+			mux.Handle("POST "+credentialapproval.API, mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(gate))
+		}
+	}
 	secure := newSecureInputs(assets, assistant.reader(), deps.Namespace)
 	secure.prefix = authpkg.ResourcePrefix(deps.ResourcePrefix)
 	mux.Handle("GET /api/v1/native-models/{provider}/{name}", mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(http.HandlerFunc(secure.nativeModels)))

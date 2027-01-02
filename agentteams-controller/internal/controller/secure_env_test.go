@@ -41,6 +41,23 @@ func testPrivateWorkerEnvironment(t *testing.T, runtime string) {
 	if err != nil || env["ART_KEY"] != "fixture" || env["PUBLIC"] != "keep" || len(w.Spec.Env) != 1 {
 		t.Fatal("missing environment", err)
 	}
+	private := map[string]string{}
+	projected, err := buildMemberEnv(context.Background(), d, after, &service.WorkerProvisionResult{}, private)
+	if err != nil || private["ART_KEY"] != "fixture" || projected["ART_KEY"] != "" || projected["PUBLIC"] != "keep" {
+		t.Fatal("Docker private input entered the worker environment", err)
+	}
+	if runtime == "codex" {
+		revision := w.Spec.SecureEnvRevision
+		for _, target := range []string{"antigravity", "codex"} {
+			service.HandoffSelection{}.Apply(w, target)
+			private = map[string]string{}
+			env, err = buildMemberEnv(t.Context(), d, r.workerMemberContext(w), &service.WorkerProvisionResult{}, private)
+			if err != nil || w.Spec.DeploymentRuntime() != target || w.Spec.SecureEnvRevision != revision ||
+				private["ART_KEY"] != "fixture" || env["ART_KEY"] != "" {
+				t.Fatalf("private environment not preserved across switch to %s: %v", target, err)
+			}
+		}
+	}
 	w.UID = "replacement"
 	if _, err := run(); err == nil {
 		t.Fatal("replacement must not inherit value")

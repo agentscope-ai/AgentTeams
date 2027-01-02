@@ -31,7 +31,9 @@ import (
 
 // DockerConfig holds Docker backend configuration.
 type DockerConfig struct {
-	WorkspacePromptDev                bool // opt in to local DV images in migration fixtures
+	EnvApprovalURL                    string
+	EnvProxyImageID                   string // Optional trusted, immutable standalone image.
+	WorkspacePromptDev                bool   // opt in to local DV images in migration fixtures
 	PromptOriginPrivateKey            string
 	BubblewrapAppArmorReady           bool // Host installer loaded the agentteams-bwrap profile.
 	SocketPath                        string
@@ -285,6 +287,25 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 			}
 		}
 	}
+	projectOnly := inspected.Config.Labels["io.agentteams.harness.envproxy"] == "project-https-v1"
+	projection, err := d.prepareEnvProxy(ctx, containerName, &req, projectOnly)
+	if err != nil {
+		return nil, err
+	}
+	var proxyID, projectedWorkerID string
+	if projection != nil {
+		defer func() {
+			if proxyID == "" {
+				return
+			}
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if projectedWorkerID != "" {
+				_, _ = d.dockerInstanceRequest(cleanup, http.MethodDelete, projectedWorkerID, "?force=true")
+			}
+			_ = d.removeEnvProxy(cleanup, containerName, proxyID)
+		}()
+	}
 	promptSigner := d.preparePromptSigner(ctx, &req, containerName, inspected)
 
 	// Detect console port from env (for CoPaw workers)
@@ -302,6 +323,20 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 	const maxPortRetries = 10
 	for attempt := 0; ; attempt++ {
 		payload := d.buildCreatePayload(req, consolePort, hostPort, applyBwrap)
+		if projection != nil {
+			proxyID, err = d.startEnvProxy(ctx, containerName, &payload, projection)
+			if err != nil {
+				if proxyID != "" && consolePort != "" && attempt < maxPortRetries && portConflict(err) {
+					if removeErr := d.removeEnvProxy(ctx, containerName, proxyID); removeErr != nil {
+						return nil, removeErr
+					}
+					proxyID = ""
+					hostPort++
+					continue
+				}
+				return nil, err
+			}
+		}
 		if projectWorker && req.Env["AGENTTEAMS_AGY_PROJECT_EXEC"] == "1" {
 			payload.HostConfig.SecurityOpt = append(payload.HostConfig.SecurityOpt, "seccomp="+antigravitySeccomp)
 		}
@@ -310,7 +345,7 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 			return nil, fmt.Errorf("marshal create payload: %w", err)
 		}
 
-		containerID, err := d.doCreate(ctx, containerName, body, req.Labels[RuntimeHandoffLabel] == "")
+		containerID, err := d.doCreate(ctx, containerName, body, projection == nil && req.Labels[RuntimeHandoffLabel] == "")
 		if err != nil {
 			return nil, err
 		}
@@ -318,6 +353,12 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 			if err := d.prepareWorkerData(ctx, containerID, workerDataUID(req.Runtime)); err != nil {
 				_, _ = d.dockerInstanceRequest(ctx, http.MethodDelete, containerID, "?force=true")
 				return nil, fmt.Errorf("prepare Worker data directories: %w", err)
+			}
+		}
+		if projection != nil {
+			projectedWorkerID = containerID
+			if err := d.installEnvTrust(ctx, containerID, req, projection); err != nil {
+				return nil, fmt.Errorf("install HTTPS trust: %w", err)
 			}
 		}
 		if req.AuthToken != "" && req.AuthTokenFile != "" {
@@ -342,6 +383,7 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 		startErr := d.startContainer(ctx, containerID)
 		if startErr == nil {
 			result := &WorkerResult{
+				EnvProxyID:     proxyID,
 				Name:           req.Name,
 				Backend:        "docker",
 				DeploymentMode: DeployLocal,
@@ -353,15 +395,12 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 				result.ConsoleHostPort = strconv.Itoa(hostPort)
 				log.Printf("[Docker] Console: container port %s -> host port %d", consolePort, hostPort)
 			}
+			proxyID = ""
 			return result, nil
 		}
 
 		// Check if start failed due to port conflict — retry with different port
-		errMsg := startErr.Error()
-		if consolePort != "" && attempt < maxPortRetries &&
-			(strings.Contains(errMsg, "already allocated") ||
-				strings.Contains(errMsg, "address already in use") ||
-				strings.Contains(errMsg, "port is already")) {
+		if projection == nil && consolePort != "" && attempt < maxPortRetries && portConflict(startErr) {
 			log.Printf("[Docker] Host port %d in use, retrying with %d...", hostPort, hostPort+1)
 			hostPort++
 			// Clean up the container we just created
@@ -376,6 +415,11 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 
 		return nil, fmt.Errorf("start after create: %w", startErr)
 	}
+}
+
+func portConflict(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "already allocated") || strings.Contains(msg, "address already in use") || strings.Contains(msg, "port is already")
 }
 
 func (d *DockerBackend) ensureWorkerVolume(ctx context.Context, name string) error {
@@ -457,7 +501,7 @@ func (d *DockerBackend) containerAuthOwner(ctx context.Context, container string
 	if uidErr != nil || !explicitGroup {
 		// Archive reads work before the container starts, when Docker Exec
 		// cannot resolve the image's named user or its default group.
-		passwd, err := d.readDockerAccountFile(ctx, endpoint, "/etc/passwd")
+		passwd, err := d.readContainerFile(ctx, endpoint, "/etc/passwd")
 		if err != nil && (uidErr != nil || !os.IsNotExist(err)) {
 			return 0, 0, err
 		}
@@ -477,7 +521,7 @@ func (d *DockerBackend) containerAuthOwner(ctx context.Context, container string
 		return 0, 0, fmt.Errorf("container user %q could not be resolved", account)
 	}
 	if explicitGroup && gidErr != nil {
-		groups, err := d.readDockerAccountFile(ctx, endpoint, "/etc/group")
+		groups, err := d.readContainerFile(ctx, endpoint, "/etc/group")
 		if err != nil {
 			return 0, 0, err
 		}
@@ -500,7 +544,7 @@ func dockerAccountID(raw string) (int, error) {
 	return int(id), err
 }
 
-func (d *DockerBackend) readDockerAccountFile(ctx context.Context, endpoint, file string) (string, error) {
+func (d *DockerBackend) readContainerFile(ctx context.Context, endpoint, file string) (string, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/archive?path="+url.QueryEscape(file), nil)
 	if err != nil {
 		return "", err
@@ -522,7 +566,7 @@ func (d *DockerBackend) readDockerAccountFile(ctx context.Context, endpoint, fil
 		return "", err
 	}
 	if header.Name != path.Base(file) || header.Typeflag != tar.TypeReg || header.Size > 1<<20 {
-		return "", fmt.Errorf("unexpected container account archive for %s", file)
+		return "", fmt.Errorf("unexpected container archive for %s", file)
 	}
 	data, err := io.ReadAll(archive)
 	return string(data), err
@@ -947,6 +991,9 @@ func (d *DockerBackend) Delete(ctx context.Context, name string) error {
 		return fmt.Errorf("docker delete failed (status %d): %s", resp.StatusCode, string(body))
 	}
 	resp.Body.Close()
+	if err := d.removeEnvProxy(ctx, containerName, ""); err != nil {
+		return err
+	}
 	if d.config.PromptOriginPrivateKey != "" {
 		if err := d.stopPromptSigner(ctx, containerName); err != nil {
 			return err
@@ -1018,6 +1065,24 @@ func (d *DockerBackend) Stop(ctx context.Context, name string) error {
 }
 
 func (d *DockerBackend) Status(ctx context.Context, name string) (*WorkerResult, error) {
+	result, err := d.inspectContainer(ctx, name)
+	if err != nil || result.EnvProxyID == "" {
+		return result, err
+	}
+	container := d.containerPrefix + name
+	proxy, err := d.WithPrefix("").inspectContainer(ctx, envProxyName(container))
+	if err != nil {
+		return nil, err
+	}
+	if !result.envProxyApprovals || proxy.envProxyOwner != container || proxy.ContainerID != result.EnvProxyID || proxy.Status != StatusRunning {
+		// A removed/replaced network owner cannot be rejoined in place.
+		// Signal the existing controlled recreation path in reconciliation.
+		result.EnvProxyID = ""
+	}
+	return result, nil
+}
+
+func (d *DockerBackend) inspectContainer(ctx context.Context, name string) (*WorkerResult, error) {
 	containerName := d.containerPrefix + name
 	u := fmt.Sprintf("http://localhost/containers/%s/json", url.PathEscape(containerName))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -1045,6 +1110,7 @@ func (d *DockerBackend) Status(ctx context.Context, name string) (*WorkerResult,
 	}
 
 	var inspectResp struct {
+		Name   string
 		ID     string `json:"Id"`
 		Image  string `json:"Image"`
 		Config struct {
@@ -1095,6 +1161,10 @@ func (d *DockerBackend) Status(ctx context.Context, name string) (*WorkerResult,
 		Status:              status,
 		Message:             message,
 		ContainerID:         inspectResp.ID,
+		EnvProxyID:          inspectResp.Config.Labels[envProxyLabel],
+		envProxyApprovals:   inspectResp.Config.Labels[envProxyPolicy] == "v1",
+		dockerName:          strings.TrimPrefix(inspectResp.Name, "/"),
+		envProxyOwner:       inspectResp.Config.Labels[envProxyOwner],
 		InstanceID:          instanceID,
 		Runtime:             inspectResp.Config.Labels[v1beta1.LabelRuntime],
 		AgentRole:           agentRole,
@@ -1221,6 +1291,7 @@ func (d *DockerBackend) startContainer(ctx context.Context, nameOrID string) err
 
 // dockerCreatePayload is the Docker Engine API container create body.
 type dockerCreatePayload struct {
+	User             string                  `json:"User,omitempty"`
 	Image            string                  `json:"Image"`
 	Entrypoint       []string                `json:"Entrypoint,omitempty"`
 	Healthcheck      *dockerHealthcheck      `json:"Healthcheck,omitempty"`
@@ -1237,6 +1308,8 @@ type dockerHealthcheck struct {
 }
 
 type dockerHostConfig struct {
+	CapAdd        []string                       `json:"CapAdd,omitempty"`
+	CapDrop       []string                       `json:"CapDrop,omitempty"`
 	NetworkMode   string                         `json:"NetworkMode,omitempty"`
 	ExtraHosts    []string                       `json:"ExtraHosts,omitempty"`
 	Binds         []string                       `json:"Binds,omitempty"`

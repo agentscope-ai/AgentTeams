@@ -593,6 +593,8 @@ func (c *Config) codexWorkerImage() string {
 
 func (c *Config) DockerConfig() backend.DockerConfig {
 	return backend.DockerConfig{
+		EnvApprovalURL:             os.Getenv("AGENTTEAMS_ENV_APPROVAL_URL"),
+		EnvProxyImageID:            os.Getenv("AGENTTEAMS_ENVPROXY_IMAGE_ID"),
 		QwenChatGPTImage:           os.Getenv("AGENTTEAMS_QWENPAW_CHATGPT_IMAGE"),
 		QoderSubscriptionImage:     os.Getenv("AGENTTEAMS_QODER_SUBSCRIPTION_IMAGE"),
 		DSHChatGPTImage:            os.Getenv("AGENTTEAMS_DEEPSEEK_CHATGPT_IMAGE"),

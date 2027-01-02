@@ -14,6 +14,21 @@ assets = scripts.parent / "plugins/teamharness"
 
 
 class NativeRequestTest(unittest.TestCase):
+    def test_plan_feedback_returns_only_pre_dispatch_errors(self):
+        feedback = runpy.run_path(str(scripts / "task_model_turn.py"))["native_feedback"]
+        command = runpy.run_path(str(assets / "mcp/common/task_cli.py"))["command"]
+        turn = dict(stage="handoff", role="leader")
+        args = dict(action="plan", taskId="main", overview="Verify",
+                    nodes=[dict(id="qa", assignedTo="tester", spec="Verify")])
+        with patch("shutil.which", return_value="agt"), patch("subprocess.run") as run:
+            bad = dict(args, note="Duplicate")
+            failure = feedback(assets, turn, bad, command)
+            self.assertEqual(failure["effect"], "none")
+            self.assertIn("unsupported arguments for task plan: note", failure["message"])
+            self.assertIn("note", bad)
+            self.assertIsNone(feedback(assets, turn, args, command))
+            run.assert_not_called()
+
     def test_native_preparation_projects_real_role_facts_without_mutating_receipt(self):
         prepare = runpy.run_path(str(scripts / "task_model_turn.py"))["prepared_worker_context"]
         task = dict(id="step", mainTaskId="parent", assignmentId="dispatch", status="in_progress",

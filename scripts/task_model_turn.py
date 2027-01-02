@@ -220,6 +220,15 @@ def prepared_leader_context(root, task_id, receipt, artifacts=None, ready=None):
 
 def native_feedback(root, turn, args, command):
     """Replay real, side-effect-free native errors. Never issue a CLI or network operation."""
+    if turn["stage"] == "handoff" and args.get("action") == "plan":
+        # Validate without running agt. Deliver only known no-effect failures
+        # back to the same model turn. Valid plans still go to the Go handler.
+        try:
+            command(args)
+        except ValueError as exc:
+            return dict(ok=False, effect="none", error="invalid_task_arguments",
+                        message=f"{exc}. No change was made. Correct the arguments and retry the same operation.")
+        return None
     if turn["stage"] not in {"ready", "assignment"} or not turn.get("preparation"):
         return None
     action = args.get("action")

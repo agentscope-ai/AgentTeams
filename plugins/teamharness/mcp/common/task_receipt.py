@@ -223,6 +223,21 @@ def prepared_submission_id(arguments: dict, review: list | tuple | None) -> str:
     return submission_id
 
 
+def room_amendment_receipt(result, task_id, room):
+    """Only a committed main append gives the task room ownership of the reply."""
+    if not isinstance(result, dict) or result.get("ok") is False:
+        return None
+    task = result.get("task")
+    correction = result.get("correctionId")
+    if (isinstance(task, dict) and task.get("kind") == "main" and task.get("id") == task_id
+            and room and task.get("roomId") == room and result.get("effect") == "committed"
+            and result.get("dispatchStatus") == "ready" and isinstance(correction, str)
+            and re.fullmatch(r"[0-9a-f]{64}", correction)):
+        return "amend:" + correction, ("[Task system receipt] The task room handles your reply and "
+                                       "assignments. End this turn without another message.")
+    return None
+
+
 def task_receipt(result: object, task_id: str, action: str) -> tuple[str, str] | None:
     """Return a deduplication identity and code-generated fact, or no receipt.
 

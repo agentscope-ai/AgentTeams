@@ -5,7 +5,7 @@
 // catalog) cannot see this half — the workbench has no way to show "which
 // plugins does this worker actually have installed, at what version". The
 // controller resolves the worker, enforces the same read boundary as the
-// worker channels proxy (W8: 404, never 403, so worker existence cannot be
+// worker channels proxy (404, never 403, so worker existence cannot be
 // probed), and forwards to the worker's own qwenpaw app over loopback.
 //
 // The response contract, for EVERY reader, is a JSON array of plugin
@@ -110,7 +110,7 @@ type workerPluginsProxy struct {
 // The pipeline mirrors the worker channels proxy: worker-name
 // validation, the embedded-mode gate (uniform 503 in kube mode, before
 // any worker lookup, so worker existence cannot be probed), worker
-// resolution (404 when unknown), the W8 team boundary (404, never 403;
+// resolution (404 when unknown), the team boundary (404, never 403;
 // L3 humans may read exactly their assigned workers), the qwenpaw
 // runtime guard (400), the bounded dial, and the bounded body — with
 // the plugins-specific contract on top: oversize 502, malformed-JSON

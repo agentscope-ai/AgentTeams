@@ -791,7 +791,7 @@ func TestCodingCli_HumanL2_SameTeam_Read200(t *testing.T) {
 	}
 }
 
-// L2 humans outside the worker's team see it as 404, not 403 (W8
+// L2 humans outside the worker's team see it as 404, not 403 (
 // anti-probing: a 403 would disclose the worker's existence).
 func TestCodingCli_HumanL2_CrossTeam_Read404(t *testing.T) {
 	exec := &fakeExecBackend{fileWrites: map[string]string{}}
@@ -924,16 +924,16 @@ func TestCodingCli_WriteFileFailure_502(t *testing.T) {
 // untested).
 type wiringFakeBackend struct{}
 
-func (wiringFakeBackend) Name() string                     { return "docker" }
-func (wiringFakeBackend) DeploymentMode() string           { return backend.DeployLocal }
-func (wiringFakeBackend) Available(context.Context) bool   { return true }
-func (wiringFakeBackend) NeedsCredentialInjection() bool   { return false }
+func (wiringFakeBackend) Name() string                   { return "docker" }
+func (wiringFakeBackend) DeploymentMode() string         { return backend.DeployLocal }
+func (wiringFakeBackend) Available(context.Context) bool { return true }
+func (wiringFakeBackend) NeedsCredentialInjection() bool { return false }
 func (wiringFakeBackend) Create(context.Context, backend.CreateRequest) (*backend.WorkerResult, error) {
 	return nil, nil
 }
-func (wiringFakeBackend) Delete(context.Context, string) error  { return nil }
-func (wiringFakeBackend) Start(context.Context, string) error   { return nil }
-func (wiringFakeBackend) Stop(context.Context, string) error    { return nil }
+func (wiringFakeBackend) Delete(context.Context, string) error { return nil }
+func (wiringFakeBackend) Start(context.Context, string) error  { return nil }
+func (wiringFakeBackend) Stop(context.Context, string) error   { return nil }
 func (wiringFakeBackend) Status(context.Context, string) (*backend.WorkerResult, error) {
 	return nil, nil
 }
@@ -976,7 +976,6 @@ func TestCodingCliHandler_BackendWiringNilRegistry(t *testing.T) {
 		t.Fatal("expected an error when the registry is nil, got nil")
 	}
 }
-
 
 // TestCodingCliStartInstall_QwenPawUsesWorkingDir: QwenPaw persists only
 // QWENPAW_WORKING_DIR (/app/working) + .backups/.secret; $HOME is ephemeral.

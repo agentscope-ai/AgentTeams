@@ -196,10 +196,10 @@ func TestRouteETag_StableEndpoints(t *testing.T) {
 	// The ai-routes endpoint needs a gateway backend; the stub returns a
 	// fixed catalog (same stub the handler tests use).
 	srv := NewHTTPServer(":0", ServerDeps{
-		Client:  k8s,
+		Client:    k8s,
 		Namespace: "default",
-		AuthMw:  mw,
-		Gateway: &aiRoutesListStub{routes: defaultDeploymentRoutes()},
+		AuthMw:    mw,
+		Gateway:   &aiRoutesListStub{routes: defaultDeploymentRoutes()},
 	})
 
 	etagRe := regexp.MustCompile(`^"[0-9a-f]{32}"$`)

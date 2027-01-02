@@ -11,7 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// --- PR-B1: pure grant-set functions ---
+// --- PR-: pure grant-set functions ---
 
 func entry(provider, model string) v1beta1.ModelAccessEntry {
 	return v1beta1.ModelAccessEntry{Provider: provider, Model: model}

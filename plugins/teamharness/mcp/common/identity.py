@@ -1,5 +1,5 @@
 # identifier canonicalization shared by project / room / lifecycle
-# fragments (W1-a2: real module)
+# fragments (-a2: real module)
 from __future__ import annotations
 
 from typing import Any

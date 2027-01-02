@@ -82,11 +82,11 @@ var (
 // CliSpec (agentscope-ai/QwenPaw P1a registry) so both surfaces agree on
 // binary, package, settings location and auth detection.
 type codingCliSpec struct {
-	ID            string
-	NpmPackage    string
-	BinName       string
-	SettingsPath  string // ~ expanded at use time via the container shell
-	AuthDotPaths  []string
+	ID             string
+	NpmPackage     string
+	BinName        string
+	SettingsPath   string // ~ expanded at use time via the container shell
+	AuthDotPaths   []string
 	ExtraAuthFiles []string
 	// AuthEnvVars are container env vars whose non-empty value counts as
 	// configured auth (reported with method "env"). Qoder's headless auth
@@ -161,10 +161,10 @@ type CodingCliHandler struct {
 
 	// install tasks (in-memory; controller restart drops in-flight state,
 	// same property as the qwenpaw worker-side task map).
-	tasksMu    sync.Mutex
-	tasks      map[string]*codingCliInstallTask
-	taskSeq    int
-	lastPrune  time.Time
+	tasksMu   sync.Mutex
+	tasks     map[string]*codingCliInstallTask
+	taskSeq   int
+	lastPrune time.Time
 	// Protected by tasksMu; each entry covers the whole settings read/merge/write.
 	settingsBusy map[string]bool
 }
@@ -186,11 +186,11 @@ type codingCliInstallTask struct {
 // embedded mode), matching how lifecycle_handler resolves its backend.
 func NewCodingCliHandler(c client.Client, namespace, kubeMode string, ac *audit.Client, reg *backend.Registry) *CodingCliHandler {
 	h := &CodingCliHandler{
-		client:     c,
-		namespace:  namespace,
-		kubeMode:   kubeMode,
-		audit:      ac,
-		tasks:      map[string]*codingCliInstallTask{},
+		client:    c,
+		namespace: namespace,
+		kubeMode:  kubeMode,
+		audit:     ac,
+		tasks:     map[string]*codingCliInstallTask{},
 	}
 	// The worker name passed at call time is NOT a backend name — the
 	// backend is auto-detected. Treating the worker name as a backend name
@@ -555,7 +555,7 @@ func (h *CodingCliHandler) putCliSettings(w http.ResponseWriter, r *http.Request
 	}
 
 	// L1 (admin/manager) writes carry no grant check — the full
-	// provider/config surface stays theirs (PR-B1 §2.3). An L2 human may not
+	// provider/config surface stays theirs (PR- §2.3). An L2 human may not
 	// touch provider-defining keys at all: reject before any exec, so the
 	// worker container is never poked for a write that cannot proceed.
 	if caller != nil && caller.Role == authpkg.RoleHuman {
@@ -607,7 +607,7 @@ func (h *CodingCliHandler) putCliSettings(w http.ResponseWriter, r *http.Request
 	}
 	merged := codingCliDeepMerge(current, incoming)
 
-	// PR-B1 §2.3: an L2 human's model change is grant-gated on the merged
+	// PR- §2.3: an L2 human's model change is grant-gated on the merged
 	// result (the value actually written), with same-value writes always
 	// allowed. The check runs after the merge and before the exec write.
 	if caller != nil && caller.Role == authpkg.RoleHuman {
@@ -913,7 +913,7 @@ func writeCodingCliJSON(w http.ResponseWriter, status int, v interface{}) {
 // error — the same contract as the qwenpaw worker-side P1a merge.
 
 // codingCliDefinitionKeys lists the settings keys that define the CLI's
-// provider/endpoint surface (PR-B1 §2.3). L1 owns that surface; an L2 human
+// provider/endpoint surface (PR- §2.3). L1 owns that surface; an L2 human
 // touching any of these keys gets provider_config_l1_only.
 func codingCliDefinitionKeys(cliID string) []string {
 	switch cliID {
@@ -959,7 +959,7 @@ func providerModel(cliID, value string) (string, string) {
 }
 
 // checkHumanCLIModel enforces the caller's grant set on an L2 human's
-// coding-CLI model change (PR-B1 §2.3). The effective value is the merged
+// coding-CLI model change (PR- §2.3). The effective value is the merged
 // "model" key; an explicit clear ("") needs the CLI grant's inherit flag,
 // and a non-empty value must be admitted by the CLI's effective entries.
 // An over-cap implicit annotation fails closed with 409

@@ -145,7 +145,7 @@ func TestL2WorkerUpdateFieldPolicyCoversAllRequestFields(t *testing.T) {
 	handler, _ := newL2UpdateRig(t)
 	caller := &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "alice", Teams: []string{"alpha-team"}}
 	allowed := map[string]bool{"skills": true, "mcpServers": true}
-	// PR-B1 §2.3: the model slot is grant-gated for L2 humans, so its probes
+	// PR- §2.3: the model slot is grant-gated for L2 humans, so its probes
 	// no longer 400 on the forbidden list. The rig's alice has no Human CR
 	// -> fail-closed empty grant -> 403 with the grant error.
 	grantedModel := map[string]string{
@@ -219,7 +219,7 @@ func TestL2WorkerUpdateFieldPolicyCoversAllRequestFields(t *testing.T) {
 
 // Cross-team L2 update is hidden (404) at the handler boundary, not denied
 // (403): a 403 would let a scoped human enumerate workers it cannot see on
-// the read path and learn their owning team (W8 probe resistance).
+// the read path and learn their owning team (probe resistance).
 func TestUpdateWorker_L2HumanCrossTeamHidden(t *testing.T) {
 	handler, _ := newL2UpdateRig(t)
 	caller := &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "bob", Teams: []string{"beta-team"}}
@@ -243,7 +243,7 @@ func TestUpdateWorker_L2HumanStandaloneWorkerHidden(t *testing.T) {
 }
 
 // L2 humans touching owner-domain fields are rejected with 400 naming the
-// offending fields. The model slot is grant-gated (PR-B1 §2.3): a model
+// offending fields. The model slot is grant-gated (PR- §2.3): a model
 // probe lands in the grant check (403 for a human without grants), not in
 // the forbidden-field list.
 func TestUpdateWorker_L2HumanForbiddenFieldsRejected(t *testing.T) {
@@ -307,7 +307,7 @@ func TestUpdateWorker_TeamLeaderInScopeScopedFieldsForbidden(t *testing.T) {
 	}
 }
 
-// B2 red proof: a leader writing owner-domain fields (model, state) was 200
+// red proof: a leader writing owner-domain fields (model, state) was 200
 // before the field whitelist and must now be forbidden for leaders entirely.
 func TestUpdateWorker_TeamLeaderOwnerDomainRejected(t *testing.T) {
 	handler, _ := newL2UpdateRig(t)

@@ -402,12 +402,12 @@ func TestPutTaskMeta_HTTPChainRegistersRouteAndWorkerWrites(t *testing.T) {
 }
 
 // =====================================================================
-// #1467 P1b — W2 decision authority on the task-meta commit boundary
+// #1467 P1b — decision authority on the task-meta commit boundary
 // =====================================================================
 //
 // The ETag/CAS binds a commit to the version the caller read, but not to a
 // decision authority: a same-team worker holding a valid bearer could
-// rewrite the trusted W2 decision/approval metadata (decision_class,
+// rewrite the trusted decision/approval metadata (decision_class,
 // decision_status + history, review, the approval attention records) and a
 // plain leader's accept_task_result would then pass without any human
 // approval. These tests pin the commit boundary's per-caller-class rules:
@@ -449,7 +449,7 @@ func humanCR(name, matrixUserID string) *v1beta1.Human {
 	}
 }
 
-// approvalTaskMeta is the P1 fixture: a submitted result, frozen by the W2
+// approvalTaskMeta is the P1 fixture: a submitted result, frozen by the
 // stall chain, with an OPEN approval attention record raised by the
 // assignee. The r1 gate reads exactly this record.
 func approvalTaskMeta() map[string]any {
@@ -1022,9 +1022,9 @@ func TestStatusTransitionTableParity(t *testing.T) {
 // in their own name -> 200) and C3 (a worker's single forged close -> 403)
 // are the existing tests 8 and 1 above, which stay green.
 
-// 13. Duplicate identity in the PROPOSED body: D1 (worker, forged first —
-// the ordering the old map overwrite was fooled by), D2 (worker, open
-// first), D3 (leader, a provenance-legal close as the second record).
+// 13. Duplicate identity in the PROPOSED body: (worker, forged first —
+// the ordering the old map overwrite was fooled by), (worker, open
+// first), (leader, a provenance-legal close as the second record).
 func TestPutTaskMeta_DuplicateIdentityInBody(t *testing.T) {
 	base := approvalTaskMeta()
 	openRec := base["attention"].([]any)[0]
@@ -1134,7 +1134,7 @@ func TestPutTaskMeta_WorkerWriteBackKeepsAttention(t *testing.T) {
 // =====================================================================
 //
 // checkDecisionClass protected only the canonical "decision_class"
-// spelling, but the W2 acceptance guard (Python _decision_class_of,
+// spelling, but the acceptance guard (Python _decision_class_of,
 // plugins/agentteams-teamharness/mcp/lifecycle/review.py L90-93) resolves
 // the effective decision class from EITHER spelling, canonical first:
 //

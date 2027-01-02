@@ -190,9 +190,13 @@ func (r *ManagerReconciler) reconcileManagerWelcome(ctx context.Context, s *mana
 	// will atomically persist RoomID + MatrixUserID + WelcomeSent + the
 	// usual ObservedGeneration / Phase machinery in one go a few lines
 	// later.
+	// Use an optimistic lock on the claim patch: a plain MergeFrom
+	// carries no resourceVersion, so two concurrent reconciles can both
+	// "win" the claim and both send the welcome. With the lock the loser
+	// gets a Conflict and the IsConflict branch below skips the send.
 	claimCopy := m.DeepCopy()
 	claimCopy.Status.WelcomeSent = true
-	if err := r.Status().Patch(ctx, claimCopy, client.MergeFrom(m.DeepCopy())); err != nil {
+	if err := r.Status().Patch(ctx, claimCopy, client.MergeFromWithOptions(m.DeepCopy(), client.MergeFromWithOptimisticLock{})); err != nil {
 		if apierrors.IsConflict(err) {
 			// Another reconcile won the claim. The next reconcile
 			// triggered by their successful patch will read

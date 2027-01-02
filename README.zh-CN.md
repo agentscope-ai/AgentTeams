@@ -532,7 +532,8 @@ python scripts/export-debug-log.py --range 1h
 | [docs/zh-cn/design/l3-worker-scoped-read.md](docs/zh-cn/design/l3-worker-scoped-read.md) | L3 Worker 范围读访问 |
 | [docs/zh-cn/design/member-runtime-config-contract.md](docs/zh-cn/design/member-runtime-config-contract.md) | 成员运行时配置契约 |
 | [docs/zh-cn/design/teamharness/boundary-and-contracts.md](docs/zh-cn/design/teamharness/boundary-and-contracts.md) | TeamHarness v0.1 边界与契约 |
-| [docs/design/task-api-coordination.md](docs/design/task-api-coordination.md) | Task 派发、验收、通知和交付回执 |
+| [docs/design/task-api-coordination.md](docs/design/task-api-coordination.md) | Task 派发、验收、通知和交付回执 || [docs/zh-cn/design/task-completion-notification.md](docs/zh-cn/design/task-completion-notification.md) | 任务完成通知（submit_task）与生命周期 attention 事件 |
+| [docs/zh-cn/design/storage-external-s3-backend.md](docs/zh-cn/design/storage-external-s3-backend.md) | 外部 S3 兼容存储后端（`provider=s3`）：启用、兼容性、MinIO 迁移与 cutover 操作手册 |
 
 > 中文设计文档另见 [Task 协作协议](docs/design/teamharness/task-cli-protocol.md)、[持续模式](docs/design/task-persist.zh-CN.md)、[运行时集成计划](docs/design/teamharness/runtime-integration-tdd-plan.md) 和 `docs/design/internal/`。
 

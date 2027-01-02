@@ -228,6 +228,9 @@ func (h *TaskHandler) flushTaskNotification(ctx context.Context, key, kind strin
 					}
 					continue
 				}
+				if err == nil && !h.publishAssignmentContext(ctx, event, main) {
+					return taskNotificationStatus{Status: "pending"}
+				}
 			}
 			if err == nil {
 				content := map[string]any{"msgtype": "m.text", "body": event.Recipient + " 任务 " + event.TaskID + " 的要求已更新：" + event.Text + "。请读取当前任务要求，在原执行节点继续；不要重新创建任务或重复已完成的外部操作。", "m.mentions": map[string]any{"user_ids": []string{event.Recipient}}}

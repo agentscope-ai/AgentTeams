@@ -103,13 +103,13 @@ func (h *TaskHandler) publishTaskReview(ctx context.Context, key string, main, c
 
 // Publish plan changes in commit order using the same retry mechanism as
 // the initial overview. Only the announcement is retried on a lost response.
-func (h *TaskHandler) publishPlanMessages(ctx context.Context, key string, main map[string]any) {
+func (h *TaskHandler) publishPlanMessages(ctx context.Context, key string, main map[string]any) bool {
 	saved := coordinationMap(main, "task_plan")
 	overview := coordinationString(coordinationMap(saved, "request"), "overview")
 	actor := coordinationString(saved, "actor_name")
 	if overview != "" && coordinationString(saved, "overview_event_id") == "" {
 		if !h.publishTaskOverview(ctx, key, main, saved, overview) {
-			return
+			return false
 		}
 	}
 	rounds, _ := saved["pending_amendments"].([]any)
@@ -118,7 +118,7 @@ func (h *TaskHandler) publishPlanMessages(ctx context.Context, key string, main 
 		change := coordinationMap(coordinationMap(main, "task_plan_amendments"), round)
 		note := coordinationString(change, "note")
 		if note == "" {
-			return
+			return false
 		}
 		sent := h.publishTaskRoomUpdate(ctx, key, main, taskRoomUpdate{
 			actor: actor, txn: "task-amendment:" + round,
@@ -137,7 +137,31 @@ func (h *TaskHandler) publishPlanMessages(ctx context.Context, key string, main 
 			},
 		})
 		if !sent {
-			return
+			return false
 		}
 	}
+	return true
+}
+
+// Send the context of a mention first, including on recovery. A pending
+// review only concerns its own replacement, never unrelated parallel work.
+func (h *TaskHandler) publishAssignmentContext(ctx context.Context, e coordinationEvent, main map[string]any) bool {
+	key := coordinationPlanPath(e, "meta.json")
+	if !h.publishPlanMessages(ctx, key, main) {
+		return false
+	}
+	pending := coordinationMap(coordinationMap(main, "task_plan"), "pending_reviews")
+	if len(pending) == 0 {
+		return true
+	}
+	nodes, _ := main["tasks"].([]any)
+	for _, raw := range nodes {
+		node, _ := raw.(map[string]any)
+		if node["task_id"] != e.TaskID {
+			continue
+		}
+		prior := coordinationString(node, "revision_of")
+		return prior == "" || pending[prior] == nil
+	}
+	return true
 }

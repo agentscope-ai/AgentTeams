@@ -450,7 +450,8 @@ func (h *TaskHandler) projectTaskOutcome(ctx context.Context, key string, child 
 			plan := coordinationMap(main, "task_plan")
 			// An operator retry has no submission or Leader verdict. Its reason
 			// belongs to the audit record, not a review message in the room.
-			if review != nil && review.ResumeVersion == "" && !review.RetryExecution && !review.Remove && coordinationString(coordinationMap(plan, "request"), "overview") != "" {
+			// Accepted evidence stays on the review. Its successor communicates the next action.
+			if review != nil && !review.Accepted && review.ResumeVersion == "" && !review.RetryExecution && !review.Remove && coordinationString(coordinationMap(plan, "request"), "overview") != "" {
 				// Commit the display reference with the decision. A replacement
 				// can archive the node, but its immutable review stays on the child.
 				pending := coordinationMap(plan, "pending_reviews")

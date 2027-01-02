@@ -1039,3 +1039,54 @@ func TestTaskRoomIncludesVerifiedRequesterWithoutGrantingAdmin(t *testing.T) {
 		})
 	}
 }
+
+func TestAssignmentPublishesContextBeforeMentionOnRetry(t *testing.T) {
+	h, _, leader, _ := taskPlanFixture(t)
+	var visible []string
+	unavailable := true
+	mx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var msg map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&msg)
+		text := coordinationString(msg, "body")
+		if text == "Start analysis" && unavailable {
+			w.WriteHeader(503)
+			return
+		}
+		visible = append(visible, text)
+		_, _ = w.Write([]byte(`{"event_id":"$ok"}`))
+	}))
+	defer mx.Close()
+	h.coordination.deps.MatrixConfig.ServerURL = mx.URL
+	plan := planRequest()
+	plan.Nodes = plan.Nodes[:1]
+	plan.Overview = "Start analysis"
+	if w := callPlan(h, leader, plan); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	id := taskPlanExecutionID("alpha", "main", "A")
+	child, _ := h.coordination.read(t.Context(), "teams/alpha/shared/tasks/"+id+"/meta.json")
+	key := coordinationPending + coordinationString(coordinationMap(coordinationMap(child, "task_notifications"), "assigned"), "event_id") + ".json"
+	h.coordination.step(t.Context(), key)
+	if len(visible) != 0 || child["status"] != "assigned" {
+		t.Fatalf("order or dispatch changed %v %v", visible, child["status"])
+	}
+	unavailable = false
+	h.coordination.step(t.Context(), key)
+	if len(visible) != 2 || visible[0] != plan.Overview || !strings.Contains(visible[1], "Parser A") {
+		t.Fatalf("wrong room sequence %v", visible)
+	}
+}
+
+func TestReviewContinuationDoesNotRepeatSubmission(t *testing.T) {
+	for _, runtime := range []string{"codex", "qwenpaw", "claudecode", "hermes", "openhuman", "antigravity", "deepseek-harness", "qoder-subscription"} {
+		e := coordinationEvent{Protocol: "task/v1", Kind: "task_submitted", RecipientRuntime: runtime, Actor: "worker", Recipient: "leader"}
+		var delivery coordinationDelivery
+		if delivery.notificationEventType(e) != "m.room.message" {
+			t.Fatal("initial handoff missing", runtime)
+		}
+		e.DeliveryID = "next-round"
+		if delivery.notificationEventType(e) != "org.agentteams.coordination" {
+			t.Fatal("duplicate handoff", runtime)
+		}
+	}
+}

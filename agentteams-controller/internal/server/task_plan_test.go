@@ -401,7 +401,7 @@ func runWorkerSubmission(t *testing.T, h *TaskHandler, store *ossfake.Memory, id
 	if result.Task.Status == "completed" && result.Assignments == nil {
 		t.Fatal("a handoff requires a receipt list even while synchronization is pending")
 	}
-	if deliver && result.Task.Handoff != nil && result.Task.Handoff.AwaitingReply {
+	if deliver && (result.Task.Status == "submitted" || result.Task.Handoff != nil && result.Task.Handoff.AwaitingReply) {
 		acknowledgePlannedReply(t, h, store, id, caller)
 	}
 	return result.Task.SubmissionID

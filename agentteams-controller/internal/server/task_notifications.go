@@ -15,6 +15,7 @@ import (
 )
 
 type taskNotificationIntent struct {
+	AwaitingReply      bool              `json:"awaiting_reply,omitempty"`
 	ReviewStep         string            `json:"review_step,omitempty"`
 	ReviewReceipt      string            `json:"review_receipt,omitempty"`
 	ReviewSubmission   string            `json:"review_submission,omitempty"`
@@ -79,6 +80,9 @@ func (h *TaskHandler) flushTaskNotification(ctx context.Context, key, kind strin
 		intent, exists := intents[kind]
 		if !exists {
 			return taskNotificationStatus{Status: "pending", Error: "notification intent missing"}
+		}
+		if intent.AwaitingReply {
+			return taskNotificationStatus{Status: "pending"}
 		}
 		if intent.Status == "queued" {
 			return taskNotificationStatus{Status: "queued", EventID: intent.EventID, Recipient: intent.Recipient}

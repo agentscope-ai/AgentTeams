@@ -211,9 +211,22 @@ func (h *TaskRecoveryHandler) owns(ctx context.Context, caller *authpkg.CallerId
 // A later chat turn can submit after the execution already sent a progress
 // reply. The handoff flag is cleared atomically with its own acknowledgement,
 // so an older delivered checkpoint cannot satisfy a still-pending handoff.
-func needsHandoffReply(task map[string]json.RawMessage, cp *taskCheckpoint) bool {
+func awaitingReviewReply(task map[string]json.RawMessage) (map[string]taskNotificationIntent, bool) {
+	var intents map[string]taskNotificationIntent
+	var id string
+	if json.Unmarshal(task["task_notifications"], &intents) != nil || json.Unmarshal(task["submission_id"], &id) != nil || id == "" {
+		return nil, false
+	}
+	n := intents["submitted"]
+	return intents, n.AwaitingReply && n.Status == "pending" && n.Event.SubmissionID == id
+}
+
+func needsSubmissionReply(task map[string]json.RawMessage, cp *taskCheckpoint) bool {
 	if cp == nil || cp.Delivery != "delivered" || unresolvedOperation(cp) {
 		return false
+	}
+	if _, waiting := awaitingReviewReply(task); waiting {
+		return true
 	}
 	var handoff taskHandoff
 	var submissionID string
@@ -267,7 +280,7 @@ func recoveryStatus(task map[string]json.RawMessage) bool {
 		if json.Unmarshal(task["task_handoff"], &handoff) == nil && handoff.SubmissionID != "" && handoff.SubmissionID == submissionID && unresolvedOperation(cp) {
 			return true
 		}
-		if (cp.Delivery == "pending" && cp.Result != nil) || needsHandoffReply(task, cp) {
+		if (cp.Delivery == "pending" && cp.Result != nil) || needsSubmissionReply(task, cp) {
 			return true
 		}
 		if cp.Result != nil || cp.Delivery != "" || unresolvedOperation(cp) {
@@ -638,6 +651,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		writeError(w, 409, "this saved result requires device-scoped Matrix delivery")
 		return
 	}
+	previousReply := execution.Checkpoint
 	switch input.Action {
 	case "resume_interrupted":
 		// A replacement Worker can perform independent work after looking for a
@@ -770,7 +784,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	var submissionID string
 	_ = json.Unmarshal(task["submission_id"], &submissionID)
 	if input.Action == "claim" && (status == "submitted" || status == "completed") &&
-		(execution.Checkpoint == nil || execution.Checkpoint.Result == nil || needsHandoffReply(task, execution.Checkpoint)) {
+		(execution.Checkpoint == nil || execution.Checkpoint.Result == nil || needsSubmissionReply(task, execution.Checkpoint)) {
 		old := execution.Checkpoint
 		if unresolvedOperation(old) || submissionID == "" {
 			writeError(w, 409, "verify the submitted operation and result before delivery")
@@ -842,6 +856,21 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	}
 	// Commit the handoff release with the validated Matrix acknowledgement.
 	// A crash before projection is recovered by the normal notification scan.
+	releaseReview := false
+	if cp := execution.Checkpoint; status == "submitted" && input.Action == "checkpoint" && cp != nil && cp.Delivery == "delivered" &&
+		(previousReply == nil || previousReply.ReplyEvent != cp.ReplyEvent) {
+		if intents, waiting := awaitingReviewReply(task); waiting {
+			if !strings.HasPrefix(cp.ReplyEvent, "$") || len(cp.ReplyEvent) < 2 {
+				writeError(w, 409, "review requires the Matrix reply event")
+				return
+			}
+			notice := intents["submitted"]
+			notice.AwaitingReply = false
+			intents["submitted"] = notice
+			task["task_notifications"], _ = json.Marshal(intents)
+			releaseReview = true
+		}
+	}
 	releaseHandoff := false
 	if cp := execution.Checkpoint; status == "completed" && input.Action == "checkpoint" && cp != nil && cp.Delivery == "delivered" {
 		var receipt taskHandoff
@@ -870,6 +899,9 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 			writeError(w, 503, "execution commit failed")
 		}
 		return
+	}
+	if releaseReview {
+		h.tasks.flushTaskNotification(r.Context(), key, "submitted")
 	}
 	if releaseHandoff {
 		var child map[string]any

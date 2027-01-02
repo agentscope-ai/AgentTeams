@@ -1173,3 +1173,29 @@ def test_wait_receipt_closes_only_matching_probe_without_replaying_plan(bridge):
     assert "long report" not in str(receipt) and len(str(receipt)) < 400
     for wrong in [dict(delivery="old"), dict(complete=False), dict(reviewedSteps="old"), dict(report="quiet")]:
         assert not run(**wrong)["phaseComplete"]
+
+
+@pytest.mark.parametrize("change,terminal", [
+    ({}, True), ({"dispatchStatus": "pending"}, False), ({"effect": "unknown"}, False),
+    ({"correctionId": ""}, False), ({"ok": False}, False),
+    ({"roomId": "!another:test"}, False), ({"kind": "execution"}, False),
+    ({"id": "other"}, False), ({"multiple": True}, False), ({"edit": True}, False),
+])
+def test_main_append_note_owns_only_its_own_room_reply(bridge, change, terminal):
+    context = dict(role="leader", sourceRoom="!room:test", sourceEvent="$ask")
+    if change.get("multiple"):
+        context["sources"] = [{"eventId": "$ask"}, {"eventId": "$another"}]
+    args = dict(action="amend", taskId="main", spec="Verify the fix", note="I'll have QA verify the fix.")
+    if not change.get("edit"):
+        args["replacementNodes"] = [dict(id="verify", assignedTo="qa", spec="Verify", dependsOn=[])]
+    result = dict(task=dict(id="main", kind="main", roomId="!room:test", status="in_progress"),
+                  effect="committed", dispatchStatus="ready", correctionId="a" * 64)
+    for key in ("id", "kind", "roomId"):
+        if key in change:
+            result["task"][key] = change[key]
+    result.update({k: change[k] for k in ("effect", "dispatchStatus", "ok", "correctionId") if k in change})
+    outcome = bridge.invoke(dict(operation="task", context=context, arguments=args), call=lambda _: result)
+    assert outcome["phaseComplete"] is terminal
+    if terminal:
+        assert outcome["receiptId"] and not outcome.get("displayText")
+        assert args["note"] not in outcome["fact"]

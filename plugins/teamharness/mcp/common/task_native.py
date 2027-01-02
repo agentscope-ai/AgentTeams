@@ -509,6 +509,10 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
         receipt = receipts.planning_receipt(result, identity)
     elif action in {"accept", "reject"}:
         receipt = receipts.review_receipt(result, identity, review[1], action)
+    elif (action == "amend" and arguments.get("replacementNodes") and arguments.get("note")
+          and context.get("role") in {"leader", "team_leader"} and len(sources) <= 1
+          and not context.get("inputRefreshPending")):
+        receipt = receipts.room_amendment_receipt(result, identity, _source_room(context))
     else:
         receipt = receipts.task_receipt(result, identity, action)
     if receipt:

@@ -83,7 +83,7 @@ func (d *DockerBackend) RemoveStoppedRuntime(ctx context.Context, name, instance
 	if !ok || id == "" || started == "" {
 		return false, errors.New("invalid Docker start identity")
 	}
-	status, err := d.Status(ctx, name)
+	status, err := d.inspectContainer(ctx, name)
 	if err != nil {
 		return false, err
 	}
@@ -100,6 +100,9 @@ func (d *DockerBackend) RemoveStoppedRuntime(ctx context.Context, name, instance
 	}
 	if code != http.StatusNoContent && code != http.StatusNotFound {
 		return false, fmt.Errorf("remove stopped container: HTTP %d", code)
+	}
+	if status.EnvProxyID != "" {
+		return false, d.removeEnvProxy(ctx, d.containerPrefix+name, status.EnvProxyID)
 	}
 	return false, nil
 }

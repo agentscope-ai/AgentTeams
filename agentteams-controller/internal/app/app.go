@@ -852,6 +852,7 @@ func (a *App) adminPasswordRotation() *credentials.AdminPasswordRotation {
 
 func (a *App) initHTTPServer(_ context.Context) error {
 	a.httpServer = server.NewHTTPServer(a.cfg.HTTPAddr, server.ServerDeps{
+		DataDir:               a.cfg.DataDir,
 		DefaultBackendRuntime: a.cfg.WorkerBackendRuntime,
 		HandoffMatrix:         a.provisioner.HandoffMatrix(),
 		Client:                a.mgr.GetClient(),

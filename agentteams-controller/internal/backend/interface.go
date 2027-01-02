@@ -204,6 +204,7 @@ type CreateRequest struct {
 	Name         string            `json:"name"`
 	Image        string            `json:"image,omitempty"`
 	Env          map[string]string `json:"env,omitempty"`
+	PrivateEnv   map[string]string `json:"-"` // Private egress credentials, never Worker env.
 	Subscription string            `json:"subscription,omitempty"`
 	Runtime      string            `json:"runtime,omitempty"` // "openclaw" | "copaw" | "hermes" | "qwenpaw" | "deepseek-harness"
 	// RuntimeFallback is the value used by Backend.Create when Runtime is
@@ -350,6 +351,10 @@ type ServiceBackend interface {
 
 // WorkerResult holds the result of a worker operation.
 type WorkerResult struct {
+	EnvProxyID          string `json:"-"`
+	envProxyOwner       string
+	envProxyApprovals   bool
+	dockerName          string
 	dockerProcessExited bool         // Docker inspect confirmed Running=false and PID=0.
 	Name                string       `json:"name"`
 	Backend             string       `json:"backend"`

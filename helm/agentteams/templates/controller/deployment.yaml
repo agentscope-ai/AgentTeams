@@ -45,6 +45,10 @@ spec:
               value: {{ printf ":%v" .Values.controller.service.targetPort | quote }}
             - name: AGENTTEAMS_METRICS_BIND_ADDR
               value: {{ ternary .Values.controller.metrics.bindAddress "0" .Values.controller.metrics.enabled | quote }}
+            {{- if not .Values.controller.env.AGENTTEAMS_K8S_ENVPROXY_IMAGE }}
+            - name: AGENTTEAMS_K8S_ENVPROXY_IMAGE
+              value: "{{ .Values.controller.image.repository }}:{{ $tag }}"
+            {{- end }}
             - name: AGENTTEAMS_CONTROLLER_URL
               value: {{ include "agentteams.controller.internalURL" . | quote }}
             {{- if .Values.unifiedEntry.enabled }}

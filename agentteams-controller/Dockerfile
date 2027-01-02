@@ -25,6 +25,7 @@ COPY . .
 ARG CONTROLLER_VERSION=dev
 RUN CGO_ENABLED=1 go build -ldflags "-X main.version=${CONTROLLER_VERSION} -extldflags '-static'" -o /agentteams-controller ./cmd/controller/
 RUN CGO_ENABLED=0 go build -o /agt ./cmd/agt/
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /agentteams-envproxy ./cmd/envproxy/
 
 # ============ Stage 2: mc (MinIO Client) ============
 FROM ${HIGRESS_REGISTRY}/higress/mc:20260216 AS mc
@@ -46,11 +47,12 @@ RUN apk add --no-cache curl && \
 # ============ Final: Minimal image with all artifacts ============
 FROM ${HIGRESS_REGISTRY}/higress/alpine:3.20
 
-RUN apk add --no-cache bash jq curl unzip kubectl
+RUN apk add --no-cache bash jq curl unzip kubectl ca-certificates iptables ip6tables
 
 COPY --from=mc /usr/bin/mc /usr/local/bin/mc
 COPY --from=builder /agentteams-controller /usr/local/bin/agentteams-controller
 COPY --from=builder /agt /usr/local/bin/agt
+COPY --from=builder /agentteams-envproxy /usr/local/bin/agentteams-envproxy
 COPY --from=kube-bin /kube-apiserver /usr/local/bin/kube-apiserver
 COPY config/crd/ /opt/agentteams/config/crd/
 COPY config/apparmor/ /opt/agentteams/config/apparmor/

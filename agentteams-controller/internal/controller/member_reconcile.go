@@ -680,6 +680,9 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 	// doc). Both Worker and Team paths fill this boolean with their own
 	// equivalence check so this phase stays agnostic of the upstream CR.
 	specChanged := m.SpecChanged
+	// Migrate containers predating projection using the same busy-worker
+	// checks as a Docker image upgrade, including when the image is pinned.
+	migratePrivateEnv := (wb.Name() == "docker" || wb.Name() == "k8s") && m.Spec.SecureEnvRevision != "" && result.EnvProxyID == ""
 	// A conflicting status write can lose the hash recorded at container creation.
 	// Compare observed collaboration identity so a stale Docker process cannot
 	// adopt the desired hash while still dispatching tools with the old role.
@@ -691,13 +694,17 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 	owner, worker := m.Owner.(*v1beta1.Worker)
 	if resolver, ok := wb.(interface {
 		DefaultWorkerImageID(context.Context, string) (string, error)
-	}); ok && worker && m.Spec.Image == "" && result.ImageID != "" && result.Status != backend.StatusNotFound {
-		runtime := backend.ResolveRuntime(m.Spec.DeploymentRuntime(), d.DefaultRuntime)
-		id, err := resolver.DefaultWorkerImageID(ctx, runtime)
-		if err != nil {
-			return reconcile.Result{}, fmt.Errorf("prepare default Worker image: %w", err)
+	}); worker && result.Status != backend.StatusNotFound && (migratePrivateEnv || (ok && m.Spec.Image == "" && result.ImageID != "")) {
+		var id string
+		var err error
+		if !migratePrivateEnv {
+			runtime := backend.ResolveRuntime(m.Spec.DeploymentRuntime(), d.DefaultRuntime)
+			id, err = resolver.DefaultWorkerImageID(ctx, runtime)
+			if err != nil {
+				return reconcile.Result{}, fmt.Errorf("prepare default Worker image: %w", err)
+			}
 		}
-		if id != "" && id != result.ImageID {
+		if migratePrivateEnv || (id != "" && id != result.ImageID) {
 			if result.Status != backend.StatusStopped {
 				// An accepted Matrix notification can leave the inbox long before
 				// the execution finishes. Never roll the image over a busy worker.
@@ -951,7 +958,11 @@ func createMemberContainer(ctx context.Context, d MemberDeps, m MemberContext, s
 		state.ProvResult = prov
 	}
 
-	workerEnv, err := buildMemberWorkerEnv(ctx, d, m, prov)
+	var privateEnv map[string]string
+	if (wb.Name() == "docker" || wb.Name() == "k8s") && m.Spec.SecureEnvRevision != "" {
+		privateEnv = make(map[string]string)
+	}
+	workerEnv, err := buildMemberEnv(ctx, d, m, prov, privateEnv)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
@@ -981,6 +992,7 @@ func createMemberContainer(ctx context.Context, d MemberDeps, m MemberContext, s
 		Subscription:       m.Spec.Subscription,
 		RuntimeFallback:    d.DefaultRuntime,
 		Env:                workerEnv,
+		PrivateEnv:         privateEnv,
 		BackendRuntime:     m.BackendRuntime,
 		SandboxSetName:     backend.BuiltinSandboxInstanceName,
 		ExtraHosts:         extraHostsForBackend(wb),
@@ -1099,6 +1111,10 @@ func (m MemberContext) collaborationRole() MemberRole {
 }
 
 func buildMemberWorkerEnv(ctx context.Context, d MemberDeps, m MemberContext, prov *service.WorkerProvisionResult) (map[string]string, error) {
+	return buildMemberEnv(ctx, d, m, prov, nil)
+}
+
+func buildMemberEnv(ctx context.Context, d MemberDeps, m MemberContext, prov *service.WorkerProvisionResult, private map[string]string) (map[string]string, error) {
 	if d.EnvBuilder == nil {
 		return nil, fmt.Errorf("worker env builder is not configured")
 	}
@@ -1147,7 +1163,11 @@ func buildMemberWorkerEnv(ctx context.Context, d MemberDeps, m MemberContext, pr
 			if _, taken := workerEnv[k]; taken {
 				return nil, fmt.Errorf("private environment conflicts with existing variable %s", k)
 			}
-			workerEnv[k] = string(v)
+			if private != nil {
+				private[k] = string(v)
+			} else {
+				workerEnv[k] = string(v)
+			}
 		}
 	}
 	return workerEnv, nil

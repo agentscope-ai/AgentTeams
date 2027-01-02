@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"path"
+	"time"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
@@ -26,6 +27,9 @@ func (h *TaskHandler) amendTaskPlan(w http.ResponseWriter, r *http.Request, key,
 	caller := authpkg.CallerFromContext(r.Context())
 	revision := taskReview{ID: taskRevisionID(team, coordinationString(task, "task_id"), caller.Username, input), Status: "revision", Actor: "leader:" + caller.Username,
 		Remove: input.Remove, Note: input.Note, ReplacementSpec: input.Spec, ReplacementNodes: input.ReplacementNodes}
+	if input.Remove {
+		revision.SubmissionID = coordinationString(task, "submission_id")
+	}
 	saved := coordinationMap(task, "task_revision")
 	if saved != nil {
 		if saved["id"] != revision.ID {
@@ -34,12 +38,12 @@ func (h *TaskHandler) amendTaskPlan(w http.ResponseWriter, r *http.Request, key,
 		}
 	} else {
 		status := coordinationString(task, "status")
-		if status != "planned" && status != "assigned" && status != "in_progress" {
+		if !input.Remove && status != "planned" && status != "assigned" && status != "in_progress" {
 			writeError(w, 409, "use the exact candidate review to revise submitted or blocked work")
 			return true
 		}
-		if input.Remove && !canRemoveUnstartedTask(task) {
-			writeError(w, 409, "only unstarted planned nodes without human approval can be removed")
+		if input.Remove && !canRetireStep(main, task) {
+			writeError(w, 409, "retain required dependencies and finish active work before retiring a step")
 			return true
 		}
 		if h.coordination == nil {
@@ -75,6 +79,10 @@ func (h *TaskHandler) amendTaskPlan(w http.ResponseWriter, r *http.Request, key,
 			}
 			task["spec"] = input.Spec
 		}
+		if input.Remove && status == "submitted" {
+			task["reviewed_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+			supersedeApproval(task)
+		}
 		task["status"], task["task_revision"] = "revision", revision
 		appendTaskOperationHistory(task, status, "revision", "amend: "+input.Note, authzActor(caller))
 		next, _ := json.Marshal(task)
@@ -105,4 +113,41 @@ func (h *TaskHandler) amendTaskPlan(w http.ResponseWriter, r *http.Request, key,
 
 func canRemoveUnstartedTask(task map[string]any) bool {
 	return task["status"] == "planned" && task["execution"] == nil && task["task_notifications"] == nil && task["task_submission"] == nil && task["task_handoff"] == nil && task["task_review"] == nil && task["decision_class"] != "r1" && task["decisionClass"] != "r1"
+}
+
+// Retirement never accepts a candidate or releases work gated on its result.
+// For a submitted step, first replan dependent work or submit a revision.
+func canRetireStep(main, child map[string]any) bool {
+	if canRemoveUnstartedTask(child) {
+		return true
+	}
+	if child["status"] != "submitted" || child["task_review"] != nil || child["task_revision"] != nil || child["task_cancellation"] != nil || child["task_handoff"] != nil || coordinationString(child, "submission_id") == "" {
+		return false
+	}
+	return independentStep(main, child)
+}
+
+func independentStep(main, child map[string]any) bool {
+	id := coordinationString(child, "task_id")
+	nodes, _ := main["tasks"].([]any)
+	if len(nodes) < 2 || !taskReviewMembership(main, child) {
+		return false
+	}
+	for _, item := range nodes {
+		n, _ := item.(map[string]any)
+		if n["parent_task_id"] == id {
+			return false
+		}
+		var deps []string
+		raw, _ := json.Marshal(n["depends_on"])
+		if json.Unmarshal(raw, &deps) != nil {
+			return false
+		}
+		for _, dep := range deps {
+			if dep == id {
+				return false
+			}
+		}
+	}
+	return true
 }

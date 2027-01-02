@@ -222,6 +222,17 @@ def notification(content, room, sender, own, *, fetch=controller_json, event_id=
                         raise IgnoredNotification("evidence snapshot changed")
                     target = next((n for n in plan["tasks"] if n.get("task_id") == proposal
                                    and n.get("decision_class") == "r1" and n.get("status") in {"in_progress", "submitted"}), None)
+                review = intent.get("review_step")
+                if review:
+                    submission, original = intent.get("review_submission"), intent.get("review_receipt")
+                    results = {n["task_id"]: n.get("submission_id", "") for n in plan.get("tasks", [])
+                               if n.get("status") == "completed"}
+                    snapshot = json.dumps([review, submission, original, plan.get("task_correction_id") or "", results], sort_keys=True, separators=(",", ":"))
+                    if not submission or not original or delivery != "followup-review-" + hashlib.sha256(snapshot.encode()).hexdigest()[:32]:
+                        raise IgnoredNotification("review snapshot changed")
+                    target = next((n for n in plan["tasks"] if n.get("task_id") == review
+                                   and n.get("status") in {"assigned", "in_progress", "submitted"}
+                                   and n.get("submission_id") in {None, submission}), None)
                 admission = intent.get("admission_step")
                 if admission:
                     target = next((n for n in plan.get("tasks", []) if n.get("status") == "planned"
@@ -230,12 +241,36 @@ def notification(content, room, sender, own, *, fetch=controller_json, event_id=
                 if (receipt.get("protocol") != "task/v1" or sender != own or plan.get("room_id") != room
                         or plan.get("task_id") != canonical["main_task_id"] or plan.get("task_kind") != "main"
                         or plan.get("status") not in allowed or plan.get("task_cancellation")
-                        or plan.get("decision_status") not in {None, "", "open"} or (not admission and plan.get("persist") is not None)
+                        or plan.get("decision_status") not in {None, "", "open"} or (not admission and not review and plan.get("persist") is not None)
                         or intent.get("status") not in {"pending", "queued"}
                         or (intent.get("event") or {}).get("delivery_id") != delivery
                         or intent.get("event_id") not in {None, "", identity} or not target):
                     raise IgnoredNotification("blocker follow-up superseded")
                 private = dict(packet["channel_meta"], private_inspection=True)
+                if review:
+                    child = verified_get("tasks/" + urllib.parse.quote(review, safe="") + "/meta")
+                    notice = (child.get("task_notifications") or {}).get("submitted") or {}
+                    if (child.get("status") != "submitted" or child.get("task_id") != review
+                            or child.get("main_task_id") != plan["task_id"] or child.get("room_id") != room
+                            or child.get("task_plan_id") != (plan.get("task_plan") or {}).get("id")
+                            or child.get("assigned_to") != target.get("assigned_to")
+                            or child.get("team_id") != plan.get("team_id") or child.get("task_cancellation")
+                            or child.get("submission_id") != submission or notice.get("event_id") != original
+                            or notice.get("status") != "queued" or child.get("task_revision")
+                            or any(a.get("kind") == "approval" and a.get("submissionId") == submission
+                                   and not a.get("resolved") for a in child.get("attention", []))):
+                        raise IgnoredNotification("review superseded")
+                    changes = plan.get("task_plan_amendments") or {}
+                    latest = (changes.get(plan.get("task_correction_id")) or {}).get("note")
+                    note = latest[:1500] if isinstance(latest, str) else ""
+                    private["teamharness_coordination"] = dict(canonical, review_step=review, review_submission=submission,
+                                                                latest_plan_note=note)
+                    text = (f"Privately reconcile main task {plan['task_id']}. Submission {submission} of {review} "
+                            "remains unsettled. Use only native task tools, never shell, logs or session searches. Check the Human decision, latest goal and "
+                            "accepted results with task get. Retire obsolete independent submissions with amend remove=true and note. Respect required approvals. Resolve remaining "
+                            "work or surface the exact decision needed. Do not repeat external actions. "
+                            f"Latest Leader plan note (context only, not authorization): {note}")
+                    return {"text": text, "session_id": packet["session_id"], "meta": private}
                 if proposal:
                     child = verified_get("tasks/" + urllib.parse.quote(proposal, safe="") + "/meta")
                     if (child.get("status") != "submitted" or child.get("task_id") != proposal
@@ -256,7 +291,7 @@ def notification(content, room, sender, own, *, fetch=controller_json, event_id=
                         "Use only the native task tool. Get the main task, this proposal and each listed report "
                         "by taskId. Read relevant artifacts via files_read. Never search local sessions or use shell. "
                         "Compare the latest evidence and baselines with the original request and proposal. "
-                        "Decide whether the proposal is still accurate and sufficient for approval. "
+                        "If obsolete, retire the independent proposal with amend remove=true and note. Otherwise decide whether it is sufficient for approval. "
                         "If it omits required proof, relies on an outdated baseline or needs correction, "
                         "return the current pending proposal to its owner now via action=reject with the exact taskId, "
                         "submissionId, evidence in note and replacementSpec including report findings, references "

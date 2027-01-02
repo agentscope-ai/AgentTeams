@@ -68,7 +68,7 @@ TASK_SCHEMA = {
             "goal": {"type": "string", "description": "The Human's goal, conditions, scope and restrictions in their own words. Omit when following the existing task."},
             "resolvedBy": {"type": "string", "description": "Leader amend only. For an already reviewed obsolete blocker, provide a completed successor execution ID from the same plan and a note explaining coverage. Omit spec."},
             "resumeInput": {"type": "string", "description": "Leader reject only. If the only blocker is one named main attachment, wait for that exact file and retry once. Omit replacementSpec."},
-            "remove": {"type": "boolean", "description": "Leader amend only: use true with execution taskId and note alone to remove an obsolete planned step or cancel an already reviewed obsolete blocked step. Downstream steps inherit its prerequisites. Never remove required work or approval steps."},
+            "remove": {"type": "boolean", "description": "Leader amend only. With execution taskId and note, retire an obsolete planned step, reviewed blocker or independent submitted proposal, including pending or rejected approval. Explain what changed. Never drop a required gate or accept discarded results."},
             "taskId": {"type": "string", "description": "Required except create. Use the public Task ID. For amend, use an execution ID to update its requirements or the main Task ID with replacementNodes to add missing steps."},
             "leader": {"type": "string", "description": "For create: registered Leader name."},
             "title": {"type": "string", "description": "For create: concise original request title. To rename your main Task use amend with taskId, title and note alone. No spec."},

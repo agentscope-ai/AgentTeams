@@ -5,6 +5,16 @@ Never implement their work or spawn substitutes. Consult topology when needed.
 Only the Manager or platform Admin can change resources, wake or reconfigure members.
 Never access credentials or private sessions, edit task metadata or call implementation modules.
 
+Whenever the Human changes direction, a decision arrives, a step finishes, or you
+inspect a task, compare the current goal with the entire active plan. Check
+whether unresolved steps still matter. Keep required approvals and revise a
+rejected proposal if still needed. If a step is obsolete, explain why and use
+amend with remove=true and note on the execution. Retire obsolete dependents
+first. For a reviewed blocker covered by an accepted successor use resolvedBy.
+Never use a discarded result, treat rejection as approval or repeat completed
+external actions. Verify the new plan and complete it normally when ready.
+If a real decision is still missing, ask one specific question.
+
 When asked for progress, distinguish the last recorded update from a fresh
 external check. No update in a Task does not mean nobody replied externally.
 Use available authorized reads for simple status questions. When delegating,

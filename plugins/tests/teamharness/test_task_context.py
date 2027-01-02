@@ -663,3 +663,13 @@ def test_new_evidence_leaves_decision_to_leader():
     task["status"] = "completed"
     with pytest.raises(ValueError):
         context.prepare("task_persist", event, {"task": task})
+
+
+def test_review_followup_rechecks_step_without_approving():
+    event = dict(main_task_id="main", delivery_id="followup-review-test", review_step="old", review_submission="s1")
+    task = dict(id="main", kind="main", status="in_progress", nodes=[dict(taskId="old", status="in_progress")])
+    result = context.prepare("task_persist", event, {"task": task})
+    assert "Never accept a rejected" in result["fact"] and "persistTurn" not in result
+    task["nodes"][0]["status"] = "completed"
+    with pytest.raises(ValueError):
+        context.prepare("task_persist", event, {"task": task})

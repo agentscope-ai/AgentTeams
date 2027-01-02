@@ -307,8 +307,8 @@ func (h *TaskHandler) nativeOperationScope(w http.ResponseWriter, r *http.Reques
 				if resolution {
 					replay = coordinationMap(coordinationMap(coordinationMap(main, "task_attempts"), id), "resolution")["id"] == scope.RevisionID
 				}
-				if amendment.Remove && !resolution && !canRemoveUnstartedTask(child) {
-					httputil.WriteJSON(w, 409, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "message": "only unstarted planned nodes without human approval can be removed"})
+				if amendment.Remove && !resolution && !canRetireStep(main, child) {
+					httputil.WriteJSON(w, 409, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "message": "retain required dependencies and finish active work before retiring a step"})
 					return "", scope, false
 				}
 				if !replay && !taskReviewMembership(main, child) {
@@ -316,7 +316,7 @@ func (h *TaskHandler) nativeOperationScope(w http.ResponseWriter, r *http.Reques
 					return "", scope, false
 				}
 			}
-			if task.Kind == "execution" && !replay && !resolution && (task.Status == "submitted" || taskStatusIsTerminal(task.Status)) {
+			if task.Kind == "execution" && !replay && !resolution && !(amendment.Remove && task.Status == "submitted") && (task.Status == "submitted" || taskStatusIsTerminal(task.Status)) {
 				httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target",
 					"message": "execution already submitted or closed; use an exact candidate review, rework, or amend the main Task with correction nodes"})
 				return "", scope, false

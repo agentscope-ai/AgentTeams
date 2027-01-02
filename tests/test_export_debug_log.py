@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -106,6 +106,46 @@ class RoomMessageExportTests(unittest.TestCase):
 
 
 class SessionExportTests(unittest.TestCase):
+    def test_openclaw_keeps_recent_messages_with_an_unreadable_last_line(self):
+        path = '/sessions/current.jsonl'
+        since = exporter.parse_ts('2026-12-25T10:00:00Z')
+        header = {'type': 'session', 'timestamp': '2026-12-25T01:00:00Z'}
+        old = {'type': 'message', 'timestamp': '2026-12-25T02:00:00Z'}
+        recent = {'type': 'message', 'timestamp': '2026-12-25T11:00:00Z'}
+        body = ''.join(json.dumps(row) + '\n' for row in (header, old, recent))
+        for tail in ['{"type":"message","timestamp":', '\n', 'null', '{"timestamp":123}']:
+            with self.subTest(tail=tail), tempfile.TemporaryDirectory() as directory:
+                responses = {
+                    "ls '/sessions'/*.jsonl 2>/dev/null": path,
+                    f"head -1 '{path}'": json.dumps(header),
+                    f"tail -1 '{path}'": tail,
+                    f"cat '{path}'": body + tail,
+                }
+                with patch.object(exporter, 'docker_exec', side_effect=lambda _, cmd: responses.get(cmd, '')):
+                    result = exporter.export_openclaw_sessions(
+                        'worker', '/sessions', since, Path(directory), True)
+                self.assertEqual(result, (1, 1))
+                with (Path(directory) / 'current.jsonl').open(encoding='utf-8') as saved:
+                    self.assertEqual([json.loads(line) for line in saved], [header, recent])
+
+    def test_openclaw_skips_full_read_when_last_message_is_old(self):
+        path = '/sessions/old.jsonl'
+        responses = {
+            "ls '/sessions'/*.jsonl 2>/dev/null": path,
+            f"head -1 '{path}'": '{"type":"session","timestamp":"2026-12-25T01:00:00Z"}',
+            f"tail -1 '{path}'": '{"type":"message","timestamp":"2026-12-25T02:00:00Z"}',
+        }
+        since = exporter.parse_ts('2026-12-25T10:00:00Z')
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(exporter, 'docker_exec',
+                              side_effect=lambda _, cmd: responses.get(cmd, '')) as execute:
+                result = exporter.export_openclaw_sessions(
+                    'worker', '/sessions', since, Path(directory), True)
+            self.assertIn(call('worker', f"tail -1 '{path}'"), execute.call_args_list)
+            self.assertNotIn(call('worker', f"cat '{path}'"), execute.call_args_list)
+            self.assertEqual(result, (0, 0))
+            self.assertFalse((Path(directory) / 'old.jsonl').exists())
+
     def test_jsonl_exports_preserve_unicode_line_separators(self):
         path = '/sessions/current.jsonl'
         message = {'type': 'message', 'role': 'user', 'content': 'a\u0085b\u2028c\u2029d'}

@@ -438,11 +438,19 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			// payload is served by GET /api/v1/coordination/events/{id}. This
 			// keeps handoffs below the 65,535-byte Matrix PDU limit regardless
 			// of task-spec size.
-			content := fitMatrixNotification(e, coordinationMatrixNotification(e, p))
+			content := coordinationMatrixNotification(e, p)
+			notice := coordinationMap(coordinationMap(t, "task_notifications"), "submitted")
+			combined := e.Kind == "task_submitted" && d.Replays == 0 && e.DeliveryID == "" && notice["combined"] == true && coordinationString(coordinationMap(notice, "event"), "submission_id") == e.SubmissionID
+			if combined {
+				request := coordinationMap(coordinationMap(t, "task_submission"), "request")
+				content = reviewMessage(e, coordinationString(request, "summary"), coordinationString(request, "handoff"))
+			} else {
+				content = fitMatrixNotification(e, content)
+			}
 			pduBytes := matrixContentBytes(content)
 			id, sendErr := h.sendMatrixEvent(ctx, e.ActorRole, e.ActorName, e.RoomID, d.matrixTransactionID(), d.notificationEventType(e), content, false)
 			if sendErr != nil {
-				if me, ok := sendErr.(*matrixSendError); ok && (me.StatusCode == http.StatusRequestEntityTooLarge || me.ErrCode == "M_TOO_LARGE") {
+				if me, ok := sendErr.(*matrixSendError); !combined && ok && (me.StatusCode == http.StatusRequestEntityTooLarge || me.ErrCode == "M_TOO_LARGE") {
 					// A 413 can still occur on a large descriptor; compact once
 					// and retry instead of retrying the same oversized PDU.
 					compact := compactMatrixNotification(e)

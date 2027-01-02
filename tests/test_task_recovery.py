@@ -62,6 +62,19 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(headers["authorization"], "Bearer scoped-worker-token")
         self.assertEqual(headers["x-agentteams-process-id"], "actual-start")
 
+    def test_only_task_claim_negotiates_combined_publication(self):
+        with patch.dict(os.environ, {"AGENTTEAMS_CONTROLLER_URL": "http://controller.invalid"}), \
+                patch("task_recovery.Path.read_text", return_value="worker-token"), \
+                patch("task_recovery.urllib.request.urlopen", side_effect=lambda *args, **kw: io.BytesIO(b'{}')) as send:
+            recovery = Recovery(device_delivery=True)
+            for path, action, expected in (("tasks/t/execution", "claim", "matrix-v1"),
+                                           ("tasks/t/execution", "checkpoint", None),
+                                           ("runtime/matrix", "claim", None)):
+                recovery.request("POST", path, {"action": action})
+                headers = {k.lower(): v for k, v in send.call_args.args[0].header_items()}
+                self.assertEqual(headers.get("x-agentteams-review-reply"), expected)
+                self.assertEqual(headers["x-agentteams-reply-scope"], "device-v1")
+
     def test_temporary_controller_failure_is_a_controlled_tool_error(self):
         failures = [urllib.error.HTTPError("http://controller", 503, "Unavailable", {}, None),
             urllib.error.URLError("connection reset"), TimeoutError()]
@@ -644,6 +657,18 @@ class RecoveryTests(unittest.TestCase):
         self.recovery.interrupted("stable-task", "team")
         self.assertEqual(self.task, before)
         self.request.assert_not_called()
+
+    def test_combined_review_receipt_suppresses_a_second_worker_message(self):
+        self.task.update(status="submitted", result_path="report.md")
+        result = copy.deepcopy(self.task)
+        result["execution"]["checkpoint"].update(delivery="delivered", reply_event="$combined")
+        claimed = {"task": result, "execution": result["execution"], "saved_result": "Saved report"}
+        self.request.side_effect = [self.snapshot, claimed]
+        with patch.object(self.recovery, "save_reply") as upload:
+            saved, body = self.recovery.prepare_reply("stable-task", "team", "Later callback")
+            self.assertEqual(saved["execution"]["checkpoint"]["reply_event"], "$combined")
+            self.assertEqual(body, "")
+            upload.assert_not_called()
 
     def test_native_callback_reclaims_only_its_process_and_delivers_saved_submission(self):
         self.task.update(status="submitted")

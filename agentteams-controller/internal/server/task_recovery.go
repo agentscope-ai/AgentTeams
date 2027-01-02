@@ -866,6 +866,9 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		if r.Header.Get("X-AgentTeams-Reply-Scope") == "device-v1" {
 			cp.ReplyAttempt = &matrixReplyAttempt{State: "ready"}
 		}
+		if r.Header.Get("X-AgentTeams-Review-Reply") == "matrix-v1" {
+			h.tasks.combineReview(r.Context(), task, &cp, string(result))
+		}
 		if err := h.validateCheckpoint(r.Context(), key, old, &cp); err != nil {
 			writeError(w, 409, err.Error())
 			return
@@ -899,6 +902,14 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 			writeError(w, 503, "execution commit failed")
 		}
 		return
+	}
+	if input.Action == "claim" && combinedIntent(task, execution.Checkpoint) {
+		latest, current, run, ok := h.tasks.publishCombinedReview(r.Context(), key, execution)
+		if !ok {
+			writeError(w, 503, "combined Matrix reply awaiting outbox confirmation")
+			return
+		}
+		task, execution, body = current, run, latest
 	}
 	if release.notices != nil {
 		h.tasks.flushTaskNotification(r.Context(), key, "submitted")

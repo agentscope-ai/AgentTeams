@@ -15,6 +15,7 @@ import (
 )
 
 type taskNotificationIntent struct {
+	Combined           bool              `json:"combined,omitempty"`
 	AwaitingReply      bool              `json:"awaiting_reply,omitempty"`
 	ReviewStep         string            `json:"review_step,omitempty"`
 	ReviewReceipt      string            `json:"review_receipt,omitempty"`

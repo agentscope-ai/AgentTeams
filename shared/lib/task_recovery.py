@@ -67,6 +67,10 @@ class Recovery:
         token = Path(os.getenv("AGENTTEAMS_AUTH_TOKEN_FILE") or "/var/run/secrets/agentteams/token").read_text().strip()
         headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json",
                    "X-AgentTeams-Process-ID": self.process}
+        # A combined review comes back with an already delivered checkpoint.
+        # Older Controllers ignore this capability and return the saved reply.
+        if method == "POST" and path.startswith("tasks/") and isinstance(body, dict) and body.get("action") == "claim":
+            headers["X-AgentTeams-Review-Reply"] = "matrix-v1"
         if self.device_delivery:
             headers["X-AgentTeams-Reply-Scope"] = "device-v1"
         if create and etag:

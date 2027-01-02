@@ -12,7 +12,7 @@
 
 [English](./README.md) | [中文](./README.zh-CN.md) | [日本語](./README.ja-JP.md)
 
-**AgentTeams 是一个开源的协作式多智能体运行平台。让多个 Agent 在一个受控、可审计的房间中协作，人类全程可见、随时可介入。采用 Manager-Workers 架构，Manager 统一调度多个 Workers，专注于企业内的人和 Agent、Agents 之间的协作场景。**
+**AgentTeams 是一个开源的协作式多智能体运行平台。让多个 Agent 在一个受控、可审计的房间中协作，人类全程可见、随时可介入。采用 Manager-Workers 架构，AgentTeams 平台助手 Teami（Manager）统一调度多个 Workers，专注于企业内的人和 Agent、Agents 之间的协作场景。**
 
 AgentTeams 不再实现 Agent 运行时本身，而是编排和管理多个 Agent 容器（Manager 和众多 Workers）。
 - 🧑‍💻 **设计了 Manger-Workers 架构**：不用真人去管理每个干活的 Worker Claw，实现由 Agent 管理 Agents。
@@ -88,12 +88,12 @@ iwr -UseBasicParsing https://agentteams.cloud/install.ps1 | iex
 
 第三步：Dashboard 会自动打开 http://127.0.0.1:13000，用户名预填 `admin`，生成的密码自动复制到剪贴板。粘贴密码并登录即可；浏览器或剪贴板不可用时，使用终端打印的地址和账号密码。
 
-第四步：未配置模型时，在 Manager 对话页点击“配置模型”，到模型列表填写 API Key 并选择模型。安装前导出的 `AGENTTEAMS_LLM_API_KEY` 会保留。随后直接让 Manager 创建 Worker、分配任务，运行时在创建 Worker 时选择，镜像按需下载。自定义模型服务等配置参见[快速开始](docs/zh-cn/quickstart.md)。
+第四步：未配置模型时，在 Teami 对话页点击“配置模型”，到模型列表填写 API Key 并选择模型。安装前导出的 `AGENTTEAMS_LLM_API_KEY` 会保留。随后直接让 Teami 创建 Worker、分配任务，运行时在创建 Worker 时选择，镜像按需下载。自定义模型服务等配置参见[快速开始](docs/zh-cn/quickstart.md)。
 
 若希望通过移动端来访问和使用，则需要使用美区账号下载 FluffyChat/Element Mobile。（之所以采用这两个 IM，是因为他们是支持 Matrix 协议的）下载后，连接您的 Matrix 服务器地址，就能随时随地管理您的 Agent 团队。
 ![测试](https://img.alicdn.com/imgextra/i3/O1CN01Tl4T8q29HIHtPVSJL_!!6000000008042-2-tps-2372-1282.png)
 
-可选：浏览器中输入 http://127.0.0.1:18088/#/login，使用同一账号密码登录 Element Web，也可以与 Manager 对话。
+可选：浏览器中输入 http://127.0.0.1:18088/#/login，使用同一账号密码登录 Element Web，也可以与 Teami 对话。
 ![登录](https://img.alicdn.com/imgextra/i1/O1CN01C5NvV41P6msPuucrs_!!6000000001792-2-tps-2748-1224.png)
 
 ⚠️ **注意：AgentTeams 内置了 Higress AI 网关，负责模型 API Key 管理以及入口流量的安全管控。模型 API Key 的切换、新增，以及路由、域名、证书管理，均可在 Higress 控制台管理。**
@@ -500,7 +500,7 @@ python scripts/export-debug-log.py --range 1h
 | [docs/zh-cn/usage/single-and-multi-user.md](docs/zh-cn/usage/single-and-multi-user.md) | 单人与多人部署：同一套部署模型、角色与权限级别、接入更多人时什么会变（[English](docs/usage/single-and-multi-user.md)） |
 | [docs/zh-cn/usage/import-worker.md](docs/zh-cn/usage/import-worker.md) | 导入 Worker 指南 |
 | [docs/zh-cn/usage/resource-management.md](docs/zh-cn/usage/resource-management.md) | 声明式资源管理（Worker / Team / Human YAML）、模板市场与 API 参考 |
-| [docs/zh-cn/usage/project-workflow-api.md](docs/zh-cn/usage/project-workflow-api.md) | 项目 / 工作流查看 API |
+| [docs/zh-cn/usage/task-api.md](docs/zh-cn/usage/task-api.md) | 任务查询与团队待办 API |
 | [docs/zh-cn/usage/module-update.md](docs/zh-cn/usage/module-update.md) | 模块更新与分发：Millforge 三通道、发布索引与 `channels.json` 契约、worker / team / manager 三平面安装（[English](docs/usage/module-update.md)） |
 | [docs/zh-cn/usage/higress-gateway-api.md](docs/zh-cn/usage/higress-gateway-api.md) | Higress 网关 API 参考（LLM / MCP / 暴露端口 / Console） |
 | [docs/zh-cn/usage/integrations/dingtalk.md](docs/zh-cn/usage/integrations/dingtalk.md) | AgentTeams/OpenClaw 钉钉机器人配置教程 |
@@ -531,9 +531,9 @@ python scripts/export-debug-log.py --range 1h
 | [docs/zh-cn/design/l3-worker-scoped-read.md](docs/zh-cn/design/l3-worker-scoped-read.md) | L3 Worker 范围读访问 |
 | [docs/zh-cn/design/member-runtime-config-contract.md](docs/zh-cn/design/member-runtime-config-contract.md) | 成员运行时配置契约 |
 | [docs/zh-cn/design/teamharness/boundary-and-contracts.md](docs/zh-cn/design/teamharness/boundary-and-contracts.md) | TeamHarness v0.1 边界与契约 |
-| [docs/zh-cn/design/task-completion-notification.md](docs/zh-cn/design/task-completion-notification.md) | 任务完成通知（submit_task）与生命周期 attention 事件 |
+| [docs/design/task-api-coordination.md](docs/design/task-api-coordination.md) | Task 派发、验收、通知和交付回执 |
 
-> 注：以下设计文档上游原生即为中文，未建镜像，请直接阅读 `docs/design/` 下的原文：`docs/design/internal/` 全部 5 篇，以及 `docs/design/teamharness/project-task-runtime-design.md`、`docs/design/teamharness/runtime-integration-tdd-plan.md`、`docs/design/teamharness/task-transition-engine.md`。
+> 中文设计文档另见 [Task 协作协议](docs/design/teamharness/task-cli-protocol.md)、[持续模式](docs/design/task-persist.zh-CN.md)、[运行时集成计划](docs/design/teamharness/runtime-integration-tdd-plan.md) 和 `docs/design/internal/`。
 
 ## 构建与测试
 

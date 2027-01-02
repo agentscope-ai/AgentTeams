@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -231,7 +232,14 @@ func (r *WorkerReconciler) reconcileHandoffTarget(ctx context.Context, w *v1beta
 	if status.HandoffLabel != op.TargetLabel() || !status.MatchesRuntime(op.TargetRuntime) {
 		return reconcile.Result{}, errors.New("target name occupied by another runtime instance")
 	}
-	if status.InstanceID == "" || (status.Status != backend.StatusRunning && status.Status != backend.StatusReady && status.Status != backend.StatusStarting) {
+	// These waits bypass ReconcileMemberContainer, which normally copies the
+	// backend diagnostic into Worker status. Do not adopt the target yet.
+	if status.Status != backend.StatusRunning && status.Status != backend.StatusReady && status.Status != backend.StatusStarting {
+		state.Message = cmp.Or(status.Message, "Worker runtime handoff target is "+string(status.Status))
+		return wait, nil
+	}
+	if status.InstanceID == "" {
+		state.Message = cmp.Or(status.Message, "Waiting for the handoff target instance ID")
 		return wait, nil
 	}
 	matrix := service.WorkerMatrixStore{Storage: r.RuntimeStore.Storage}
@@ -242,6 +250,7 @@ func (r *WorkerReconciler) reconcileHandoffTarget(ctx context.Context, w *v1beta
 	}
 	start := consumption.ActiveStart
 	if start.Runtime != service.WorkerHarnessRuntime(op.TargetRuntime) || start.InstanceID != wb.Name()+"/"+status.InstanceID || start.ProcessID == "" {
+		state.Message = cmp.Or(status.Message, "Waiting for the handoff target to register its current start")
 		return wait, nil
 	}
 	// Persist the hash of the actual Create before opening target admission.

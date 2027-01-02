@@ -10,10 +10,10 @@ Use this workflow only for the repository and branch approved for your task. If 
 
 ## Request a checkout
 
-Use your actual `AGENTTEAMS_MATRIX_DOMAIN` in the mention. Send the task ID and `git-request:` followed by one JSON object. Use the exact repository path under your task's workspace, including the repository name without `.git`, even for a clone.
+Replace `<MANAGER_MXID>` with Teami's actual Matrix ID from your coordination context. Send the task ID and `git-request:` followed by one JSON object. Use the exact repository path under your task's workspace, including the repository name without `.git`, even for a clone.
 
 ```text
-@manager:DOMAIN task-20260225 git-request:
+<MANAGER_MXID> task-20260225 git-request:
 {
   "workspace": "/root/agentteams-fs/shared/tasks/task-20260225/workspace/repo",
   "operations": [
@@ -42,7 +42,7 @@ mc mirror /root/agentteams-fs/shared/tasks/task-20260225/workspace/repo/ \
 Check that only intended changes are present. Use only the following operations on your task branch. Never request a force push or a push to a protected branch.
 
 ```text
-@manager:DOMAIN task-20260225 git-request:
+<MANAGER_MXID> task-20260225 git-request:
 {
   "workspace": "/root/agentteams-fs/shared/tasks/task-20260225/workspace/repo",
   "operations": [

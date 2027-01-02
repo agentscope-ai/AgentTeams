@@ -50,6 +50,7 @@ type taskExecution struct {
 	ReplyGeneration  uint64 `json:"reply_generation,omitempty"`
 	MessageAttempts  int    `json:"message_attempts,omitempty"`
 	RecoveryFailures int    `json:"recovery_failures,omitempty"`
+	FailureReason    string `json:"failure_reason,omitempty"`
 }
 
 type taskArtifact struct {
@@ -301,6 +302,12 @@ func (h *TaskRecoveryHandler) ListRecoverableTasks(w http.ResponseWriter, r *htt
 		httputil.WriteJSON(w, 200, map[string]any{"tasks": []any{}})
 		return
 	}
+	query := r.URL.Query()
+	taskID, team := query.Get("task_id"), query.Get("team")
+	if query.Has("task_id") && (!coordinationSafeID.MatchString(taskID) || !query.Has("team") || query.Get("leaderChecks") == "1") {
+		writeError(w, 400, "expected a task identity and team without leader checks")
+		return
+	}
 	instance, runtime, err := h.resolveInstance(r.Context(), caller, nil)
 	if err != nil {
 		writeError(w, 503, err.Error())
@@ -308,10 +315,10 @@ func (h *TaskRecoveryHandler) ListRecoverableTasks(w http.ResponseWriter, r *htt
 	}
 	var checks []leaderTaskCheck
 	var sink *[]leaderTaskCheck
-	if caller.Role == authpkg.RoleTeamLeader && r.URL.Query().Get("leaderChecks") == "1" {
+	if caller.Role == authpkg.RoleTeamLeader && query.Get("leaderChecks") == "1" {
 		sink = &checks
 	}
-	tasks, err := h.discoverTasks(r.Context(), caller, sink)
+	tasks, err := h.discoverTasks(r.Context(), caller, sink, taskID, team)
 	if err != nil {
 		writeError(w, 503, err.Error())
 		return
@@ -330,7 +337,7 @@ type taskRecoveryItem struct {
 }
 
 func (h *TaskRecoveryHandler) discoverRecoverableTasks(ctx context.Context, caller *authpkg.CallerIdentity) ([]taskRecoveryItem, error) {
-	return h.discoverTasks(ctx, caller, nil)
+	return h.discoverTasks(ctx, caller, nil, "", "")
 }
 
 type leaderTaskCheck struct {
@@ -384,7 +391,7 @@ func (h *TaskRecoveryHandler) leaderCheck(ctx context.Context, key string, task 
 	return nil
 }
 
-func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg.CallerIdentity, checks *[]leaderTaskCheck) ([]taskRecoveryItem, error) {
+func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg.CallerIdentity, checks *[]leaderTaskCheck, targetID, targetTeam string) ([]taskRecoveryItem, error) {
 	prefixes, aliases, err := h.tasks.taskMetaPrefixes(ctx)
 	if err != nil {
 		return nil, errors.New("task scopes unavailable")
@@ -430,9 +437,19 @@ func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg
 			}
 			log.Log.WithName("task-recovery").Info("recovery cutover: backend listing failed, falling back to object scan", "team", team, "error", lerr.Error())
 		}
-		children, err := h.tasks.oss.ListObjects(ctx, prefix)
-		if err != nil {
-			return nil, errors.New("task discovery unavailable")
+		// A native hook already knows its task. Resolve only inside trusted
+		// prefixes and share all recovery, ownership and plan checks below.
+		var children []string
+		if targetID != "" {
+			if team != targetTeam {
+				continue
+			}
+			children = []string{targetID + "/"}
+		} else {
+			children, err = h.tasks.oss.ListObjects(ctx, prefix)
+			if err != nil {
+				return nil, errors.New("task discovery unavailable")
+			}
 		}
 		for _, child := range children {
 			key, ok := metaKeyFromListResult(prefix, child)
@@ -490,7 +507,8 @@ func (h *TaskRecoveryHandler) validateCheckpoint(ctx context.Context, key string
 	if h.tasks != nil {
 		store = h.tasks.oss
 	}
-	return validateWorkCheckpoint(ctx, store, key, path.Dir(key)+"/", old, cp)
+	root := path.Dir(key) + "/"
+	return validateWorkCheckpoint(ctx, store, key, root, root+"checkpoints/tools-", old, cp)
 }
 
 // UpdateExecution changes only the execution record in the versioned task.
@@ -1005,7 +1023,7 @@ func (h *TaskRecoveryHandler) RequestSubmissionCheck(w http.ResponseWriter, r *h
 		writeError(w, 503, "leader unavailable")
 		return
 	}
-	data, version, err := h.tasks.taskState.ReadTask(ctx, key)
+	data, err := h.tasks.oss.GetObject(ctx, key)
 	var task map[string]json.RawMessage
 	if err != nil || json.Unmarshal(data, &task) != nil {
 		writeError(w, 503, "task unavailable")
@@ -1014,7 +1032,7 @@ func (h *TaskRecoveryHandler) RequestSubmissionCheck(w http.ResponseWriter, r *h
 	if !taskAssignedTo(task, owners...) {
 		if current := h.leaderCheck(ctx, key, task, owners); current != nil && *current == expected {
 			var intents map[string]taskNotificationIntent
-			if json.Unmarshal(task["task_notifications"], &intents) != nil || !h.tasks.checkPendingSubmission(ctx, key, data, version, task, intents, current) {
+			if json.Unmarshal(task["task_notifications"], &intents) != nil || !h.tasks.checkPendingSubmission(ctx, key, data, contentETag(data), task, intents, current) {
 				writeError(w, 409, "task changed or check unavailable")
 				return
 			}

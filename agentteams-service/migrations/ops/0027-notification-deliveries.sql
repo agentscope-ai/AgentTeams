@@ -1,0 +1,27 @@
+-- ops.notification_deliveries: durable delivery rows produced by the outbox publisher,
+-- consumed by channel adapters (webhook/log/queue) with bounded retries.
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+  delivery_id CHAR(26) NOT NULL PRIMARY KEY,
+  event_id CHAR(26) NOT NULL,
+  event_kind VARCHAR(64) NOT NULL,
+  signal_type VARCHAR(32) NOT NULL,
+  source_event VARCHAR(64) NOT NULL,
+  level VARCHAR(16) NOT NULL,
+  subject_type VARCHAR(16) NOT NULL,
+  subject_id VARCHAR(191) NOT NULL,
+  project_uid CHAR(26) NULL,
+  task_id VARCHAR(64) NULL,
+  route_id CHAR(26) NULL,
+  channel VARCHAR(16) NOT NULL,
+  target VARCHAR(512) NULL,
+  payload_json JSON NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  attempts INT NOT NULL DEFAULT 0,
+  next_retry_at DATETIME(6) NULL,
+  last_error VARCHAR(1024) NULL,
+  sent_at DATETIME(6) NULL,
+  created_at DATETIME(6) NOT NULL,
+  updated_at DATETIME(6) NOT NULL,
+  UNIQUE KEY uk_notification_delivery_event_route (event_id, route_id),
+  KEY idx_notification_deliveries_pending (status, next_retry_at)
+)

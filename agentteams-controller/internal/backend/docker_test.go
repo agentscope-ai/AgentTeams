@@ -783,7 +783,7 @@ func TestNormalizeDockerStatus(t *testing.T) {
 		{"Running", StatusRunning},
 		{"exited", StatusStopped},
 		{"dead", StatusStopped},
-		{"created", StatusStarting},
+		{"created", StatusStopped},
 		{"restarting", StatusStarting},
 		{"paused", StatusUnknown},
 		{"", StatusUnknown},

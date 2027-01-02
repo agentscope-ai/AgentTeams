@@ -13,7 +13,7 @@ Manage the Tuwunel Matrix Homeserver at `${AGENTTEAMS_MATRIX_URL}`. User ID form
 - **User IDs in body text and `m.mentions.user_ids` must match exactly** — partial or mismatched IDs cause silent failures
 - **`trusted_private_chat` only invites members** — you must ensure each invited user accepts with `POST /join`; Controller-managed Worker and Team flows do this on the user's behalf
 - **Matrix accounts cannot be deleted via API** — reuse the same username on reset
-- **Do NOT use this skill for Worker/project creation** — `create-worker.sh` and `create-project.sh` handle Matrix operations internally
+- Use Worker management to create Workers and Task planning to start team work. Let the Controller handle room setup.
 
 ## Operation Reference
 

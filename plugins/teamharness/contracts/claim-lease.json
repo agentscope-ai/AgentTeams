@@ -5,7 +5,7 @@
   "current": {
     "lease_in_code": false,
     "evidence": "no claim/lease code path in the TeamHarness MCP; the only TTL constant is MATRIX_ATTACHMENT_CONTEXT_TTL_SECONDS = 30 * 60 (Matrix attachment-context cache, unrelated to work claims)",
-    "current_write_mutex": "per-file atomic replace (same-dir tempfile + fsync + os.replace in _atomic_write_text) plus an in-process per-path threading.Lock for session records (SESSION_WRITE_LOCKS); no cross-process lockfile and no CAS check in the Python write path; the design contract (project-task-runtime-design.md) names single-writer + compare-and-swap (CAS) as the cross-process boundary"
+    "current_write_mutex": "per-file atomic replace (same-dir tempfile + fsync + os.replace in _atomic_write_text) plus an in-process per-path threading.Lock for session records (SESSION_WRITE_LOCKS); no cross-process lockfile and no CAS check in the Python write path"
   },
   "defined": {
     "ttl_seconds": {

@@ -84,7 +84,12 @@ func (h *TaskHandler) nativeOperationScope(w http.ResponseWriter, r *http.Reques
 			writeError(w, 503, "registered native start unavailable")
 			return "", scope, false
 		}
-		if process == "" || state.ActiveStart.ProcessID != process || state.ActiveStart.InstanceID == "" {
+		// First boot: no start has been registered yet (InstanceID empty),
+		// so there is no previous life to protect — accept the presented
+		// process and let the harness's start registration establish the
+		// record. Once a start exists, a mismatched process_id is a stale
+		// process from a previous life and stays fenced (Y-29).
+		if process == "" || (state.ActiveStart.InstanceID != "" && state.ActiveStart.ProcessID != process) {
 			writeError(w, 409, "native process was replaced")
 			return "", scope, false
 		}
@@ -258,6 +263,28 @@ func (h *TaskHandler) nativeOperationScope(w http.ResponseWriter, r *http.Reques
 				}
 				amendment.ReplacementNodes = plan.Nodes
 				scope.CorrectionID = mainTaskAmendmentID(id, amendment)
+				var main map[string]any
+				if json.Unmarshal(raw, &main) != nil {
+					writeError(w, 503, "main Task snapshot unavailable")
+					return "", scope, false
+				}
+				if !h.ownsMainTask(w, r, main) {
+					return "", scope, false
+				}
+				if rejectSupersededChange(w, main, scope.CorrectionID) {
+					return "", scope, false
+				}
+				// A committed correction remains recoverable even after its inputs change.
+				if coordinationMap(main, "task_plan_amendments")[scope.CorrectionID] == nil {
+					if _, valid := correctionInputs(main, plan.Nodes); !valid {
+						httputil.WriteJSON(w, 409, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "message": "Refresh the main Task with task get. Use only current completed nodes' taskId values in acceptedInputIds, never step IDs or archived executions."})
+						return "", scope, false
+					}
+					if conflictingCorrectionStep(main, task.Status, plan.Nodes) != "" {
+						httputil.WriteJSON(w, 409, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "message": "This correction step is already active. Read the current plan and follow the existing execution."})
+						return "", scope, false
+					}
+				}
 			} else if task.Kind == "execution" && (amendment.Remove || len(amendment.ReplacementNodes) > 0) {
 				if amendment.Remove && (amendment.Spec != "" || amendment.ReplacementNodes != nil) {
 					writeError(w, 400, "remove requires only a change note")
@@ -314,6 +341,26 @@ func (h *TaskHandler) nativeOperationScope(w http.ResponseWriter, r *http.Reques
 			scope.ReworkID = reworkIntentID(task.MainTaskID, id, taskReworkRequest{
 				SubmissionID: scope.SubmissionID, Spec: coordinationString(input.Arguments, "spec"), Note: coordinationString(input.Arguments, "note"),
 			})
+			if input.Mode == "begin" {
+				mainKey := path.Join(path.Dir(path.Dir(key)), task.MainTaskID, "meta.json")
+				main, _, _, _, err := h.readTaskPlan(r.Context(), mainKey, "")
+				var child map[string]any
+				if err != nil || main["task_id"] != task.MainTaskID || json.Unmarshal(raw, &child) != nil {
+					writeError(w, 503, "current plan unavailable")
+					return "", scope, false
+				}
+				if !h.ownsMainTask(w, r, main) {
+					return "", scope, false
+				}
+				if rejectSupersededChange(w, main, scope.ReworkID) {
+					return "", scope, false
+				}
+				archived := coordinationMap(coordinationMap(main, "task_attempts"), id)
+				if archived["rework_id"] != scope.ReworkID && (main["status"] != "in_progress" || !taskReviewMembership(main, child)) {
+					httputil.WriteJSON(w, 409, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "message": "This execution is no longer current in an active plan. Refresh the main Task and use the current completed taskId and its exact submissionId."})
+					return "", scope, false
+				}
+			}
 		}
 		scope.Generation = task.Execution.Generation
 		if scope.Action == "complete" || scope.Action == "get" {
@@ -622,6 +669,10 @@ func (h *TaskHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Request
 					return
 				}
 			}
+			retryCorrection := input.Mode == "begin" && saved.State == "unknown" && saved.Action == scope.Action &&
+				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID && saved.Team == scope.Team &&
+				authpkg.CallerFromContext(r.Context()).Role == authpkg.RoleTeamLeader &&
+				h.retireUncommittedChange(r, store, saved, scope, authoritativeTask.ID, input.Arguments)
 			// A begin whose finish never arrived is provable from the authoritative
 			// Task: status in_progress on the same Task means the begin effect
 			// committed, so the worker may resume instead of replaying the CLI. A
@@ -703,8 +754,7 @@ func (h *TaskHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Request
 					fenceClosed = true
 				}
 			}
-			if !retryForceFinish && !retryPlan && !rejectedAmend && !rejectedAccept && !retryGatedReview && !retryBegin && !retrySubmit && !retryAuthoritativeBegin && !retryAuthoritativeAccept && !fenceClosed {
-				httputil.WriteJSON(w, 200, map[string]any{"mode": "verify", "operationId": saved.ID, "authority": authority})
+			if !retryCorrection && !retryForceFinish && !retryPlan && !rejectedAmend && !rejectedAccept && !retryGatedReview && !retryBegin && !retrySubmit && !retryAuthoritativeBegin && !retryAuthoritativeAccept && !fenceClosed {				httputil.WriteJSON(w, 200, map[string]any{"mode": "verify", "operationId": saved.ID, "authority": authority})
 				return
 			}
 		}
@@ -916,10 +966,80 @@ func (h *TaskHandler) nativeInputRefreshReceipt(w http.ResponseWriter, r *http.R
 	return true
 }
 
-// canonicalResultTask normalizes one canonical Tool receipt task. The legacy
-// controller receipt wraps it as result.task (camelCase taskResource); under the
-// R1 cutover the CLI returns the flat service task view (snake_case). Callers
-// must not depend on which backend produced the receipt.
+// Use the plan's own conditional write to order a replacement against a
+// delayed CLI call. Either its receipt wins, or its change ID is retired
+// before we replace the ledger entry. A failed ledger CAS is safe to retry.
+func (h *TaskHandler) retireUncommittedChange(r *http.Request, store conditionalWriter, saved, next canonicalNativeOperation, mainID string, args map[string]any) bool {
+	if !isSafeTaskID(mainID) || strings.TrimSpace(coordinationString(args, "spec")) == "" || strings.TrimSpace(coordinationString(args, "note")) == "" {
+		return false
+	}
+	oldID, newID := saved.CorrectionID, next.CorrectionID
+	key := saved.TaskKey
+	switch saved.Action {
+	case "amend":
+		if mainID != saved.TaskID {
+			return false
+		}
+	case "rework":
+		oldID, newID = saved.ReworkID, next.ReworkID
+		key = path.Join(path.Dir(path.Dir(key)), mainID, "meta.json")
+	default:
+		return false
+	}
+	if !validArtifactDigest(oldID) || !validArtifactDigest(newID) || oldID == newID {
+		return false
+	}
+	main, _, _, body, err := h.readTaskPlan(r.Context(), key, "")
+	if err != nil || main["task_id"] != mainID || main["team_id"] != saved.Team || main["task_deleting"] == true || main["status"] != "in_progress" {
+		return false
+	}
+	if saved.Action == "amend" {
+		if _, exists := main["task_plan_amendments"]; exists && coordinationMap(main, "task_plan_amendments") == nil {
+			return false
+		}
+		if coordinationMap(main, "task_plan_amendments")[oldID] != nil || main["task_correction_id"] == oldID {
+			return false
+		}
+	} else {
+		if _, exists := main["task_attempts"]; exists && coordinationMap(main, "task_attempts") == nil {
+			return false
+		}
+		if coordinationMap(main, "task_attempts")[saved.TaskID] != nil || main["task_rework_id"] == oldID {
+			return false
+		}
+	}
+	// Keep all unrelated fields, including large numeric values, intact.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		return false
+	}
+	retired := map[string]string{}
+	if raw, exists := fields["task_superseded_changes"]; exists && (json.Unmarshal(raw, &retired) != nil || retired == nil) {
+		return false
+	}
+	if retired[newID] != "" {
+		return false
+	}
+	if retired[oldID] != "" {
+		return true
+	}
+	retired[oldID] = newID
+	fields["task_superseded_changes"], err = json.Marshal(retired)
+	if err != nil {
+		return false
+	}
+	data, err := json.Marshal(fields)
+	return err == nil && len(data) <= taskMetaCommitMaxBytes && store.PutObjectIfMatchStrict(r.Context(), key, data, contentETag(body)) == nil
+}
+
+func rejectSupersededChange(w http.ResponseWriter, main map[string]any, id string) bool {
+	if coordinationMap(main, "task_superseded_changes")[id] == nil {
+		return false
+	}
+	httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "message": "This request was superseded. Read the current plan instead of replaying it."})
+	return true
+}
+
 func canonicalResultTask(result map[string]any) map[string]any {
 	if task := coordinationMap(result, "task"); len(task) > 0 {
 		return task
@@ -946,68 +1066,6 @@ func canonicalResultTask(result map[string]any) map[string]any {
 	}
 }
 
-// canonicalServiceTaskView is the receipt the controller returns from the
-// authoritative R1 task row when a canonical mutation's effect is proven
-// applied. It carries only identities the row actually holds.
-func canonicalServiceTaskView(task taskResource) map[string]any {
-	view := map[string]any{"id": task.ID, "status": task.Status}
-	for key, value := range map[string]string{
-		"kind": task.Kind, "submissionId": task.SubmissionID, "mainTaskId": task.MainTaskID,
-	} {
-		if value != "" {
-			view[key] = value
-		}
-	}
-	return map[string]any{"ok": true, "task": view}
-}
-
-// canonicalAppliedReceipt returns a durable receipt when the authoritative Task
-// proves the uncertain mutation already committed. It is the symmetric half of
-// the retryBegin/retryAccept reopening: without it an applied-but-unconfirmed
-// canonical call stays fenced forever and later admissions answer mode=verify
-// even though the effect is visible on the Task.
-func canonicalAppliedReceipt(action, submission string, task taskResource) map[string]any {
-	if task.ID == "" || task.Status == "" {
-		return nil
-	}
-	matchesCandidate := submission == "" || task.SubmissionID == submission
-	switch action {
-	case "submit":
-		if (task.Status == "submitted" || task.Status == "completed") && task.SubmissionID != "" {
-			return canonicalServiceTaskView(task)
-		}
-	case "accept":
-		if task.Status == "completed" && task.SubmissionID != "" && matchesCandidate {
-			return canonicalServiceTaskView(task)
-		}
-	case "reject":
-		if (task.Status == "revision" || task.Status == "blocked") && task.SubmissionID != "" && matchesCandidate {
-			return canonicalServiceTaskView(task)
-		}
-	case "complete":
-		if task.Status == "completed" {
-			return canonicalServiceTaskView(task)
-		}
-	case "cancel":
-		if task.Status == "cancelled" {
-			return canonicalServiceTaskView(task)
-		}
-	}
-	return nil
-}
-
-// canonicalServiceDecisionApplied is the R1 receipt proof for accept/reject:
-// the authoritative service row shows the decision on the same candidate even
-// though the protocol review residual is not reconstructed there. Unknown or
-// mismatched identities keep the fence (fail closed).
-
-// canonicalServiceDecisionReceipt recognizes the controller-synthesized R1
-// decision receipt. The R1 gateway replies with the legacy envelope but the
-// service row carries no protocol review residual, so review.id is the
-// synthesized identity "service-<action>:<submission>". Accept it only for the
-// exact candidate, only with the matching decision/status, and only when the
-// authoritative task view shows the decided state (candidate matching is never
-// weakened).
 func canonicalServiceDecisionReceipt(action, submission string, review, actual map[string]any) bool {
 	if len(review) == 0 || submission == "" || (action != "accept" && action != "reject") {
 		return false
@@ -1058,4 +1116,46 @@ func canonicalServiceDecisionApplied(action, submission string, receipt, actual 
 		return status == "revision" || status == "blocked"
 	}
 	return false
+}
+
+func canonicalAppliedReceipt(action, submission string, task taskResource) map[string]any {
+	if task.ID == "" || task.Status == "" {
+		return nil
+	}
+	matchesCandidate := submission == "" || task.SubmissionID == submission
+	switch action {
+	case "submit":
+		if (task.Status == "submitted" || task.Status == "completed") && task.SubmissionID != "" {
+			return canonicalServiceTaskView(task)
+		}
+	case "accept":
+		if task.Status == "completed" && task.SubmissionID != "" && matchesCandidate {
+			return canonicalServiceTaskView(task)
+		}
+	case "reject":
+		if (task.Status == "revision" || task.Status == "blocked") && task.SubmissionID != "" && matchesCandidate {
+			return canonicalServiceTaskView(task)
+		}
+	case "complete":
+		if task.Status == "completed" {
+			return canonicalServiceTaskView(task)
+		}
+	case "cancel":
+		if task.Status == "cancelled" {
+			return canonicalServiceTaskView(task)
+		}
+	}
+	return nil
+}
+
+func canonicalServiceTaskView(task taskResource) map[string]any {
+	view := map[string]any{"id": task.ID, "status": task.Status}
+	for key, value := range map[string]string{
+		"kind": task.Kind, "submissionId": task.SubmissionID, "mainTaskId": task.MainTaskID,
+	} {
+		if value != "" {
+			view[key] = value
+		}
+	}
+	return map[string]any{"ok": true, "task": view}
 }

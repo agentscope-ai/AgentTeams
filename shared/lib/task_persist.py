@@ -25,14 +25,21 @@ class PersistLoop:
                 return
             try:
                 self.inspect(row)
-            except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
+            except (OSError, ValueError, KeyError, AttributeError, TypeError, OverflowError) as exc:
                 event("task_persist.failed", error_type=type(exc).__name__)
 
     def inspect(self, row):
         watch = row["persist"]
-        generation = watch["generation"]
+        generation = watch.get("generation")
+        # usage_unavailable must still be probed: only the Controller can
+        # refresh the meter and decide whether another wake is permitted.
+        if (not isinstance(generation, str) or not generation or watch.get("mode") == "off"
+                or watch.get("state") in {"expired", "budget_reached"}):
+            return
         now = time.time()
         steps = row.get("steps") or []
+        if not isinstance(steps, list) or any(not isinstance(step, list) or len(step) < 2 for step in steps):
+            raise ValueError("invalid persist step")
         done = sum(step[1] == "completed" for step in steps)
         state = "checking" if row["ready"] else "tracking"
         digest = hashlib.sha256(json.dumps([steps, row["ready"]], sort_keys=True).encode()).hexdigest()
@@ -41,7 +48,10 @@ class PersistLoop:
         # Advance the sequence only once per due tick, so concurrent observers use the same CAS.
         unchanged = previous.get("digest") == digest
         sequence = int(previous.get("sequence", 0)) if unchanged else 0
-        if unchanged and watch.get("lastWake"):
+        # During approval, ready-notice or meter deferral the Controller
+        # stores details but retains the old fingerprint. Retry the same
+        # candidate once nextProbe falls due, without counting a stalled turn.
+        if unchanged and watch.get("lastWake") and not watch.get("nextProbe"):
             last = datetime.fromisoformat(watch["lastWake"].replace("Z", "+00:00")).timestamp()
             # A running assignment reports its own outcome. Keep checking the
             # task snapshot, but give it time to progress between model turns.
@@ -58,7 +68,12 @@ class PersistLoop:
         report = {"mode": "observe", "generation": generation, "state": state,
                   "details": {"done": done, "total": len(steps), "digest": digest, "sequence": sequence},
                   "previous": watch.get("fingerprint", ""), "fingerprint": fingerprint}
-        if not row["ready"] and sequence >= 2 and any(step[1] in {"assigned", "in_progress", "blocked"} for step in steps):
+        if not row["ready"] and sequence >= 2 and any(
+                step[1] in {"planned", "assigned", "in_progress", "submitted", "blocked"} for step in steps):
+            # A queued wake may arrive after a different node made progress.
+            # Match only fields also present in the public main Task snapshot.
+            statuses = json.dumps([step[:2] for step in steps]).encode()
+            report["details"]["statusDigest"] = hashlib.sha256(statuses).hexdigest()
             report["details"]["stalled"] = True
         self.checks.controller("tasks/" + urllib.parse.quote(row["id"], safe="") + "/persist", report)
 

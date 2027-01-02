@@ -80,7 +80,7 @@ Leader aggregates team results → writes result.md
 Leader pushes to MinIO (shared/tasks/{parent-task-id}/)
   ↓
 Leader @mentions Manager in Leader Room:
-  "@manager:domain Task {task-id} complete. Outcome: SUCCESS"
+  "${AGENTTEAMS_MANAGER_MATRIX_ID} Task {task-id} complete. Outcome: SUCCESS"
   ↓
 Manager processes completion (same as regular worker flow)
 ```

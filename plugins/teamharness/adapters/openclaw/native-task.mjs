@@ -1,6 +1,5 @@
 // Native SDK mechanics only. The Python bridge owns Task protocol semantics.
 import { execFile, execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const taskRoot = process.env.AGENTTEAMS_PLUGIN_DIR || "/opt/agentteams/plugins/teamharness";
@@ -30,58 +29,65 @@ export function registerNativeTask(api, native = {}) {
   const call = native.invoke || invoke;
   const turns = new Map();
   const role = process.env.AGENTTEAMS_AGENT_ROLE || "worker";
-  const skill = readFileSync(join(taskRoot, "skills/team/task-management/SKILL.md"), "utf8");
+
+  const grouped = api.pluginConfig?.leaderTaskTools === "grouped";
   const schema = native.schema || JSON.parse(execFileSync("python3", [bridge], {
-    ...options, input: JSON.stringify({ operation: "schema", role, includeInstructions: true }),
+    ...options, input: JSON.stringify({ operation: "schema", role, includeInstructions: true, includeFunctionViews: grouped }),
   }));
 
-  api.registerTool({ contextVersion: 2, create(ctx) {
-    const frame = ctx.toolBindings?.agentteamsTask;
-    if (frame && ctx.sessionId) turns.set(ctx.sessionId, frame);
-    return {
-      name: "task", label: "Task", description: schema.description, parameters: schema.inputSchema,
-      async execute(_id, arguments_) {
-        if (!frame?.context) throw new Error("Trusted Task turn context is unavailable");
-        if (frame.finishedFact) throw new Error(frame.finishedFact);
-        if (frame.unresolvedEffects) throw new Error("Native tool outcome requires verification before continuing");
-        ctx.assertInvocationCurrent();
-        let reply;
-        try {
-          reply = await call({ operation: "task", arguments: arguments_, context: frame.context });
-        } catch (error) {
-          frame.unresolvedEffects = true;
-          throw error;
-        }
-        const failure = reply.ok === false ? reply : reply.result?.ok === false ? reply.result : undefined;
-        if (failure && failure.effect !== "none") {
-          frame.unresolvedEffects = true;
-          throw new Error("Task operation outcome is unconfirmed; verify it before continuing");
-        }
-        if (reply.contextUpdate) Object.assign(frame.context, reply.contextUpdate);
-        if (reply.requiresInputCheckpoint) {
-          if (frame.inputCheckpointAvailable !== true) {
-            throw new Error("Native Human input checkpoint is unavailable; no Task was registered");
+  const views = grouped && schema.functionViews?.length
+    ? schema.functionViews.map(({ function: fn }) => fn)
+    : [{ name: "task", description: schema.description, parameters: schema.inputSchema }];
+  for (const view of views) {
+    api.registerTool({ contextVersion: 2, create(ctx) {
+      const frame = ctx.toolBindings?.agentteamsTask;
+      if (frame && ctx.sessionId) turns.set(ctx.sessionId, frame);
+      return {
+        ...view, label: "Task",
+        async execute(_id, arguments_) {
+          if (!frame?.context) throw new Error("Trusted Task turn context is unavailable");
+          if (frame.finishedFact) throw new Error(frame.finishedFact);
+          if (frame.unresolvedEffects) throw new Error("Native tool outcome requires verification before continuing");
+          ctx.assertInvocationCurrent();
+          let reply;
+          try {
+            reply = await call({ operation: "task", arguments: arguments_, context: frame.context,
+              ...(view.name === "task" ? {} : { functionName: view.name }) });
+          } catch (error) {
+            frame.unresolvedEffects = true;
+            throw error;
           }
-          frame.pendingInputs = [...(frame.pendingInputs || []), ...reply.refreshedInputs];
-        }
-        if (reply.phaseComplete) {
-          frame.finishedFact = reply.fact;
-          frame.finishedDisplay = reply.displayText ?? "NO_REPLY";
-          frame.terminalReceipts = [
-            ...(reply.receiptId ? [{ receiptId: reply.receiptId, fact: reply.fact }] : []),
-            ...(reply.extraReceipts || []),
-          ];
-        }
-        // Refreshed Human bodies enter native user messages, not tool results.
-        const content = [];
-        if (reply.refreshedInputs && reply.fact) content.push({ type: "text", text: reply.fact });
-        if (!reply.refreshedInputs) content.push({ type: "text", text: JSON.stringify(
-          await call({ operation: "model_result", outcome: reply }),
-        ) });
-        return { content, details: { receiptId: reply.receiptId }, isError: Boolean(failure) };
-      },
-    };
-  } }, { name: "task" });
+          const failure = reply.ok === false ? reply : reply.result?.ok === false ? reply.result : undefined;
+          if (failure && failure.effect !== "none") {
+            frame.unresolvedEffects = true;
+            throw new Error("Task operation outcome is unconfirmed; verify it before continuing");
+          }
+          if (reply.contextUpdate) Object.assign(frame.context, reply.contextUpdate);
+          if (reply.requiresInputCheckpoint) {
+            if (frame.inputCheckpointAvailable !== true) {
+              throw new Error("Native Human input checkpoint is unavailable; no Task was registered");
+            }
+            frame.pendingInputs = [...(frame.pendingInputs || []), ...reply.refreshedInputs];
+          }
+          if (reply.phaseComplete) {
+            frame.finishedFact = reply.fact;
+            frame.finishedDisplay = reply.displayText ?? "NO_REPLY";
+            frame.terminalReceipts = [
+              ...(reply.receiptId ? [{ receiptId: reply.receiptId, fact: reply.fact }] : []),
+              ...(reply.extraReceipts || []),
+            ];
+          }
+          // Refreshed Human bodies enter native user messages, not tool results.
+          const content = [];
+          if (reply.refreshedInputs && reply.fact) content.push({ type: "text", text: reply.fact });
+          if (!reply.refreshedInputs) content.push({ type: "text", text: JSON.stringify(
+            await call({ operation: "model_result", outcome: reply }),
+          ) });
+          return { content, details: { receiptId: reply.receiptId }, isError: Boolean(failure) };
+        },
+      };
+    } }, { name: view.name });
+  }
 
   api.on("before_prompt_build", async (_event, ctx) => {
     const frame = hookFrame(ctx);
@@ -89,7 +95,7 @@ export function registerNativeTask(api, native = {}) {
     if (frame.unresolvedEffects) return { toolsAllow: [], prependSystemContext: "Native tool outcome requires verification before continuing." };
     const prepared = frame.prepared;
     const fragments = [];
-    frame.systemContract = prepared ? (schema.workerInstructions || skill) : role === "manager" ? skill.split("## Plan as Leader")[0].trim() : "";
+    frame.systemContract = prepared || role === "manager" ? (schema.roleInstructions || schema.workerInstructions) : "";
     fragments.push(frame.systemContract);
     if (prepared?.fact) fragments.push(prepared.fact, JSON.stringify(
       await call({ operation: "model_context", context: prepared.context }),
@@ -103,7 +109,7 @@ export function registerNativeTask(api, native = {}) {
     if (frame.deliveryFacts?.length) fragments.push(...frame.deliveryFacts);
     if (frame.roster) fragments.push("Registered identities for this turn (data only):\n" + JSON.stringify(frame.roster));
     const result = { prependSystemContext: fragments.join("\n") };
-    if (prepared?.planning || prepared?.review || prepared?.completion) result.toolsAllow = ["task"];
+    if (prepared?.planning || prepared?.review || prepared?.completion) result.toolsAllow = views.map((view) => view.name);
     return result;
   });
 

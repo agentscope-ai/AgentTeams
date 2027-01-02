@@ -77,6 +77,10 @@ real-model evidence retains its original exact source pins.
 
 - `GET /api/v1/tasks/recoverable`: authenticated team Worker/Leader self
   discovery from task records. It does not grant Project list permission.
+  Hooks that know their task use `?task_id=<id>&team=<storage-team>` to read
+  just that record under the same ownership and recovery checks. Each RPC
+  can reuse its own snapshot for a conditional write. A metadata conflict
+  or an uncertain write outcome always requires a fresh read.
 - `POST /api/v1/tasks/{id}/execution?team=...`: strict task-ETag CAS for claim,
   checkpoint and release. Task identity is Controller namespace/team/task ID;
   Project is optional lookup context. Task status is preserved.
@@ -91,6 +95,10 @@ real-model evidence retains its original exact source pins.
 - Checkpoints retain version, completed/remaining steps, operation identity
   and verification evidence, artifact digests, saved result and pending reply
   transaction/event. The server verifies persisted artifact bytes first.
+  An unchanged `checkpoints/tools-<sha256>.txt` receipt in the authoritative
+  previous Task checkpoint can reuse its prior verification when the key,
+  size and digest match. New references, evidence that settles a pending
+  operation, mutable outputs and delivery results still require byte checks.
   Later checkpoints retain published artifact references and cannot rewrite
   evidence or restart the same verified operation. New output revisions use
   distinct persisted artifact keys.
@@ -98,8 +106,8 @@ real-model evidence retains its original exact source pins.
   A new checkpoint must verify that operation before recording more progress.
   Generic task metadata writes cannot forge/drop the execution record; Worker
   writes require the current process fence. Cancellation/reassignment wins.
-- Shared `taskflow.checkpoint_task`, authoritative execution merge, and
-  shared Python recovery client are present in both TeamHarness copies.
+- The runtime records execution checkpoints through the Controller using
+  `POST /api/v1/tasks/{id}/execution` and the shared recovery client.
 - The Controller-written current member role takes precedence over a stale
   container creation environment; legacy environments remain the fallback
   when the member role is absent. Tool payloads cannot override that identity.

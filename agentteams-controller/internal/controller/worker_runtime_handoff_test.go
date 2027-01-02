@@ -69,6 +69,37 @@ func (b *runtimeHandoffBackend) RemoveStoppedRuntime(_ context.Context, name, in
 	return b.removed, nil
 }
 
+func TestRuntimeHandoffWaitingTargetPreservesDiagnostics(t *testing.T) {
+	op := &service.WorkerHandoff{ID: "op", Phase: "creating", TargetRuntime: "codex",
+		Source: service.WorkerStart{InstanceID: "mock/old", ProcessID: "old", Runtime: "hermes"}}
+	b := &runtimeHandoffBackend{MockWorkerBackend: mocks.NewMockWorkerBackend()}
+	r := &WorkerReconciler{RuntimeStore: &service.WorkerRuntimeStore{Storage: ossfake.NewMemory()},
+		Backend: backend.NewRegistry([]backend.WorkerBackend{b})}
+	w := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "worker"}}
+	for _, tc := range []struct {
+		status                  backend.WorkerStatus
+		instance, message, want string
+	}{
+		{backend.StatusFailed, "", "ImagePullBackOff", "ImagePullBackOff"},
+		{backend.StatusFailed, "new", "Container ran out of memory (OOMKilled).", "Container ran out of memory (OOMKilled)."},
+		{backend.StatusStopped, "new", "", "Worker runtime handoff target is stopped"},
+		{backend.StatusStarting, "", "Waiting for Pod scheduling", "Waiting for Pod scheduling"},
+		{backend.StatusStarting, "", "", "Waiting for the handoff target instance ID"},
+		{backend.StatusStarting, "new", "ContainersNotReady", "ContainersNotReady"},
+		{backend.StatusRunning, "new", "", "Waiting for the handoff target to register its current start"},
+	} {
+		b.StatusFn = func(context.Context, string) (*backend.WorkerResult, error) {
+			return &backend.WorkerResult{Status: tc.status, InstanceID: tc.instance, Runtime: op.TargetRuntime,
+				HandoffLabel: op.TargetLabel(), Message: tc.message}, nil
+		}
+		state := &MemberState{}
+		result, err := r.reconcileHandoffTarget(t.Context(), w, MemberDeps{}, MemberContext{}, state, op, "")
+		if err != nil || result.RequeueAfter != handoffPoll || state.ContainerState != "" || state.statusMessage() != tc.want {
+			t.Errorf("%s/%q: wanted %q while waiting, got %+v, %+v, %v", tc.status, tc.instance, tc.want, result, state, err)
+		}
+	}
+}
+
 func TestRuntimeHandoffReconcileStopsSourceThenAdoptsOnlyRegisteredTarget(t *testing.T) {
 	storage := ossfake.NewMemory()
 	store := &service.WorkerRuntimeStore{Storage: storage}

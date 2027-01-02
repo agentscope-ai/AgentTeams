@@ -51,6 +51,13 @@ func CanList(c *identity.Identity) bool {
 	}
 }
 
+// CanDelete reports whether caller may delete a Worker. Controller
+// authorization grants delete to admin/manager; scoped human/leader/worker
+// identities never receive it.
+func CanDelete(c *identity.Identity) bool {
+	return c != nil && (c.Role == identity.RoleAdmin || c.Role == identity.RoleManager)
+}
+
 // CanRead reports whether caller may read this worker.
 //
 //   - admin/manager: all;
@@ -70,12 +77,12 @@ func CanRead(c *identity.Identity, w *Worker) bool {
 	case identity.RoleWorker:
 		return c.WorkerName == w.Name
 	case identity.RoleTeamLeader:
-		return c.TeamMatches(w.TeamSlug)
+		return c.TeamMatches(w.EffectiveTeam())
 	case identity.RoleHuman:
 		if c.IsWorkerScoped() {
 			return containsWorkerName(c.AccessibleWorkers, w.Name)
 		}
-		return c.WorkerReadable(w.TeamSlug, w.Name)
+		return c.WorkerReadable(w.EffectiveTeam(), w.Name)
 	default:
 		return false
 	}

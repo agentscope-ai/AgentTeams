@@ -297,7 +297,7 @@ TEAMCTX
 <!-- agentteams-team-context-start -->
 ## Coordination
 
-- **Upstream coordinator**: @manager:${MATRIX_DOMAIN} (Manager) — you receive tasks from Manager
+- **Upstream coordinator**: ${AGENTTEAMS_MANAGER_MATRIX_ID:-@manager:${MATRIX_DOMAIN}} (Manager) — you receive tasks from Manager
 $([ -n "${_team_admin_mid}" ] && echo "- **Team Admin**: ${_team_admin_mid} — can assign tasks and make decisions within the team")
 - **Team**: ${_team_id}
 $([ -n "${_team_room_id}" ] && echo "- **Team Room**: ${_team_room_id} — @mention workers here for task assignment")
@@ -316,7 +316,7 @@ LEADERCTX
 <!-- agentteams-team-context-start -->
 ## Coordination
 
-- **Coordinator**: @manager:${MATRIX_DOMAIN} (Manager)
+- **Coordinator**: ${AGENTTEAMS_MANAGER_MATRIX_ID:-@manager:${MATRIX_DOMAIN}} (Manager)
 - Report task completion, blockers, and questions to your coordinator
 - Only respond to @mentions from your coordinator and Admin
 <!-- agentteams-team-context-end -->

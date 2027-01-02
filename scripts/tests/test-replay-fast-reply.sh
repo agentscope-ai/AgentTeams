@@ -40,14 +40,14 @@ case "${url}" in
         printf '{"joined_rooms":["!dm:matrix.test"]}\n'
         ;;
     */_matrix/client/v3/rooms/*/members)
-        printf '{"chunk":[{"state_key":"@admin:matrix.test"},{"state_key":"@manager:matrix.test"}]}\n'
+        printf '{"chunk":[{"state_key":"@admin:matrix.test"},{"state_key":"@teami:matrix.test"}]}\n'
         ;;
     */_matrix/client/v3/rooms/*/messages*)
         printf 'called\n' >> "${REPLAY_MESSAGES_CAPTURE}"
         if [ -f "${REPLAY_FAKE_STATE}" ]; then
-            printf '%s\n' '{"chunk":[{"sender":"@manager:matrix.test","event_id":"$new","origin_server_ts":2,"content":{"body":"fast reply"}},{"sender":"@manager:matrix.test","event_id":"$old","origin_server_ts":1,"content":{"body":"old reply"}}]}'
+            printf '%s\n' '{"chunk":[{"sender":"@teami:matrix.test","event_id":"$new","origin_server_ts":2,"content":{"body":"fast reply"}},{"sender":"@teami:matrix.test","event_id":"$old","origin_server_ts":1,"content":{"body":"old reply"}}]}'
         else
-            printf '%s\n' '{"chunk":[{"sender":"@manager:matrix.test","event_id":"$old","origin_server_ts":1,"content":{"body":"old reply"}}]}'
+            printf '%s\n' '{"chunk":[{"sender":"@teami:matrix.test","event_id":"$old","origin_server_ts":1,"content":{"body":"old reply"}}]}'
         fi
         ;;
     */send/m.room.message/*)

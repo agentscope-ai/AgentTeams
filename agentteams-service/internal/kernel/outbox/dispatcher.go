@@ -28,6 +28,7 @@ import (
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/adapter"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/config"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/opsqual"
 )
 
 const (
@@ -129,14 +130,23 @@ const pendingColumns = "id, worker_name, generation, event_type, payload_json, a
 // selectPendingSQL fetches deliverable events in id order. next_attempt_at
 // NULL means "never attempted"; a future value is a backoff not yet due.
 // No FOR UPDATE SKIP LOCKED: seekdb 5.7 lacks it and R1 is single-instance
-// (see the package comment).
-const selectPendingSQL = "SELECT " + pendingColumns + " FROM ops.outbox WHERE status IN ('" + statusPending + "', '" + statusFailed + "') AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY id LIMIT ?"
+// (see the package comment). The schema qualifier follows the configured
+// OPS_DSN schema (opsqual), never a hardcoded literal.
+func selectPendingSQL() string {
+	return "SELECT " + pendingColumns + " FROM " + opsqual.Table("outbox") + " WHERE status IN ('" + statusPending + "', '" + statusFailed + "') AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY id LIMIT ?"
+}
 
-const (
-	markPublishedSQL = "UPDATE ops.outbox SET status = '" + statusPublished + "', attempts = attempts + 1, published_at = ?, updated_at = ? WHERE id = ?"
-	markFailedSQL    = "UPDATE ops.outbox SET status = '" + statusFailed + "', attempts = attempts + 1, next_attempt_at = ?, last_error = ?, updated_at = ? WHERE id = ?"
-	markDeadSQL      = "UPDATE ops.outbox SET status = '" + statusDead + "', attempts = attempts + 1, last_error = ?, updated_at = ? WHERE id = ?"
-)
+func markPublishedSQL() string {
+	return "UPDATE " + opsqual.Table("outbox") + " SET status = '" + statusPublished + "', attempts = attempts + 1, published_at = ?, updated_at = ? WHERE id = ?"
+}
+
+func markFailedSQL() string {
+	return "UPDATE " + opsqual.Table("outbox") + " SET status = '" + statusFailed + "', attempts = attempts + 1, next_attempt_at = ?, last_error = ?, updated_at = ? WHERE id = ?"
+}
+
+func markDeadSQL() string {
+	return "UPDATE " + opsqual.Table("outbox") + " SET status = '" + statusDead + "', attempts = attempts + 1, last_error = ?, updated_at = ? WHERE id = ?"
+}
 
 // maxLastError is the frozen ops.outbox.last_error width (VARCHAR(1024)).
 const maxLastError = 1024
@@ -153,7 +163,7 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 		return 0, errors.New("outbox: dispatcher has no event client")
 	}
 	now := d.now()
-	rows, err := d.DB.QueryContext(ctx, selectPendingSQL, now, int64(d.batch()))
+	rows, err := d.DB.QueryContext(ctx, selectPendingSQL(), now, int64(d.batch()))
 	if err != nil {
 		return 0, fmt.Errorf("outbox: select deliverable events: %w", err)
 	}
@@ -267,7 +277,7 @@ func (d *Dispatcher) deliver(ctx context.Context, ev pendingEvent, p payload) er
 }
 
 func (d *Dispatcher) markPublished(ctx context.Context, ev pendingEvent, now time.Time) error {
-	if _, err := d.DB.ExecContext(ctx, markPublishedSQL, now, now, ev.id); err != nil {
+	if _, err := d.DB.ExecContext(ctx, markPublishedSQL(), now, now, ev.id); err != nil {
 		return fmt.Errorf("outbox: mark event %d published: %w", ev.id, err)
 	}
 	return nil
@@ -275,14 +285,14 @@ func (d *Dispatcher) markPublished(ctx context.Context, ev pendingEvent, now tim
 
 func (d *Dispatcher) markFailed(ctx context.Context, ev pendingEvent, now time.Time, attempts int64, cause error) error {
 	next := now.Add(backoff(attempts))
-	if _, err := d.DB.ExecContext(ctx, markFailedSQL, next, truncateLastError(cause), now, ev.id); err != nil {
+	if _, err := d.DB.ExecContext(ctx, markFailedSQL(), next, truncateLastError(cause), now, ev.id); err != nil {
 		return fmt.Errorf("outbox: mark event %d failed: %w", ev.id, err)
 	}
 	return nil
 }
 
 func (d *Dispatcher) markDead(ctx context.Context, ev pendingEvent, now time.Time, cause error) error {
-	if _, err := d.DB.ExecContext(ctx, markDeadSQL, truncateLastError(cause), now, ev.id); err != nil {
+	if _, err := d.DB.ExecContext(ctx, markDeadSQL(), truncateLastError(cause), now, ev.id); err != nil {
 		return fmt.Errorf("outbox: mark event %d dead: %w", ev.id, err)
 	}
 	return nil
@@ -325,8 +335,6 @@ func truncateLastError(err error) string {
 	}
 	return string(runes[:maxLastError])
 }
-
-// --- configured defaults ---
 
 func (d *Dispatcher) interval() time.Duration {
 	if d.Interval > 0 {

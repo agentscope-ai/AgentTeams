@@ -8,7 +8,7 @@ repo_root = Pathname.new(__dir__).join("../../..").expand_path
 plugin_root = repo_root / "plugins/teamharness"
 manifest_path = plugin_root / "plugin.yaml"
 boundary_doc = repo_root / "docs/design/teamharness/boundary-and-contracts.md"
-runtime_design_doc = repo_root / "docs/design/teamharness/project-task-runtime-design.md"
+coordination_doc = repo_root / "docs/design/task-api-coordination.md"
 
 def fail!(message)
   warn "ERROR: #{message}"
@@ -51,7 +51,7 @@ doc = read(boundary_doc)
   assert(doc.include?(needle), "boundary doc must describe #{needle.inspect}")
 end
 
-assert_file(runtime_design_doc)
+assert_file(coordination_doc)
 
 # Builtin Leader guidance must agree with Controller resource authorization.
 leader_guidance = [plugin_root / "prompts/agent/leader.md", plugin_root / "prompts/agent/leader-heartbeat.md", plugin_root / "skills/team/organization/SKILL.md"].map { |path| read(path) }.join("\n")
@@ -65,25 +65,33 @@ assert(task_skill.include?("Your own package bootstrap, onboarding, configuratio
 assert(task_skill.include?("distinct Worker identities") && task_skill.include?("every required upstream result"),
        "Leader planning must preserve explicit independent assignees and all required inputs to aggregation")
 
-runtime_design = read(runtime_design_doc)
-assert(runtime_design.include?("submission_id") && runtime_design.include?("submitted_at") && runtime_design.include?("不透明、不可变提交身份"), "runtime design must define opaque immutable submission identity")
-assert(runtime_design.include?("teamharness.task-result.v1") && runtime_design.include?("canonical_json"), "runtime design must define the cross-runtime result digest domain and canonical payload")
-assert(runtime_design.include?("notes") && runtime_design.include?("不参与摘要") && runtime_design.include?("保持调用方给出的顺序"), "runtime design must define digest exclusions and deliverable ordering")
-assert(runtime_design.include?("result-submitted:v1") && runtime_design.include?("project_id || NUL || task_id || NUL || submission_id"), "runtime design must define the continuation delivery id formula")
-assert(runtime_design.include?('"status": "pending"') && runtime_design.include?('"status": "resolved"') && runtime_design.include?('"resolution": "completed"'), "runtime design must define pending and resolved continuation markers")
-assert(runtime_design.include?("compare-and-swap (CAS)") && runtime_design.include?("single-writer"), "runtime design must state its single-writer and cross-process CAS boundary")
-assert(runtime_design.include?("project projection") && runtime_design.include?("statePersisted: true") && runtime_design.include?("可检测、可重试、可修复"), "runtime design must define retry repair for project and task remote projections")
-assert(runtime_design.include?("同一 submission 与同一决定的重试是幂等的"), "runtime design must define idempotent result acceptance")
-assert(runtime_design.include?("可信 Leader") && runtime_design.include?("Worker runtime") && runtime_design.include?("不得调用 accept、cancel"), "runtime design must reserve continuation decisions for the trusted Leader")
-assert(runtime_design.include?("submissionId") && runtime_design.include?("布尔值 `accepted`") && runtime_design.include?("过期 identity"), "runtime design must fence explicit Leader decisions")
-assert(%w[cancel_reason replacement_task_id cancelled_at].all? { |field| runtime_design.include?(field) }, "runtime design must define durable cancellation fields")
-assert(runtime_design.include?("standalone MCP 的 `accept_task_result`") && runtime_design.include?("CoPaw 原生 `projectflow`") && runtime_design.include?("不凭空创建 `requester_report`") && runtime_design.include?("不能据此省略"), "runtime design must distinguish requester report projections without dropping report responsibility")
-assert(runtime_design.include?("经 Controller 授权的调用方") && runtime_design.include?("POST /api/v1/projects/{id}/tasks/{taskId}/cancel") && runtime_design.include?("不得自动验收"), "runtime design must define authorized Controller cancellation without automatic acceptance")
-assert(runtime_design.include?("tasks[].cancellation") && runtime_design.include?("ProjectMeta-first") && runtime_design.include?("cancellation` envelope"), "runtime design must define durable Controller cancellation retry fencing")
-assert(runtime_design.include?("plan_dag` / `plan_loop`") && runtime_design.include?("不能原地改回非终态") && runtime_design.include?("不能从计划删除"), "runtime design must preserve cancellation decisions across replans")
-assert(runtime_design.include?("TaskMeta.status == submitted") && runtime_design.include?("continuation.status == pending") && runtime_design.include?('submission_id != ""') && runtime_design.include?('delivery_id != ""'), "runtime design must define fail-closed PR2 continuation eligibility")
-assert(runtime_design.include?("Controller 周期调度") && runtime_design.include?("Matrix 唤醒") && runtime_design.include?("明确 deferred"), "runtime design must defer Controller scheduling and Matrix wake delivery")
-assert(runtime_design.include?("不能声称任务已恢复") && !runtime_design.include?("TASK_CONTINUE") && !runtime_design.include?("QwenPaw plugin"), "runtime design must not claim that wake scheduling or recovery is implemented")
+# Check the public documentation against the shipped tools and Controller routes.
+coordination = read(coordination_doc)
+http = read(repo_root / "agentteams-controller/internal/server/http.go")
+actions = read(plugin_root / "mcp/common/task_cli.py")
+%w[create plan begin submit accept reject amend rework complete persist cancel].each do |action|
+  assert(coordination.include?("`#{action}`"), "missing Task operation #{action} in coordination guide")
+  assert(actions.match?(/^\s*"#{action}"\s*:/), "unknown Task operation #{action}")
+end
+%w[task_assigned task_submitted main_task_ready main_task_completed].each do |event|
+  assert(coordination.include?("`#{event}`"), "missing coordination receipt #{event}")
+end
+%w[docs docs/zh-cn].each do |root|
+  boundary = read(repo_root / root / "design/teamharness/boundary-and-contracts.md")
+  manifest.fetch("skills").values.flatten.each do |skill|
+    assert(boundary.include?("`#{skill.fetch('id')}`"), "missing skill in #{root}: #{skill.fetch('id')}")
+  end
+  tools = manifest.fetch("mcp").fetch("servers").first.fetch("tools")
+  assert(boundary.scan(/^- `([a-z_]+)`$/).flatten.sort == tools.sort, "MCP tool list differs from manifest in #{root}")
+  guide = read(repo_root / root / "usage/task-api.md")
+  %w[tasks tasks/{id} tasks/{id}/files tasks/{id}/traces teams/{name}/attention].each do |path|
+    route = "GET /api/v1/#{path}"
+    assert(guide.include?(route) && http.include?(%Q("#{route}")), "missing or unsupported route in #{root}: #{route}")
+  end
+  [guide, boundary, coordination].each do |page|
+    assert(!page.match?(%r{\b(?:taskflow|projectflow)\b|/api/v1/projects\b}i), "retired execution protocol in #{root}")
+  end
+end
 
 assert(manifest.dig("metadata", "name") == "teamharness", "metadata.name must be teamharness")
 

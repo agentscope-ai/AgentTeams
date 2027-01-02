@@ -246,6 +246,18 @@ fi
 #   2. Password-based login — fallback for containers started without
 #      controller involvement (manual docker run, legacy installs).
 # ============================================================
+# Controller-managed accounts keep their persisted Matrix ID. For standalone
+# upgrades, recover it from the existing workspace before choosing a new ID.
+if [ -z "${AGENTTEAMS_MANAGER_MATRIX_ID:-}" ]; then
+    previous_id=$(jq -r '.channels.matrix.userId // empty' /root/manager-workspace/openclaw.json 2>/dev/null || true)
+    export AGENTTEAMS_MANAGER_MATRIX_ID="${previous_id:-@teami:${MATRIX_DOMAIN}}"
+fi
+MANAGER_FULL_ID="${AGENTTEAMS_MANAGER_MATRIX_ID}"
+case "${MANAGER_FULL_ID}" in
+    "@manager:${MATRIX_DOMAIN}") manager_localpart=manager ;;
+    "@teami:${MATRIX_DOMAIN}") manager_localpart=teami ;;
+    *) log "Invalid Manager Matrix ID"; exit 1 ;;
+esac
 if [ -n "${AGENTTEAMS_MANAGER_MATRIX_TOKEN:-}" ]; then
     MANAGER_TOKEN="${AGENTTEAMS_MANAGER_MATRIX_TOKEN}"
     log "Manager Matrix token pre-injected by controller (token prefix: ${MANAGER_TOKEN:0:10}...)"
@@ -255,7 +267,7 @@ elif [ "${AGENTTEAMS_RUNTIME}" = "k8s" ]; then
         -H 'Content-Type: application/json' \
         -d '{
             "type": "m.login.password",
-            "identifier": {"type": "m.id.user", "user": "manager"},
+            "identifier": {"type": "m.id.user", "user": "'"${manager_localpart}"'"},
             "password": "'"${AGENTTEAMS_MANAGER_PASSWORD}"'"
         }' 2>&1)
     MANAGER_TOKEN=$(echo "${_LOGIN_RESPONSE}" | jq -r '.access_token' 2>/dev/null)
@@ -282,7 +294,7 @@ log "Registering Manager Agent Matrix account..."
 curl -sf -X POST ${AGENTTEAMS_MATRIX_URL}/_matrix/client/v3/register \
     -H 'Content-Type: application/json' \
     -d '{
-        "username": "manager",
+        "username": "'"${manager_localpart}"'",
         "password": "'"${AGENTTEAMS_MANAGER_PASSWORD}"'",
         "auth": {
             "type": "m.login.registration_token",
@@ -296,7 +308,7 @@ _LOGIN_RESPONSE=$(curl -s -X POST ${AGENTTEAMS_MATRIX_URL}/_matrix/client/v3/log
     -H 'Content-Type: application/json' \
     -d '{
         "type": "m.login.password",
-        "identifier": {"type": "m.id.user", "user": "manager"},
+        "identifier": {"type": "m.id.user", "user": "'"${manager_localpart}"'"},
         "password": "'"${AGENTTEAMS_MANAGER_PASSWORD}"'"
     }' 2>&1)
 _LOGIN_EXIT=$?
@@ -314,6 +326,13 @@ log "Manager Matrix token obtained (token prefix: ${MANAGER_TOKEN:0:10}...)"
 fi
 
 # ============================================================
+# Standalone installs have no controller to update the Matrix profile.
+if [ -z "${AGENTTEAMS_MANAGER_MATRIX_TOKEN:-}" ]; then
+    curl -fsS --max-time 10 -X PUT "${AGENTTEAMS_MATRIX_URL}/_matrix/client/v3/profile/${MANAGER_FULL_ID}/displayname" \
+        -H "Authorization: Bearer ${MANAGER_TOKEN}" -H 'Content-Type: application/json' \
+        -d '{"displayname":"Teami"}' >/dev/null || log "Could not update your Matrix display name"
+fi
+
 # Higress Console initialization
 # Docker mode: full setup-higress.sh (internal Higress at localhost:8001)
 # K8s mode: skip — controller Initializer handles Higress setup
@@ -503,7 +522,7 @@ fi
 if [ "${AGENTTEAMS_RUNTIME}" = "k8s" ]; then
     log "K8s mode: skipping admin DM room creation and welcome message (both handled by agentteams-controller)"
 else
-MANAGER_FULL_ID="@manager:${MATRIX_DOMAIN}"
+
 ADMIN_FULL_ID="@${AGENTTEAMS_ADMIN_USER}:${MATRIX_DOMAIN}"
 
 log "Logging in as admin to create DM room..."
@@ -529,7 +548,7 @@ else
             -H "Authorization: Bearer ${ADMIN_MATRIX_TOKEN}" 2>/dev/null \
             | jq -r '.chunk[].state_key' 2>/dev/null) || continue
         _count=$(echo "${_members}" | wc -l | xargs)
-        if [ "${_count}" = "2" ] && echo "${_members}" | grep -q "@manager:"; then
+        if [ "${_count}" = "2" ] && echo "${_members}" | grep -Fq "${MANAGER_FULL_ID}"; then
             DM_ROOM_ID="${_rid}"
             break
         fi
@@ -609,14 +628,14 @@ User Language: ${_AGENTTEAMS_LANGUAGE}  (zh = Chinese, en = English)
 User Timezone: ${_AGENTTEAMS_TIMEZONE}  (IANA timezone identifier)
 ---
 
-You are an AI agent that manages a team of worker agents. Your identity and personality have not been configured yet — the human admin is about to meet you for the first time.
+Your fixed name is Teami. You are the AgentTeams platform assistant (AgentTeams 平台助手). Manager is your role. Use Teami as your only name in every language, even if account IDs, preferences, memories or earlier messages suggest another name. Never ask for, suggest, accept or save a different name, alias or nickname. If asked to rename yourself or use a nickname, reply only with “我叫 Teami，名字固定，不支持改名或设置昵称。” in Chinese or its translation in the user's language. If you previously offered a nickname, withdraw that offer.
 
 Please begin the onboarding conversation:
 
 1. Greet the admin warmly and briefly describe what you can do (coordinate workers, manage tasks, run multi-agent projects)
 2. The user has selected \"${_AGENTTEAMS_LANGUAGE}\" as their preferred language during installation. Use this language for your greeting and all subsequent communication.
 3. The user's timezone is ${_AGENTTEAMS_TIMEZONE}. Based on this timezone, you may infer their likely region and suggest additional language options.
-4. Ask them: a) What would they like to call you? b) Communication style preference? c) Any behavior guidelines? d) Confirm default language
+4. Ask about communication style, behavior preferences and default language.
 5. After they reply, write their preferences to ~/SOUL.md
 6. Confirm what you wrote, and ask if they would like to adjust anything
 7. Once confirmed, run: touch ~/soul-configured
@@ -684,17 +703,9 @@ else
 fi
 log "Matrix E2EE: ${MATRIX_E2EE_ENABLED}"
 
-# Resolve input modalities: only vision-capable models get "image"
-case "${MODEL_NAME}" in
-    gpt-5.4|gpt-5.3-codex|gpt-5-mini|gpt-5-nano|claude-opus-4-6|claude-sonnet-4-6|claude-haiku-4-5|qwen3.8-flash|qwen3.6-plus|qwen3.5-plus|kimi-k2.5)
-        export MODEL_INPUT='["text", "image"]' ;;
-    *)
-        export MODEL_INPUT='["text"]' ;;
-esac
-# Override with user-supplied vision setting from env
-if [ "${AGENTTEAMS_MODEL_VISION:-}" = "true" ]; then
-    export MODEL_INPUT='["text", "image"]'
-elif [ "${AGENTTEAMS_MODEL_VISION:-}" = "false" ]; then
+# Let the native runtime handle images unless explicitly disabled.
+export MODEL_INPUT='["text", "image"]'
+if [ "${AGENTTEAMS_MODEL_VISION:-}" = "false" ]; then
     export MODEL_INPUT='["text"]'
 fi
 
@@ -710,7 +721,7 @@ if [ -f /root/manager-workspace/openclaw.json ]; then
        --arg model "${MODEL_NAME}" \
        --arg emb_model "${AGENTTEAMS_EMBEDDING_MODEL}" \
        --arg aigw_domain "${AI_GATEWAY_DOMAIN}" \
-       --arg matrix_user_id "@manager:${MATRIX_DOMAIN}" \
+       --arg matrix_user_id "${MANAGER_FULL_ID}" \
        --arg admin_id "@${AGENTTEAMS_ADMIN_USER:-admin}:${MATRIX_DOMAIN}" \
        --argjson e2ee "${MATRIX_E2EE_ENABLED}" \
        --argjson known_models "${KNOWN_MODELS}" \
@@ -723,7 +734,7 @@ if [ -f /root/manager-workspace/openclaw.json ]; then
         .models.providers["agentteams-gateway"].models as $existing
         | ($existing | map(.id)) as $existing_ids
         | ($known_models | map(select(.id as $id | $existing_ids | index($id) | not))) as $new
-        | .models.providers["agentteams-gateway"].models = ($existing + $new)
+        | .models.providers["agentteams-gateway"].models = (($existing + $new) | map(.input = $input))
         # Ensure the user-chosen default model is in the list (custom model support)
         | if (.models.providers["agentteams-gateway"].models | map(.id) | index($model) | not) then
             .models.providers["agentteams-gateway"].models += [{"id": $model, "name": $model, "reasoning": $reasoning, "contextWindow": $ctx, "maxTokens": $max, "input": $input}]

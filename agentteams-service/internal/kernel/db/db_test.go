@@ -70,7 +70,6 @@ func TestHealthSQLMock(t *testing.T) {
 
 	ps := &Pools{Res: resDB, Ops: opsDB}
 
-	// Both pools ping OK → healthy.
 	resMock.ExpectPing()
 	opsMock.ExpectPing()
 	if err := ps.Health(context.Background()); err != nil {
@@ -84,5 +83,32 @@ func TestHealthSQLMock(t *testing.T) {
 		t.Fatal("Health with ops down: want error, got nil")
 	} else if !strings.Contains(err.Error(), "ops") {
 		t.Errorf("Health error %q must name the ops pool", err)
+	}
+}
+
+func TestSchemaOf(t *testing.T) {
+	cases := []struct {
+		dsn  string
+		want string
+	}{
+		{"root:@tcp(127.0.0.1:12881)/ops?parseTime=true", "ops"},
+		{"root:pw@tcp(db.internal:3306)/ops_night1?parseTime=true&timeout=2s", "ops_night1"},
+		{"user:pass@unix(/var/run/mysqld/mysqld.sock)/opsdb", "opsdb"},
+		{"root:@tcp(127.0.0.1:12881)/my_ops_schema", "my_ops_schema"},
+	}
+	for _, c := range cases {
+		got, err := SchemaOf(c.dsn)
+		if err != nil {
+			t.Errorf("SchemaOf(%q): %v", c.dsn, err)
+			continue
+		}
+		if got != c.want {
+			t.Errorf("SchemaOf(%q) = %q, want %q", c.dsn, got, c.want)
+		}
+	}
+	for _, bad := range []string{"", "root:@tcp(127.0.0.1:12881)", "root:@tcp(127.0.0.1:12881)/", "root:@tcp(127.0.0.1:12881)/?x=1"} {
+		if _, err := SchemaOf(bad); err == nil {
+			t.Errorf("SchemaOf(%q): want error, got nil", bad)
+		}
 	}
 }

@@ -1,13 +1,12 @@
 # Room Power Levels for Human Members
 
 Status: implemented
-Surfaces: `m.room.power_levels` in team / worker / project rooms; `create-project.sh --grant-admin`
+This covers `m.room.power_levels` in team and Worker rooms.
 
 ## Problem
 
-Humans are invited into worker and team rooms by the human reconciler and
-into project rooms by the Manager — but nothing ever grants them a Matrix
-power level. Two consequences:
+The human reconciler invites people into Worker and team rooms. An invitation
+alone leaves the following gaps in Matrix permissions.
 
 1. **Rooms created before power levels accounted for humans** (and rooms
    where the human joined later) carry a `m.room.power_levels` state that
@@ -48,7 +47,7 @@ reconcile after deployment without any manual backfill.
     escalation.
   - Redact at 50 is message cleanup within a room the human is already a
     member of; the alternative (raising thresholds in every room-creation
-    path) would change the security posture of all worker/team/project
+    path) would change the security posture of all worker and team
     rooms — a system-wide policy change out of scope for this PR.
 - The grant is a **merge**, never a replace: `Provisioner.
   EnsureRoomPowerLevel` reads the current `m.room.power_levels`
@@ -60,20 +59,6 @@ reconcile after deployment without any manual backfill.
 - Errors are non-fatal per the reconcile's existing error policy: a failed
   grant is logged and retried on the next cycle; the room is still recorded
   in `status.rooms`.
-
-**Project rooms.** The Controller never creates project rooms; the Manager
-does, via `create-project.sh`, which already writes a
-`power_level_content_override` (manager + admin at 100, workers at 0) but
-has no way to lift a human operator. New optional flag:
-
-```
-create-project.sh --id p1 --title T --workers w1,w2 --grant-admin carol,bob
-```
-
-`--grant-admin` accepts local parts or full Matrix IDs and adds each user at
-level 100 to the creation-time override. Rooms created before this change
-are healed one-time by the Manager (a `PUT m.room.power_levels` per room) —
-a one-off operations task, not part of this PR.
 
 ## Authorization: actor selection and the equal-level deadlock
 

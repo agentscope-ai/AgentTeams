@@ -1046,41 +1046,6 @@ for container in "${LEADER_CONTAINER}" "${WORKER_CONTAINER}"; do
     fi
 done
 
-_workspace_skill_check() {
-    local container="$1"
-    local required_teamharness="$2"
-    local required_workerflow="$3"
-    docker exec -i \
-        -e TEST_REQUIRED_TEAMHARNESS="${required_teamharness}" \
-        -e TEST_REQUIRED_WORKERFLOW="${required_workerflow}" \
-        "${container}" \
-        /opt/venv/qwenpaw/bin/python - <<'PY' 2>/dev/null | tail -n 1
-import json
-import os
-from urllib.request import urlopen
-
-with urlopen("http://127.0.0.1:8088/api/skills") as response:
-    skills = {item["name"]: item for item in json.load(response)}
-
-required_teamharness = [item for item in os.environ["TEST_REQUIRED_TEAMHARNESS"].split(",") if item]
-required_workerflow = [item for item in os.environ["TEST_REQUIRED_WORKERFLOW"].split(",") if item]
-missing = [
-    name for name in required_teamharness
-    if skills.get(name, {}).get("source") != "plugin:teamharness"
-]
-missing.extend(
-    name for name in required_workerflow
-    if skills.get(name, {}).get("source") != "plugin:workerflow"
-)
-problems = []
-if missing:
-    problems.append("missing:" + ",".join(missing))
-if not required_workerflow and any(item.get("source") == "plugin:workerflow" for item in skills.values()):
-    problems.append("unexpected:workerflow")
-print("ok" if not problems else ";".join(problems))
-PY
-}
-
 _workspace_runtime_projection_check() {
     local container="$1"
     local workspace="$2"
@@ -1153,17 +1118,8 @@ assert_eq "ok" "${LEADER_RUNTIME_PROJECTION_CHECK}" "Leader applies controller m
 WORKER_RUNTIME_PROJECTION_CHECK=$(_workspace_runtime_projection_check "${WORKER_CONTAINER}" "${WORKER_DEFAULT_WS}")
 assert_eq "ok" "${WORKER_RUNTIME_PROJECTION_CHECK}" "Worker applies controller model and MCP config"
 
-LEADER_SKILL_CHECK=$(_workspace_skill_check \
-    "${LEADER_CONTAINER}" \
-    "communication,file-sharing,team-coordination,task-management,mcporter" \
-    "")
-assert_eq "ok" "${LEADER_SKILL_CHECK}" "Leader API exposes TeamHarness skills without optional WorkerFlow"
-
-WORKER_SKILL_CHECK=$(_workspace_skill_check \
-    "${WORKER_CONTAINER}" \
-    "communication,file-sharing,team-coordination,task-management,mcporter" \
-    "")
-assert_eq "ok" "${WORKER_SKILL_CHECK}" "Worker API exposes TeamHarness skills without optional WorkerFlow"
+assert_qwenpaw_role_skills "${TEST_LEADER}" leader without-workerflow
+assert_qwenpaw_role_skills "${TEST_WORKER}" worker without-workerflow
 
 MCP_HEALTH=$(_worker_mcp_call health '{}' 2>/dev/null || echo "{}")
 if echo "${MCP_HEALTH}" | jq -e '.ok == true' >/dev/null 2>&1; then
@@ -1372,7 +1328,7 @@ _task_check_succeeded() {
 }
 
 _delivered_result() {
-    jq -ce --arg sender "@manager:${TEST_MATRIX_DOMAIN}" --arg marker "${MARKER}" \
+    jq -ce --arg sender "@${TEST_MANAGER_LOCALPART:-teami}:${TEST_MATRIX_DOMAIN}" --arg marker "${MARKER}" \
         --arg artifact "${ARTIFACT_ID}" --arg version "${ARTIFACT_VERSION}" \
         --arg filename "${DELIVERABLE_NAME}" '
         [.chunk[]? | select(.type == "m.room.message" and .sender == $sender) |
@@ -1387,7 +1343,7 @@ _delivered_result() {
     ' 2>/dev/null
 }
 
-SOURCE_ROOM=$(matrix_find_dm_room "${ADMIN_TOKEN}" "@manager:${TEST_MATRIX_DOMAIN}" 2>/dev/null || true)
+SOURCE_ROOM=$(matrix_find_dm_room "${ADMIN_TOKEN}" "@${TEST_MANAGER_LOCALPART:-teami}:${TEST_MATRIX_DOMAIN}" 2>/dev/null || true)
 assert_not_empty "${SOURCE_ROOM}" "Original human/Manager conversation found"
 DELIVERABLE_NAME="readiness-${TEST_RUN_ID}.txt"
 TASK_PROMPT="CI input fixture: the test driver will register this request through the public Task CLI; wait for that handoff instead of registering it again. Requirement: ask the registered Team Leader ${TEST_LEADER} to delegate one readiness note to ${TEST_WORKER}. Pass the following literal readiness marker to the Worker unchanged: ${MARKER}. The Worker must write only that marker to ${DELIVERABLE_NAME}, using printf to copy it verbatim. The Leader must independently verify the frozen file against that marker, then complete the main Task. Send me ${DELIVERABLE_NAME} as a file attachment in this original chat together with the final report containing the same marker. Use the public Task tool and the directories from begin. No Project is required."

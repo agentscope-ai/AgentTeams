@@ -38,7 +38,7 @@ func (h *CoordinationHandler) projectTaskArtifact(ctx context.Context, e coordin
 	}
 	key := path.Join("teams", e.StorageTeam, "shared/tasks", file.TaskID, "artifacts", file.SHA256)
 	// Keep chat media bounded independently of task storage capacity.
-	if file.Size > taskblob.DefaultMaxBytes {
+	if file.Size > taskblob.LegacyMaxBytes {
 		if err := verifyBlob(ctx, h.deps.OSS, key, file.Size, file.SHA256); err != nil {
 			return "", err
 		}

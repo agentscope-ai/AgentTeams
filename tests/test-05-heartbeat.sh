@@ -18,7 +18,7 @@ fi
 ADMIN_LOGIN=$(matrix_login "${TEST_ADMIN_USER}" "${TEST_ADMIN_PASSWORD}")
 ADMIN_TOKEN=$(echo "${ADMIN_LOGIN}" | jq -r '.access_token')
 
-MANAGER_USER="@manager:${TEST_MATRIX_DOMAIN}"
+MANAGER_USER="@${TEST_MANAGER_LOCALPART:-teami}:${TEST_MATRIX_DOMAIN}"
 
 log_section "Find Manager Conversation"
 
@@ -40,7 +40,7 @@ log_section "Run Current Heartbeat Checklist"
 COMPLETION_MARKER="AT_HEARTBEAT_DONE_$(date +%s)_$$"
 matrix_send_message "${ADMIN_TOKEN}" "${DM_ROOM}" \
     "Please execute your heartbeat check now. Read HEARTBEAT.md in your current workspace and follow the full checklist. Report findings here. After all checks finish, end your final report with this exact plain-text line: ${COMPLETION_MARKER}"
-REPORT=$(matrix_wait_for_reply_matching "${ADMIN_TOKEN}" "${DM_ROOM}" "@manager:" \
+REPORT=$(matrix_wait_for_reply_matching "${ADMIN_TOKEN}" "${DM_ROOM}" "@${TEST_MANAGER_LOCALPART:-teami}:" \
     "(^|[[:space:]])${COMPLETION_MARKER}[[:space:]]*$" 900 "" "" "" 600 "")
 assert_not_empty "${REPORT}" "Manager finished the heartbeat checklist and sent the final report"
 

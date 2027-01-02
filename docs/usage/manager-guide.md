@@ -19,7 +19,7 @@ The Manager is configured via environment variables set during installation. The
 | `AGENTTEAMS_DEFAULT_MODEL` | No | `qwen3.5-plus` | Default model ID |
 | `AGENTTEAMS_MODEL_CONTEXT_WINDOW` | No | (model default) | Override context window size for custom models |
 | `AGENTTEAMS_MODEL_MAX_TOKENS` | No | (model default) | Override max output tokens for custom models |
-| `AGENTTEAMS_MODEL_VISION` | No | (model default) | Override vision capability for custom models (`true`/`false`). Only needed when the model is not in the built-in presets table. |
+| `AGENTTEAMS_MODEL_VISION` | No | `true` | Forward images to the runtime by default. Text-only endpoints may reject image requests. Set to `false` to disable image input globally. |
 | `AGENTTEAMS_MODEL_REASONING` | No | (model default) | Override reasoning capability for custom models (`true`/`false`). Only needed when the model is not in the built-in presets table. |
 | `AGENTTEAMS_ADMIN_USER` | No | `admin` | Human admin Matrix username |
 | `AGENTTEAMS_ADMIN_PASSWORD` | No | (auto-generated) | Human admin password (min 8 chars, MinIO requirement) |
@@ -146,7 +146,7 @@ To revoke access: "stop talking to [person]" — the Manager removes them from t
 
 ### Cross-Channel Escalation
 
-When the Manager is working inside a Matrix project room and needs an urgent admin decision, it can escalate to the admin on their primary channel (e.g. send a question to your Discord DM) without requiring you to be in the Matrix room. Your reply is automatically routed back to the originating room to continue the workflow.
+When the Manager is working inside a Matrix task room and needs an urgent admin decision, it can escalate to the admin on their primary channel (e.g. send a question to your Discord DM) without requiring you to be in the Matrix room. Your reply is automatically routed back to the originating room to continue the workflow.
 
 ## Session Management
 
@@ -164,7 +164,7 @@ The Manager and Worker OpenClaw instances use **type-based session policies**:
 ```
 
 - **DM sessions** (Manager ↔ Human Admin): reset daily at 04:00.
-- **Group rooms** (Worker rooms, project rooms): reset daily at 04:00, same as DM sessions.
+- **Group rooms** (Worker rooms, task rooms): reset daily at 04:00, same as DM sessions.
 
 ### Session Reset Fallback
 

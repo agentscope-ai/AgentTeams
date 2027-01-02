@@ -8,8 +8,8 @@ import subprocess
 from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable, enabled
 
 
-def owned(recovery, identity):
-    task = recovery.current(identity['task_id'], identity['team_id'])
+def owned(recovery, identity, snapshot):
+    task = recovery.current(identity['task_id'], identity['team_id'], snapshot=snapshot)
     execution = task.get('execution', {}) if task else {}
     if (execution.get('process_id') != recovery.process
             or execution.get('generation') != identity['generation']
@@ -270,10 +270,11 @@ def execute(request):
         return {**claimed, 'resume_text': Recovery.resume_text(task),
                 'checkpoint_digest': Recovery.digest(task['execution'].get('checkpoint'))}
     identity = request['identity']
-    task = owned(recovery, identity)
+    snapshot = recovery.task_snapshot(identity['task_id'], identity['team_id'])
+    task = owned(recovery, identity, snapshot)
     if action == 'admit_tools':
         from task_operation import admit
-        task = recovery.tools_current(identity)
+        task = recovery.tools_current(identity, snapshot=snapshot)
         admit(task['execution'].get('checkpoint'))
         receipts = []
         if task.get('task_plan_id'):
@@ -284,9 +285,9 @@ def execute(request):
             receipts = canonical_receipts(canonical, identity['task_id'])
         return {'task': task, 'checkpoint_digest': Recovery.digest(task['execution'].get('checkpoint')), 'receipts': receipts}
     if action == 'begin_tools':
-        return recovery.begin_tools(identity, request['calls'])
+        return recovery.begin_tools(identity, request['calls'], snapshot=snapshot)
     if action == 'finish_tools':
-        return recovery.finish_tools(identity, request['operation_id'], request['results'])
+        return recovery.finish_tools(identity, request['operation_id'], request['results'], snapshot=snapshot)
     if action == 'current':
         return {'task': task, 'checkpoint_digest': Recovery.digest(task['execution'].get('checkpoint'))}
     if action == 'plan_reply':

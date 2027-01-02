@@ -175,6 +175,8 @@ stage-agent-assets: ## Assemble shared role prompts and skills for Controller im
 		for skill in mcporter find-skills; do cp -r ./plugins/teamharness/skills/agent/$$skill ./agentteams-controller/agent/$$template/skills/; done; \
 	done
 
+	@python3 plugins/teamharness/mcp/common/stage_task_skill.py agentteams-controller/agent
+
 build-agentteams-controller: stage-agent-assets ## Build agentteams-controller image (prerequisite for Manager)
 	@echo "==> Building agentteams-controller image: $(LOCAL_CONTROLLER)"
 	docker build $(PLATFORM_FLAG) $(REGISTRY_ARG) $(CONTROLLER_VERSION_ARG) $(DOCKER_BUILD_ARGS) \

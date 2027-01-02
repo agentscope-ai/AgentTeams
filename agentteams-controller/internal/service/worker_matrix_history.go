@@ -81,15 +81,17 @@ func (s *WorkerMatrixStore) reclaimMatrixPayload(ctx context.Context, eventKey s
 		return nil
 	}
 	if input.Intent == "message" {
-		// A failed delivery is terminal for scheduling, not proof of receipt.
+		// A cancellation before any native receipt or checkpoint can
+		// leave this event as the only copy of the original message.
 		var execution struct {
-			State string `json:"state"`
+			State      string    `json:"state"`
+			Checkpoint *struct{} `json:"checkpoint"`
 		}
 		if len(input.Execution) > 0 {
 			if err := json.Unmarshal(input.Execution, &execution); err != nil {
 				return err
 			}
-			if execution.State == "failed" {
+			if execution.State == "failed" || (execution.State == "cancelled" && input.NativeCommit == nil && execution.Checkpoint == nil) {
 				return nil
 			}
 		}

@@ -14,10 +14,8 @@ periodic workspace persistence.
 TeamHarness owns:
 
 - Stable team collaboration prompts and role prompts.
-- Team collaboration skills for organization, communication, shared files,
-  projects, task delegation, and task execution.
-- Explicit MCP tools for team messages, shared files, project flow, task flow,
-  and plugin health.
+- Role-specific skills for communication, file sharing, task execution and review.
+- MCP tools for team messages, rooms, files, artifacts, tasks and plugin health.
 - The shared Task protocol and assets. Managed QwenPaw images package the
   QwenPaw Harness adapter.
 
@@ -81,19 +79,19 @@ Prompts:
 - `prompts/manager/TOOLS.md`
 - `prompts/manager/HEARTBEAT.md`
 
-Skills:
+The role lists in `plugins/teamharness/plugin.yaml` determine skill exposure.
+Each role gets its own `task-management` instructions. Events supply current task state and receipts.
 
-- Manager skills: `resource-management`. This role package calls the Controller
-  through `agt`; it does not move resource lifecycle ownership into TeamHarness.
-- Agent skills: `mcporter`, `find-skills`.
-- Team skills: `organization`, `communication`, `file-sharing`,
-  `team-coordination`, `project-management`, `task-delegation`,
-  `task-execution`.
+- Manager skills include `resource-management` and `gateway-management`.
+- Agent skills include `mcporter`, `find-skills` and, for Managers and Leaders, `task-diagnosis`.
+- Team skills include `communication`, `file-sharing`, `repository-changes`, `task-management`
+  and the Leader-only `team-coordination` and `roomflow`.
 
-MCP tools:
+The MCP server exposes a role-specific subset of these tools.
 
 - `health`
 - `message`
+- `roomflow`
 - `filesync`
-- `projectflow`
-- `taskflow`
+- `artifact`
+- `task`

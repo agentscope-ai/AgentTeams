@@ -322,6 +322,20 @@ func (s *WorkerMatrixStore) Start(ctx context.Context, name string, start Worker
 	}
 	state.ActiveStart = start
 	state.refreshGapDeadlines(time.Now())
+	// A committed receipt can outlive a failed Retire index write. Use the
+	// same terminal check here, even if there is no later history sweep.
+	for range min(len(state.Pending), workerMatrixHistoryPage) {
+		key := state.Pending[0]
+		input, err := s.Input(ctx, name, key)
+		if err != nil || state.backfillAnchor(key) {
+			break
+		}
+		if pending, err := input.NeedsPending(); err != nil || pending {
+			break
+		}
+		state.Pending = state.Pending[1:]
+		state.GroupControls = slices.DeleteFunc(state.GroupControls, func(k string) bool { return k == key })
+	}
 	return s.commit(ctx, state, etag)
 }
 
@@ -616,6 +630,17 @@ func (s *WorkerMatrixStore) IngestWithQuarantine(ctx context.Context, name strin
 	return s.commit(ctx, state, etag)
 }
 
+func (state *WorkerMatrixState) backfillAnchor(key string) bool {
+	for _, room := range state.Rooms {
+		for _, gap := range room.Backfill {
+			if gap.blocksDispatch() && gap.Before == key {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Retire is called by the Controller only after authoritative execution is
 // terminal. A failed index cleanup cannot undo a persisted result/receipt.
 func (s *WorkerMatrixStore) Retire(ctx context.Context, name string, start WorkerStart, eventKey string) error {
@@ -638,12 +663,8 @@ func (s *WorkerMatrixStore) Retire(ctx context.Context, name string, start Worke
 		return ErrWorkerStateConflict
 	}
 	if slices.Contains(state.Pending, eventKey) {
-		for _, room := range state.Rooms {
-			for _, gap := range room.Backfill {
-				if gap.blocksDispatch() && gap.Before == eventKey {
-					return ErrWorkerStateConflict // Keep the queue insertion anchor until covered.
-				}
-			}
+		if state.backfillAnchor(eventKey) {
+			return ErrWorkerStateConflict // Keep the queue insertion anchor until covered.
 		}
 		state.Pending = slices.DeleteFunc(state.Pending, func(key string) bool { return key == eventKey })
 		state.GroupControls = slices.DeleteFunc(state.GroupControls, func(key string) bool { return key == eventKey })

@@ -69,29 +69,69 @@ func newR1TaskStateBackend(deps *R1Dependencies, sc oss.StorageClient) *r1TaskSt
 // Row fields win over residual fields (the row is the write authority);
 // empty row fields never inject keys into the document (round-trip
 // byte-stability of the residual face).
+//
+// Field coverage is the full protocol-facing column set served by the
+// service taskView: the file backend's meta.json carries these values, the
+// service extracts them from the commit body into typed columns (so they no
+// longer live in metadata_json), and the r1 read path must put them back or
+// the two backends stop being interchangeable (task-cli-protocol §5: the
+// file backend and the future database backend must pass the same tests;
+// upstream #2095 reads the raw persist sub-object from the document).
 type r1TypedFields struct {
-	ID           string `json:"id"`
-	Status       string `json:"status"`
-	Title        string `json:"title"`
-	Description  string `json:"description"`
-	TaskKind     string `json:"task_kind"`
-	TeamID       string `json:"team_id"`
-	MainTaskID   string `json:"main_task_id"`
-	SubmissionID string `json:"submission_id"`
-	ResultStatus string `json:"result_status"`
-	// The row's project/assignee columns carry the coordination identity:
-	// a service-authoritative task document resolves project_id and
-	// assigned_to from the row, not from a file-mode meta.json.
-	ProjectUID string `json:"project_uid"`
-	AssigneeID string `json:"assignee_id"`
-	Version    int64  `json:"version"`
+	ID                 string          `json:"id"`
+	ProjectUID         string          `json:"project_uid"`
+	ParentTaskID       string          `json:"parent_task_id"`
+	ExecutingTeamID    string          `json:"executing_team_id"`
+	TaskKind           string          `json:"task_kind"`
+	TeamID             string          `json:"team_id"`
+	MainTaskID         string          `json:"main_task_id"`
+	ScopeType          string          `json:"scope_type"`
+	ScopeID            string          `json:"scope_id"`
+	Title              string          `json:"title"`
+	Description        string          `json:"description"`
+	Status             string          `json:"status"`
+	ResultStatus       string          `json:"result_status"`
+	Priority           int             `json:"priority"`
+	AssigneeType       string          `json:"assignee_type"`
+	AssigneeID         string          `json:"assignee_id"`
+	CreatorType        string          `json:"creator_type"`
+	CreatorID          string          `json:"creator_id"`
+	BlockedReason      string          `json:"blocked_reason"`
+	SubmissionID       string          `json:"submission_id"`
+	AcceptanceRef      string          `json:"acceptance_ref"`
+	CancelReason       string          `json:"cancel_reason"`
+	ReplacementTaskID  string          `json:"replacement_task_id"`
+	CancelledAt        string          `json:"cancelled_at"`
+	DecisionStatus     string          `json:"decision_status"`
+	LeaseHolderType    string          `json:"lease_holder_type"`
+	LeaseHolderID      string          `json:"lease_holder_id"`
+	LeaseUntil         string          `json:"lease_until"`
+	Attempt            int64           `json:"attempt"`
+	Version            int64           `json:"version"`
+	CreatedAt          string          `json:"created_at"`
+	UpdatedAt          string          `json:"updated_at"`
+	RetryOfTaskID      string          `json:"retry_of_task_id"`
+	SourceEventID      string          `json:"source_event_id"`
+	FinalRecipientType string          `json:"final_recipient_type"`
+	FinalRecipientID   string          `json:"final_recipient_id"`
+	DispatchAgentID    string          `json:"dispatch_agent_id"`
+	ReviewStatus       string          `json:"review_status"`
+	ReviewRound        int             `json:"review_round"`
+	MaxReviewRounds    int             `json:"max_review_rounds"`
+	Reviewers          json.RawMessage `json:"reviewers"`
+	// PersistJSON is the raw stored watch (service column persist_json);
+	// Persist is the derived view. Prefer the raw value for round-trip
+	// fidelity; fall back to the derived view for services that predate the
+	// persist_json field.
+	PersistJSON json.RawMessage `json:"persist_json"`
+	Persist     json.RawMessage `json:"persist"`
 }
 
 // r1ReconstructDocument rebuilds the protocol meta.json document from the
 // row: the metadata_json residual is the base, typed row fields are overlaid
-// under their protocol names. The mapping is deliberately minimal — only
-// fields whose protocol name plainly corresponds to the row column; everything
-// else stays in the residual untouched.
+// under their protocol names. The mapping mirrors the controller's
+// file-backend document keys (task_id/spec/project_id/assigned_to + the
+// typed column names); every other key stays in the residual untouched.
 func r1ReconstructDocument(residual json.RawMessage, f r1TypedFields) ([]byte, error) {
 	doc := map[string]any{}
 	if len(residual) > 0 && string(residual) != "null" {
@@ -99,7 +139,7 @@ func r1ReconstructDocument(residual json.RawMessage, f r1TypedFields) ([]byte, e
 			return nil, fmt.Errorf("taskstate: r1 metadata_json residual is not a JSON object: %w", err)
 		}
 	}
-	overlay := map[string]any{
+	overlay := map[string]string{
 		"task_id":       f.ID,
 		"status":        f.Status,
 		"title":         f.Title,
@@ -109,12 +149,65 @@ func r1ReconstructDocument(residual json.RawMessage, f r1TypedFields) ([]byte, e
 		"main_task_id":  f.MainTaskID,
 		"submission_id": f.SubmissionID,
 		// Coordination identity keys (service-authoritative task document).
-		"project_id":    f.ProjectUID,
-		"assigned_to":   f.AssigneeID,
-		"result_status": f.ResultStatus,
+		"project_id":           f.ProjectUID,
+		"assigned_to":          f.AssigneeID,
+		"result_status":        f.ResultStatus,
+		"parent_task_id":       f.ParentTaskID,
+		"executing_team_id":    f.ExecutingTeamID,
+		"scope_type":           f.ScopeType,
+		"scope_id":             f.ScopeID,
+		"assignee_type":        f.AssigneeType,
+		"creator_type":         f.CreatorType,
+		"creator_id":           f.CreatorID,
+		"blocked_reason":       f.BlockedReason,
+		"acceptance_ref":       f.AcceptanceRef,
+		"cancel_reason":        f.CancelReason,
+		"replacement_task_id":  f.ReplacementTaskID,
+		"decision_status":      f.DecisionStatus,
+		"lease_holder_type":    f.LeaseHolderType,
+		"lease_holder_id":      f.LeaseHolderID,
+		"retry_of_task_id":     f.RetryOfTaskID,
+		"source_event_id":      f.SourceEventID,
+		"final_recipient_type": f.FinalRecipientType,
+		"final_recipient_id":   f.FinalRecipientID,
+		"dispatch_agent_id":    f.DispatchAgentID,
+		"review_status":        f.ReviewStatus,
 	}
 	for k, v := range overlay {
 		if v != "" {
+			doc[k] = v
+		}
+	}
+	if f.Priority != 0 {
+		doc["priority"] = f.Priority
+	}
+	if f.Attempt != 0 {
+		doc["attempt"] = f.Attempt
+	}
+	if f.ReviewRound != 0 {
+		doc["review_round"] = f.ReviewRound
+	}
+	if f.MaxReviewRounds != 0 {
+		doc["max_review_rounds"] = f.MaxReviewRounds
+	}
+	if len(f.PersistJSON) > 0 && string(f.PersistJSON) != "null" {
+		doc["persist"] = f.PersistJSON
+	} else if len(f.Persist) > 0 && string(f.Persist) != "null" {
+		doc["persist"] = f.Persist
+	}
+	if len(f.Reviewers) > 0 && string(f.Reviewers) != "null" {
+		doc["reviewers"] = f.Reviewers
+	}
+	// Time columns: taskView renders time.Time (zero value serializes as
+	// 0001-01-01T00:00:00Z despite omitempty); only non-zero row values may
+	// overlay the document.
+	for k, v := range map[string]string{
+		"created_at":   f.CreatedAt,
+		"updated_at":   f.UpdatedAt,
+		"cancelled_at": f.CancelledAt,
+		"lease_until":  f.LeaseUntil,
+	} {
+		if v != "" && !strings.HasPrefix(v, "0001-01-01") {
 			doc[k] = v
 		}
 	}
@@ -281,6 +374,7 @@ func (b *r1TaskStateBackend) CommitTaskMeta(ctx context.Context, key string, nex
 	if err != nil {
 		return "", err
 	}
+	next = r1DocumentPersist(next)
 	headers := http.Header{}
 	if expectedVersion != "" {
 		// If-Match = the tasks.version token ReadTask returned (base-10 string);
@@ -324,6 +418,31 @@ func (b *r1TaskStateBackend) CommitTaskMeta(ctx context.Context, key string, nex
 	default:
 		return "", fmt.Errorf("taskstate: r1 commit %s: %s: %s", id, resp.Status, strings.TrimSpace(string(body)))
 	}
+}
+
+// r1DocumentPersist normalizes the protocol document for the r1 meta commit.
+// The controller state backend always commits a whole document rebuilt from
+// ReadTask, so an absent "persist" key means the caller cleared the watch
+// (SetPersist mode=off calls clearPersist, which deletes the key). The
+// service meta commit reads an absent key as "unchanged" (direct PUT /meta
+// never changes persist, upstream #2095 parity) and only clears on an
+// explicit null, so the r1 backend spells the clear out explicitly. Documents
+// that already carry the key are sent unchanged. A non-object document is
+// returned as-is; the service rejects it with its own validation error.
+func r1DocumentPersist(next []byte) []byte {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(next, &doc) != nil || doc == nil {
+		return next
+	}
+	if _, ok := doc["persist"]; ok {
+		return next
+	}
+	doc["persist"] = json.RawMessage("null")
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return next
+	}
+	return out
 }
 
 // r1CompleteThenCommit is the two-step completion of the R1 backend.
@@ -477,8 +596,9 @@ func (b *r1TaskStateBackend) CreateTaskMeta(ctx context.Context, key string, dat
 	if v, ok := doc["project_id"].(string); ok && v != "" {
 		req["project_uid"] = v
 	}
-	// Explicit standalone is the only way a project-less task is accepted by
-	// the service now; preserve the protocol flag on the typed create request.
+	// The project is optional (A1): a project-less create is accepted by
+	// the service without any flag; preserve an explicit standalone flag
+	// when the protocol document carries one (legacy materialisation path).
 	if v, ok := doc["standalone"].(bool); ok && v {
 		req["standalone"] = true
 	}

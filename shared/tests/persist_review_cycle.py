@@ -76,7 +76,11 @@ def run():
             lambda args: {"task": {"id": task["task_id"], "kind": task["task_kind"],
                                    "status": task["status"], "persist": watch}})
         assert "explicit authority" in prepared["fact"]
-        target = task_context.model_context(prepared["context"])["persist"]["goal"]
+        projected = task_context.model_context(prepared["context"])["persist"]
+        assert projected["generation"] == watch["generation"] and projected["deadline"] == deadline
+        assert "fingerprint" not in projected and "digest" not in projected["details"]
+        assert watch["fingerprint"] and watch["details"]["digest"]
+        target = projected["goal"]
         assert target == goal and "Monitoring grants no additional authority" in event["text"]
         head = git("rev-parse", "proposal")
         evidence = dict(number=42, author="me" if author else "小林", head=head[:8],

@@ -55,6 +55,7 @@ const (
 // owned by Team CRs and are reconciled by TeamReconciler through the shared
 // member_reconcile helpers, not by WorkerReconciler.
 type WorkerReconciler struct {
+	ManagerLocalpart string
 	client.Client
 	ObservabilityReader     client.Reader
 	RuntimeStore            *service.WorkerRuntimeStore
@@ -135,7 +136,11 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 
 	// A legacy or directly created CR can share the Manager's credentials.
 	// Even normal cleanup would destroy shared resources.
-	if err := v1beta1.ValidateWorkerIdentity(worker.Name, worker.Spec.WorkerName); err != nil {
+	validateIdentity := v1beta1.ValidateWorkerIdentity
+	if r.ManagerLocalpart == "teami" || worker.Status.MatrixUserID == "" {
+		validateIdentity = v1beta1.ValidateNewWorkerIdentity
+	}
+	if err := validateIdentity(worker.Name, worker.Spec.WorkerName); err != nil {
 		base := client.MergeFrom(worker.DeepCopy())
 		if !worker.DeletionTimestamp.IsZero() {
 			if controllerutil.RemoveFinalizer(&worker, finalizerName) {
@@ -520,6 +525,13 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 		}
 	}
 	_ = ReconcileMemberExpose(ctx, deps, mctx, state)
+	if w.Annotations[v1beta1.WorkerAPIDomain] != "" && w.Spec.DesiredState() == "Running" {
+		if hg, ok := r.GatewayClient.(*gateway.HigressClient); ok {
+			if err := hg.RefreshWorkerAPI(ctx, r.ContainerPrefix+w.Name, w.Name); err != nil {
+				log.FromContext(ctx).V(1).Info("Worker API source not ready", "worker", w.Name)
+			}
+		}
+	}
 	applyMemberStateToWorker(w, state)
 	// Sleeping retains the old container. Its applied hash must survive a
 	// Harness/image update so waking deletes it instead of starting it again.
@@ -750,6 +762,19 @@ func (r *WorkerReconciler) reconcileDelete(ctx context.Context, w *v1beta1.Worke
 	if result, err := r.finishDeletingHandoffSource(ctx, w); err != nil || result.RequeueAfter > 0 {
 		return result, err
 	}
+	if domain := w.Annotations[v1beta1.WorkerAPIDomain]; domain != "" {
+		if hg, ok := r.GatewayClient.(*gateway.HigressClient); ok {
+			state, err := hg.WorkerAPIStatus(ctx, w.Name, domain)
+			if err != nil {
+				return reconcile.Result{}, err
+			}
+			if state.Enabled {
+				if _, err = hg.PublishWorkerAPI(ctx, w.Name, domain, "", "disable", state.Revision); err != nil {
+					return reconcile.Result{}, err
+				}
+			}
+		}
+	}
 	deps := MemberDeps{
 		ObservabilityReader:         r.ObservabilityReader,
 		Provisioner:                 r.Provisioner,
@@ -828,7 +853,7 @@ func (r *WorkerReconciler) reconcileManagerAccess(ctx context.Context, w *v1beta
 				// the admin room; IsUserInRoom is queried with the homeserver-admin
 				// token so it is authoritative, and reports true on a lookup error
 				// to keep the removal reachable.
-				managerMatrixID := r.ManagerConfig.MatrixUserID("manager")
+				managerMatrixID := r.ManagerConfig.MatrixUserID(service.ManagerAccount(r.ManagerLocalpart))
 				if inRoom, _ := r.Provisioner.IsUserInRoom(ctx, w.Status.RoomID, managerMatrixID); inRoom {
 					if err := r.Provisioner.ForceLeaveRoom(
 						ctx,

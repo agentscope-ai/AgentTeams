@@ -50,7 +50,7 @@ curl -X POST ${MATRIX_URL}/_matrix/client/v3/createRoom \
     "preset": "trusted_private_chat",
     "power_level_content_override": {
       "users": {
-        "@manager:'"${AGENTTEAMS_MATRIX_DOMAIN}"'": 100,
+        "'"${AGENTTEAMS_MANAGER_MATRIX_ID}"'": 100,
         "@'"${AGENTTEAMS_ADMIN_USER}"':'"${AGENTTEAMS_MATRIX_DOMAIN}"'": 100,
         "@<NAME>:'"${AGENTTEAMS_MATRIX_DOMAIN}"'": 0
       }

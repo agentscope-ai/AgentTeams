@@ -7,7 +7,9 @@ import (
 )
 
 const (
-	DefaultMaxBytes int64 = 64 << 20
+	DefaultMaxBytes int64 = 256 << 20
+	// Preserve the buffered transfer threshold and the pre-policy Controller fallback.
+	LegacyMaxBytes int64 = 64 << 20
 	// Immutable artifacts use a single conditional PUT. Multipart completion
 	// cannot provide the same create-if-absent guarantee on all backends.
 	MaxSinglePut int64 = 5 << 30

@@ -73,6 +73,8 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/accept", g.forwardBody("POST", "/internal/v1/tasks/%s/accept", publicTransitionBody))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/reject", g.forwardBody("POST", "/internal/v1/tasks/%s/reject", publicTransitionBody))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", g.forward("POST", "/internal/v1/tasks/%s/cancel"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/persist", g.forward("POST", "/internal/v1/tasks/%s/persist"))
+	mux.HandleFunc("GET /api/v1/tasks/persist/active", g.forward("GET", "/internal/v1/tasks/persist/active"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/block", g.forward("POST", "/internal/v1/tasks/%s/block"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/unblock", g.forward("POST", "/internal/v1/tasks/%s/unblock"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/approvals", g.forward("POST", "/internal/v1/tasks/%s/approvals"))
@@ -141,6 +143,11 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/projects/{id}/nodes/{nodeId}", g.forward("DELETE", "/internal/v1/projects/%s/nodes/%s"))
 	mux.HandleFunc("GET /api/v1/projects/{id}/acl", g.forward("GET", "/internal/v1/projects/%s/acl"))
 	mux.HandleFunc("PUT /api/v1/projects/{id}/acl", g.forward("PUT", "/internal/v1/projects/%s/acl"))
+	mux.HandleFunc("POST /api/v1/projects/{id}/acl", g.forward("POST", "/internal/v1/projects/%s/acl"))
+	mux.HandleFunc("PATCH /api/v1/projects/{id}/acl/{principal_type}/{principal_uid}", g.forward("PATCH", "/internal/v1/projects/%s/acl/%s/%s"))
+	mux.HandleFunc("DELETE /api/v1/projects/{id}/acl/{principal_type}/{principal_uid}", g.forward("DELETE", "/internal/v1/projects/%s/acl/%s/%s"))
+	mux.HandleFunc("POST /api/v1/projects/{id}/acl/transfer-owner", g.forward("POST", "/internal/v1/projects/%s/acl/transfer-owner"))
+	mux.HandleFunc("POST /api/v1/projects/{id}/acl/leave", g.forward("POST", "/internal/v1/projects/%s/acl/leave"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/pause", g.forward("POST", "/internal/v1/projects/%s/pause"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/resume", g.forward("POST", "/internal/v1/projects/%s/resume"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/complete", g.forward("POST", "/internal/v1/projects/%s/complete"))
@@ -155,6 +162,10 @@ func (g *Gateway) Handler() http.Handler {
 	// service-forward branch on the cutover stack (BUG-②: every write
 	// 404'd for service-first tasks).
 	mux.HandleFunc("PUT /api/v1/tasks/{id}/meta", g.forward("PUT", "/internal/v1/tasks/%s/meta"))
+	// task meta read (detail cutover): the service row is authoritative;
+	// the legacy GetTaskMeta registration in http.go is skipped under
+	// cutover so the mux never sees both owners of the route.
+	mux.HandleFunc("GET /api/v1/tasks/{id}/meta", g.forward("GET", "/internal/v1/tasks/%s"))
 	mux.HandleFunc("POST /api/v1/tasks", g.forward("POST", "/internal/v1/tasks"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/prepare", g.forward("POST", "/internal/v1/tasks/%s/prepare"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/assign", g.forward("POST", "/internal/v1/tasks/%s/assign"))
@@ -369,6 +380,9 @@ func (g *Gateway) loopOccurrenceStatus(w http.ResponseWriter, r *http.Request) {
 // "%!s(MISSING)" internal path and a permanent service-side 404.
 func (g *Gateway) forward(method, pattern string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if method == http.MethodGet && strings.HasSuffix(r.Pattern, "/meta") {
+			w.Header().Set("X-Workflow-Source", "service")
+		}
 		vars := patternVars(r.Pattern)
 		if !strings.Contains(pattern, "%s") {
 			// Path values are not part of the internal path (e.g. the
@@ -596,7 +610,11 @@ func skipForwardHeader(k string) bool {
 	switch k {
 	case "Connection", "Keep-Alive", "Transfer-Encoding", "Upgrade", "Trailer", "Te",
 		"Content-Length", "Set-Cookie", "Location", "P3p", "Www-Authenticate", "Cache-Control",
-		"Content-Security-Policy", "X-Frame-Options":
+		"Content-Security-Policy", "X-Frame-Options",
+		// Internal controller-only marker: the service uses it to tell an
+		// ACL-hidden 404 from an unimported project. It must never reach a
+		// public caller (the body stays identical to a plain not-found).
+		"X-Atf-Acl-Hidden":
 		return true
 	}
 	return strings.HasPrefix(k, "Proxy-") || strings.HasPrefix(k, "Access-Control-") ||

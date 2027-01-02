@@ -12,7 +12,7 @@
 
 **AgentTeams is an open-source collaborative multi-agent runtime platform. It enables multiple Agents to collaborate in a controlled and auditable room, with full human visibility and intervention capabilities throughout the process.**
 
-Built on a **Manager-Workers architecture**, AgentTeams features a Manager that centrally orchestrates multiple Workers, focusing on collaboration scenarios between humans and Agents, as well as among Agents within enterprise environments.
+In the **Manager-Workers architecture**, Teami is the AgentTeams platform assistant. As Manager, Teami coordinates multiple Workers and helps people and agents collaborate.
 
 AgentTeams does not compete with other Agent runtimes. Instead of implementing Agent logic itself, it orchestrates and manages multiple Agent containers (including the Manager and numerous Workers).
 
@@ -91,7 +91,7 @@ The default command starts the local services and Dashboard without configuratio
 
 Dashboard opens automatically at http://127.0.0.1:13000 with `admin` prefilled and the generated password copied to your clipboard. Paste the password and sign in; if the browser or clipboard is unavailable, use the address and credentials printed in the terminal.
 
-If no model is configured, use the Manager conversation's configuration link to open model management, enter your API key and choose a model. An exported `AGENTTEAMS_LLM_API_KEY` is preserved. Ask the Manager to create your first Worker and choose its runtime then; Worker images download on demand. See the [quickstart](docs/quickstart.md) for details.
+If no model is configured, open the model configuration link in your conversation with Teami, enter your API key and choose a model. An exported `AGENTTEAMS_LLM_API_KEY` is preserved. Ask Teami to create your first Worker and choose its runtime then; Worker images download on demand. See the [quickstart](docs/quickstart.md) for details.
 
 **Mobile**: Use any Matrix client (Element, FluffyChat) and connect to your server address.
 
@@ -455,7 +455,7 @@ Browse the [documentation directory](docs/), or start with the overview and quic
 | [docs/usage/manager-guide.md](docs/usage/manager-guide.md) | Manager configuration |
 | [docs/usage/worker-guide.md](docs/usage/worker-guide.md) | Worker deployment |
 | [docs/usage/single-and-multi-user.md](docs/usage/single-and-multi-user.md) | One deployment for one person or many: roles, permission levels, and what changes when you add people (also available in [中文](docs/zh-cn/usage/single-and-multi-user.md)) |
-| [docs/usage/project-workflow-api.md](docs/usage/project-workflow-api.md) | Project / workflow inspection API (also available in [中文](docs/zh-cn/usage/project-workflow-api.md)) |
+| [docs/usage/task-api.md](docs/usage/task-api.md) | Task inspection and team attention API (also available in [中文](docs/zh-cn/usage/task-api.md)) |
 | [docs/usage/module-update.md](docs/usage/module-update.md) | Module update & distribution: Millforge channels, release index, and the three install planes (also available in [中文](docs/zh-cn/usage/module-update.md)) |
 | [docs/usage/higress-gateway-api.md](docs/usage/higress-gateway-api.md) | Higress gateway external API reference (LLM / MCP / exposed ports / Console) (also available in [中文](docs/zh-cn/usage/higress-gateway-api.md)) |
 | [docs/usage/development.md](docs/usage/development.md) | Contributing and local dev (also available in [中文](docs/zh-cn/usage/development.md)) |

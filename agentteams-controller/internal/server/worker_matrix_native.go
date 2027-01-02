@@ -45,7 +45,7 @@ func (h *WorkerMatrixHandler) retireNativeInboxInput(r *http.Request, name strin
 	if (input.Intent == "context" && input.Work == nil) || input.DigestReceiptID() != "" {
 		// The store preserves pending anchors needed by an outstanding backfill.
 		key := r.PathValue("key")
-		if err := h.store.Retire(r.Context(), name, start, key); err == nil && input.ContentDigest == "" {
+		if err := h.retirePending(r.Context(), name, start, key); err == nil && input.ContentDigest == "" {
 			if retired, current, err := h.store.InputSnapshot(r.Context(), name, key); err == nil {
 				return retired, current
 			}

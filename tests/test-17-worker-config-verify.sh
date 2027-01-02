@@ -23,7 +23,6 @@ if [ "${TEST_WORKER_RUNTIME}" = "copaw" ]; then
     BUILTIN_SKILLS=(communication file-sharing find-skills mcporter organization task-management)
     FILE_SHARING_SKILL="file-sharing"
 elif [ "${TEST_WORKER_RUNTIME}" = "qwenpaw" ]; then
-    BUILTIN_SKILLS=(communication file-sharing team-coordination task-management mcporter)
     FILE_SHARING_SKILL="file-sharing"
 else
     BUILTIN_SKILLS=(file-sync task-progress mcporter find-skills project-participation)
@@ -159,7 +158,7 @@ assert_worker_prompt() {
     # The shared text describes the Manager role for standalone work. Addresses
     # belong to the injected coordination block, outside the builtin prompt.
     extra=${section/"$expected"/}
-    if [[ "${section}" == *"@manager:"* || "${extra}" == *Manager* ]]; then
+    if [[ "${section}" == *"@${TEST_MANAGER_LOCALPART:-teami}:"* || "${extra}" == *Manager* ]]; then
         log_fail "Builtin section hardcodes the Manager as coordinator"
     else
         log_pass "Builtin section leaves coordinator addressing to the team context"
@@ -171,7 +170,7 @@ if [ "${TEST_WORKER_RUNTIME}" != "qwenpaw" ]; then
     assert_worker_prompt "${AGENTS_CONTENT}"
     assert_contains "${AGENTS_CONTENT}" "agentteams-team-context-start" "AGENTS.md has team-context-start marker"
     assert_contains "${AGENTS_CONTENT}" "agentteams-team-context-end" "AGENTS.md has team-context-end marker"
-    assert_contains "${AGENTS_CONTENT}" "@manager:" "Coordination block references Manager as coordinator"
+    assert_contains "${AGENTS_CONTENT}" "@${TEST_MANAGER_LOCALPART:-teami}:" "Coordination block references Manager as coordinator"
 fi
 
 assert_contains "${AGENTS_CONTENT}" "My Custom Agent Instructions" "User-provided AGENTS.md content preserved"
@@ -183,15 +182,7 @@ log_section "Verify Skills in MinIO"
 
 # Builtin skills should be present in the runtime that actually consumes them.
 if [ "${TEST_WORKER_RUNTIME}" = "qwenpaw" ]; then
-    QWENPAW_SKILLS=$(read_qwenpaw_skills "${TEST_WORKER}")
-    for skill in "${BUILTIN_SKILLS[@]}"; do
-        if echo "${QWENPAW_SKILLS}" | jq -e --arg skill "${skill}" \
-            '.[] | select(.name == $skill and .source == "plugin:teamharness")' >/dev/null 2>&1; then
-            log_pass "Builtin plugin skill present: ${skill}"
-        else
-            log_fail "Builtin plugin skill missing: ${skill}"
-        fi
-    done
+    assert_qwenpaw_role_skills "${TEST_WORKER}" worker
 else
     for skill in "${BUILTIN_SKILLS[@]}"; do
         SKILL_EXISTS=$(exec_in_manager bash -c "mc ls '${STORAGE_PREFIX}/agents/${TEST_WORKER}/skills/${skill}/SKILL.md' >/dev/null 2>&1 && echo yes || echo no")
@@ -247,7 +238,7 @@ fi
 
 # Verify groupAllowFrom has Manager (standalone worker)
 MATRIX_ALLOWLIST=$(read_worker_matrix_allowlist "${TEST_WORKER}")
-if echo "${MATRIX_ALLOWLIST}" | grep -q "@manager:"; then
+if echo "${MATRIX_ALLOWLIST}" | grep -q "@${TEST_MANAGER_LOCALPART:-teami}:"; then
     log_pass "groupAllowFrom includes Manager"
 else
     log_fail "groupAllowFrom does not include Manager"

@@ -7,6 +7,7 @@ import (
 
 // CoordinationContext describes the team/coordination context to inject into AGENTS.md.
 type CoordinationContext struct {
+	ManagerLocalpart   string
 	WorkerName         string
 	Role               string // "worker", "team_leader", "standalone"
 	MatrixDomain       string
@@ -49,6 +50,9 @@ func InjectCoordinationContext(agentsContent string, ctx CoordinationContext) st
 }
 
 func buildCoordinationBlock(ctx CoordinationContext) string {
+	if ctx.ManagerLocalpart == "" {
+		ctx.ManagerLocalpart = "manager"
+	}
 	var b strings.Builder
 	b.WriteString("\n")
 	b.WriteString(teamCtxStart)
@@ -56,7 +60,7 @@ func buildCoordinationBlock(ctx CoordinationContext) string {
 
 	switch ctx.Role {
 	case "team_leader":
-		fmt.Fprintf(&b, "- **Upstream coordinator**: @manager:%s (Manager) — you receive tasks from Manager\n", ctx.MatrixDomain)
+		fmt.Fprintf(&b, "- **Upstream coordinator**: @%s:%s (Manager) — you receive tasks from Manager\n", ctx.ManagerLocalpart, ctx.MatrixDomain)
 		if ctx.TeamAdminID != "" {
 			fmt.Fprintf(&b, "- **Team Admin**: %s — can assign tasks and make decisions within the team\n", ctx.TeamAdminID)
 		}
@@ -113,7 +117,7 @@ func buildCoordinationBlock(ctx CoordinationContext) string {
 		b.WriteString("- Do NOT @mention Manager directly — all communication goes through your Team Leader\n")
 
 	default: // standalone
-		fmt.Fprintf(&b, "- **Coordinator**: @manager:%s (Manager)\n", ctx.MatrixDomain)
+		fmt.Fprintf(&b, "- **Coordinator**: @%s:%s (Manager)\n", ctx.ManagerLocalpart, ctx.MatrixDomain)
 		b.WriteString("- Report task completion, blockers, and questions to your coordinator\n")
 		b.WriteString("- Only respond to @mentions from your coordinator and Admin\n")
 	}

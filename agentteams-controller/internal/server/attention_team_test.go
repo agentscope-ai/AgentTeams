@@ -562,7 +562,7 @@ func (c *countingAttentionOSS) GetObject(ctx context.Context, key string) ([]byt
 // task metas the fixture actually wrote), not recomputed from the 200 x 10
 // arithmetic, so a fixture-scale change moves the expectation with it. The
 // wall time per op is the latency evidence for the same scale
-// (docs/usage/project-workflow-api.md, "Current read cost").
+// (docs/usage/task-api.md, "Team attention").
 func BenchmarkGetTeamAttention(b *testing.B) {
 	const (
 		projectsPerTeam = 200

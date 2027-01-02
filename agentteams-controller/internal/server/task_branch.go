@@ -59,8 +59,19 @@ func (h *TaskHandler) ReportTaskBranch(w http.ResponseWriter, r *http.Request) {
 	if !h.taskExecutionAdmission(w, r, key, task) {
 		return
 	}
-	if _, ok := h.ownedTaskExecution(w, r, raw, false); !ok {
+	execution, ok := h.ownedTaskExecution(w, r, raw, true)
+	if !ok {
 		return
+	}
+	// A shell command reporting its own checkout has a started operation.
+	// This observation must never resolve an interrupted or unknown effect.
+	if execution.State == "needs_verification" {
+		cp := execution.Checkpoint
+		if execution.Verification != nil || execution.Interrupted != nil || cp == nil ||
+			cp.Operation == nil || cp.Operation.State != "started" || cp.Operation.ID == "" {
+			writeError(w, 409, "branch report requires an active operation")
+			return
+		}
 	}
 	if stale, e := h.taskExecutionSuperseded(ctx, key, raw); e != nil || stale {
 		writeError(w, 409, "execution no longer current")

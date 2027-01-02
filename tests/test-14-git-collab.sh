@@ -24,7 +24,7 @@ TEST_WORKER_RUNTIME="${AGENTTEAMS_DEFAULT_WORKER_RUNTIME:-qwenpaw}"
 ADMIN_LOGIN=$(matrix_login "${TEST_ADMIN_USER}" "${TEST_ADMIN_PASSWORD}")
 ADMIN_TOKEN=$(echo "${ADMIN_LOGIN}" | jq -r '.access_token')
 
-MANAGER_USER="@manager:${TEST_MATRIX_DOMAIN}"
+MANAGER_USER="@${TEST_MANAGER_LOCALPART:-teami}:${TEST_MATRIX_DOMAIN}"
 
 # Generate unique branch names for this test run
 TEST_RUN_ID=$(date +%s)
@@ -162,7 +162,7 @@ METRICS_BASELINE=$(snapshot_baseline "alice" "bob" "charlie")
 matrix_send_message "${ADMIN_TOKEN}" "${DM_ROOM}" "${TASK_DESCRIPTION}"
 
 log_info "Waiting for Manager to acknowledge and start coordination..."
-REPLY=$(matrix_wait_for_reply "${ADMIN_TOKEN}" "${DM_ROOM}" "@manager" 300 \
+REPLY=$(matrix_wait_for_reply "${ADMIN_TOKEN}" "${DM_ROOM}" "${MANAGER_USER}" 300 \
     "${ADMIN_TOKEN}" "${DM_ROOM}" "Please check if the git collaboration task has been processed.")
 
 if [ -n "${REPLY}" ]; then
@@ -290,7 +290,7 @@ fi
 log_info "Waiting for Manager's final project-room summary..."
 COMPLETION_PATTERN="workflow.*(complete|completed|done|finished)|all.*4.*phase.*(complete|completed|done|finished)|4.phase.*(complete|completed|done|finished)|工作流.*完成|四.*阶段.*完成"
 COMPLETION_MSG=$(echo "${PROJECT_EVENTS}" | \
-    jq -r --arg u "@manager" '[.chunk[] | select(.sender | startswith($u)) | .content.body] | .[]' 2>/dev/null | \
+    jq -r --arg u "${MANAGER_USER}" '[.chunk[] | select(.sender | startswith($u)) | .content.body] | .[]' 2>/dev/null | \
     grep -iE "${COMPLETION_PATTERN}" | head -1 || true)
 if [ -z "${COMPLETION_MSG}" ]; then
     SUMMARY_DEADLINE=$(( $(date +%s) + 300 ))
@@ -305,7 +305,7 @@ if [ -z "${COMPLETION_MSG}" ]; then
         sleep 15
         PROJECT_EVENTS=$(matrix_read_messages "${MANAGER_TOKEN}" "${PROJECT_ROOM}" 200 2>/dev/null || echo '{"chunk":[]}')
         COMPLETION_MSG=$(echo "${PROJECT_EVENTS}" | \
-            jq -r --arg u "@manager" '[.chunk[] | select(.sender | startswith($u)) | .content.body] | .[]' 2>/dev/null | \
+            jq -r --arg u "${MANAGER_USER}" '[.chunk[] | select(.sender | startswith($u)) | .content.body] | .[]' 2>/dev/null | \
             grep -iE "${COMPLETION_PATTERN}" | head -1 || true)
         [ -n "${COMPLETION_MSG}" ] && break
     done

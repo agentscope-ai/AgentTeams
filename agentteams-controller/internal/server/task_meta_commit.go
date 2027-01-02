@@ -25,16 +25,12 @@ import (
 // Task meta conditional commit (#1471, follow-up to the project meta commit
 // of #1402).
 //
-// Restored 2026-11-19 (night/all-20261118) after the removal
-// (4966dad96): the deletion audit missed the cross-repo caller — the
-// teamharness plugin baked into the worker image commits the leader/worker
-// task record through this endpoint, and the TaskForge service task module
-// has no meta-commit route to take over (chain 5/5 stall R3, see
-// state/r1-2/tmp/u45/REPORT.md attempt 4). The write lands on the shared
-// storage meta object via the strict conditional write; the #1651 MinIO
-// fence still denies workers direct S3 writes. The #1655 checkStatusLane
-// reassignment transition (assigned -> prepared, undiscoverable until
-// delivered) is re-applied below.
+// The teamharness plugin baked into the worker image commits the leader/worker
+// task record through this endpoint; the TaskForge service task module has no
+// meta-commit route to take over. The write lands on the shared storage meta
+// object via the strict conditional write; the #1651 MinIO fence still denies
+// workers direct S3 writes. The #1655 checkStatusLane reassignment transition
+// (assigned -> prepared, undiscoverable until delivered) is re-applied below.
 //
 // The worker's filesync path used to mirror the whole task directory
 // (`mc mirror`), including meta.json, with no version binding: a worker
@@ -322,9 +318,12 @@ func serviceReadMayFallBack(err error) bool {
 
 // writeServiceReadFailure answers a failed authoritative service read without
 // consulting legacy storage. A forbidden read is hidden as 404 (the same
-// anti-enumeration shape as a missing task); every other failure is 503.
+// anti-enumeration shape as a missing task); an ACL-hidden read
+// (taskforge.ErrACLHidden) is likewise hidden as 404 so the caller cannot
+// distinguish "exists but not yours" from "not found". Every other failure
+// is 503.
 func writeServiceReadFailure(w http.ResponseWriter, err error, hidden string) {
-	if taskforge.HTTPStatus(err) == http.StatusForbidden {
+	if taskforge.HTTPStatus(err) == http.StatusForbidden || errors.Is(err, taskforge.ErrACLHidden) {
 		httputil.WriteError(w, http.StatusNotFound, hidden)
 		return
 	}
@@ -1614,6 +1613,10 @@ func validateMainTaskAuthority(w http.ResponseWriter, before, after []byte, call
 	var old, next map[string]any
 	_ = json.Unmarshal(before, &old)
 	_ = json.Unmarshal(after, &next)
+	if old["task_kind"] == historicalTaskKind || next["task_kind"] == historicalTaskKind {
+		writeError(w, 403, "historical tasks are read-only")
+		return false
+	}
 	if !reflect.DeepEqual(old["persist"], next["persist"]) {
 		writeError(w, 403, "use the dedicated persist action to change monitoring")
 		return false

@@ -154,7 +154,7 @@ esac
 log_section "Manager Agent Communication"
 
 # Find Manager DM room or create one
-MANAGER_USER_ID="@manager:${TEST_MATRIX_DOMAIN}"
+MANAGER_USER_ID="@${TEST_MANAGER_LOCALPART:-teami}:${TEST_MATRIX_DOMAIN}"
 ROOMS=$(matrix_joined_rooms "${ADMIN_TOKEN}" | jq -r '.joined_rooms[]' 2>/dev/null)
 
 if [ -z "${ROOMS}" ]; then

@@ -89,7 +89,7 @@ func (h *TaskHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	policy, err := filePolicy()
+	policy, err := filePolicy(r.Context(), h.oss)
 	if err != nil {
 		writeError(w, 503, err.Error())
 		return
@@ -257,7 +257,7 @@ func verifyBlob(ctx context.Context, store oss.StorageClient, key string, size i
 			}
 			return nil
 		}
-		if size > taskblob.DefaultMaxBytes {
+		if size > taskblob.LegacyMaxBytes {
 			return errors.New("streaming artifact storage required")
 		}
 	}
@@ -282,7 +282,7 @@ func (h *TaskHandler) storeTaskBlob(ctx context.Context, blob string, data *task
 		PutStreamIfNoneMatchStrict(context.Context, string, io.Reader, int64) error
 	}); ok {
 		err = writer.PutStreamIfNoneMatchStrict(ctx, blob, data.Reader(), data.Size)
-	} else if data.Size <= taskblob.DefaultMaxBytes {
+	} else if data.Size <= taskblob.LegacyMaxBytes {
 		// Preserve support for legacy storage adapters within the former limit.
 		var buf []byte
 		buf, err = io.ReadAll(data.Reader())

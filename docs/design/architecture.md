@@ -188,47 +188,18 @@ The **`agt`** binary is built from **`agentteams-controller`** and copied into *
 
 Skills are **agent-facing Markdown** (`SKILL.md`) plus optional `scripts/` and `references/`, loaded from workspace or image paths.
 
-### Manager skills (16)
+### Manager skills
 
-Under **`manager/agent/skills/`**, each top-level directory is one skill:
-
-1. `channel-management`  
-2. `file-sync-management`  
-3. `git-delegation-management`  
-4. `agentteams-find-worker`
-5. `human-management`  
-6. `matrix-server-management`  
-7. `mcporter`  
-8. `mcp-server-management`  
-9. `model-switch`  
-10. `project-management`  
-11. `service-publishing`  
-12. `task-coordination`  
-13. `task-management`  
-14. `team-management`  
-15. `worker-management`  
-16. `worker-model-switch`  
-
-These are shared by **OpenClaw** and **QwenPaw** Managers (QwenPaw-specific prompt overrides live under `manager/agent/copaw-manager-agent/` but skills stay common).
+The Manager loads builtins from `manager/agent/skills/`. TeamHarness provides shared skills by role according to `plugins/teamharness/plugin.yaml`. The Manager uses `task-management` for delegation and status and `task-diagnosis` to inspect execution evidence.
 
 ### Worker skills
 
-- **Per-runtime builtins** — templates under **`manager/agent/worker-agent/`** (OpenClaw), **`copaw-worker-agent/`**, and **`hermes-worker-agent/`** include a small **core** set (e.g. **file-sync**, **mcporter**, **find-skills**, **project-participation**, **task-progress**) materialized into each worker workspace on provision. The DeepSeek Harness adapter materializes the role-allowed subset from `plugins/teamharness/plugin.yaml` into its DSH profile.
+- Workers load execution guidance from `task-management` and the communication and file-sharing skills. Use `begin` for intake and `submit` for results.
 - **On-demand / distributable** — **`manager/agent/worker-skills/`** (e.g. **github-operations**, **git-delegation**): after an administrator asks the Manager to install a named skill for a Worker, the Manager verifies and uploads the skill before adding it to `spec.skills`.
 
 ### Team Leader skills
 
-Under **`manager/agent/team-leader-agent/skills/`**:
-
-- `communication`
-- `file-sharing`
-- `mcporter`
-- `organization`
-- `project-management`
-- `task-management`
-- `team-coordination`
-
-The older compatibility aliases `team-project-management`, `team-task-coordination`, and `team-task-management` are removed from the built-in template. Existing Team Leader workspaces that already contain those copied skills are not mutated in place; new and upgraded workspaces should use the canonical `project-management`, `task-management`, and `team-coordination` skills.
+Leaders use `team-coordination`, `roomflow` and `task-management` for planning, review and delivery. Persist follows an ongoing goal on the same main task. See [Task inspection and upgrades](../usage/task-api.md).
 
 ---
 

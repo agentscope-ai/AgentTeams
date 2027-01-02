@@ -725,7 +725,7 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 				if err != nil || busy {
 					state.Message = "Waiting for pending Worker activity before image upgrade"
 					// The old container still needs API access to finish pending work.
-					if wb.Name() == "docker" && (result.Status == backend.StatusRunning || result.Status == backend.StatusReady || result.Status == backend.StatusStarting) {
+					if wb.Name() == "docker" && (result.Status == backend.StatusRunning || result.Status == backend.StatusReady) {
 						next, message, refreshErr := refreshDockerWorkerToken(ctx, d, m, wb)
 						if message != "" {
 							state.Message += "; " + message
@@ -758,6 +758,10 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 	case backend.StatusRunning, backend.StatusStarting, backend.StatusReady:
 		state.ContainerState = string(result.Status)
 		if wb.Name() == "docker" {
+			// Docker cannot exec the token rotation command during a restart.
+			if result.Status == backend.StatusStarting {
+				return reconcile.Result{RequeueAfter: reconcileRetryDelay}, nil
+			}
 			requeueAfter, tokenMessage, err := refreshDockerWorkerToken(ctx, d, m, wb)
 			state.RequeueAfter = minPositiveDuration(state.RequeueAfter, requeueAfter)
 			if tokenMessage != "" {
@@ -812,6 +816,10 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 			if err := wb.Start(ctx, m.Name); err != nil {
 				return reconcile.Result{}, fmt.Errorf("start container: %w", err)
 			}
+			// Start succeeded. Recheck promptly instead of publishing the old
+			// stopped state until the next scheduled token refresh.
+			state.ContainerState = string(backend.StatusStarting)
+			state.RequeueAfter = minPositiveDuration(state.RequeueAfter, 5*time.Second)
 			requeueAfter, tokenMessage, err := refreshDockerWorkerToken(ctx, d, m, wb)
 			state.RequeueAfter = minPositiveDuration(state.RequeueAfter, requeueAfter)
 			if tokenMessage != "" {

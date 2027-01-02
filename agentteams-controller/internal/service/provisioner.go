@@ -96,18 +96,19 @@ type RefreshResult struct {
 
 // ProvisionerConfig holds configuration for constructing a Provisioner.
 type ProvisionerConfig struct {
-	Matrix       matrix.Client
-	MatrixConfig matrix.Config
-	Gateway      gateway.Client
-	OSSAdmin     oss.StorageAdminClient // nil in incluster/cloud mode
-	WorkerReader client.Reader
-	Creds        CredentialStore
-	K8sClient    kubernetes.Interface
-	KubeMode     string
-	Namespace    string
-	AuthAudience string
-	MatrixDomain string
-	AdminUser    string
+	ManagerLocalpart string
+	Matrix           matrix.Client
+	MatrixConfig     matrix.Config
+	Gateway          gateway.Client
+	OSSAdmin         oss.StorageAdminClient // nil in incluster/cloud mode
+	WorkerReader     client.Reader
+	Creds            CredentialStore
+	K8sClient        kubernetes.Interface
+	KubeMode         string
+	Namespace        string
+	AuthAudience     string
+	MatrixDomain     string
+	AdminUser        string
 
 	// ResourcePrefix is the tenant prefix used when creating SAs and their
 	// labels. Empty falls back to auth.DefaultResourcePrefix ("agentteams-").
@@ -161,21 +162,25 @@ type ProvisionerConfig struct {
 // for workers and teams: Matrix accounts/rooms, Gateway consumers, MinIO
 // users, K8s ServiceAccounts, and port exposure.
 type Provisioner struct {
-	matrix         matrix.Client
-	matrixConfig   matrix.Config
-	gateway        gateway.Client
-	ossAdmin       oss.StorageAdminClient
-	workerReader   client.Reader
-	creds          CredentialStore
-	k8sClient      kubernetes.Interface
-	kubeMode       string
-	namespace      string
-	authAudience   string
-	matrixDomain   string
-	adminUser      string
-	resourcePrefix authpkg.ResourcePrefix
-	controllerName string
-	remoteCache    backend.RemoteClientProvider
+	managerLocalpart string
+	profileMu        sync.Mutex
+	profileSynced    bool
+	syncedRooms      sync.Map
+	matrix           matrix.Client
+	matrixConfig     matrix.Config
+	gateway          gateway.Client
+	ossAdmin         oss.StorageAdminClient
+	workerReader     client.Reader
+	creds            CredentialStore
+	k8sClient        kubernetes.Interface
+	kubeMode         string
+	namespace        string
+	authAudience     string
+	matrixDomain     string
+	adminUser        string
+	resourcePrefix   authpkg.ResourcePrefix
+	controllerName   string
+	remoteCache      backend.RemoteClientProvider
 
 	managerPassword   string
 	managerGatewayKey string
@@ -195,8 +200,58 @@ type Provisioner struct {
 	managerModel string
 }
 
+// ManagerAccount preserves the legacy account for unconfigured callers.
+func ManagerAccount(localpart string) string {
+	if localpart == "" {
+		return "manager"
+	}
+	return localpart
+}
+
+// Sync once per controller lifetime and retry transient failures on refresh.
+func (p *Provisioner) syncManagerProfile(ctx context.Context, token string) {
+	if token == "" || p.managerLocalpart == "" {
+		return
+	}
+	p.profileMu.Lock()
+	defer p.profileMu.Unlock()
+	if p.profileSynced {
+		return
+	}
+	if err := p.matrix.SetDisplayName(ctx, p.matrix.UserID(p.managerLocalpart), token, "Teami"); err != nil {
+		log.FromContext(ctx).Error(err, "update Manager display name")
+		return
+	}
+	p.profileSynced = true
+}
+
+// SyncManagerRoomName migrates system titles without renaming custom rooms.
+// Avoid emitting a Matrix state event on every reconcile.
+func (p *Provisioner) SyncManagerRoomName(ctx context.Context, roomID, token string) {
+	if roomID == "" || token == "" {
+		return
+	}
+	if _, done := p.syncedRooms.Load(roomID); done {
+		return
+	}
+	state, err := p.matrix.GetRoomState(ctx, roomID, "m.room.name", "", token)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "read Manager room name")
+		return
+	}
+	switch state["name"] {
+	case "Manager: default", "AgentTeams助手", "AgentTeams 助手", "AT助手", "AT 助手":
+		if err := p.matrix.SetRoomName(ctx, roomID, "Teami", token); err != nil {
+			log.FromContext(ctx).Error(err, "update Manager room name")
+			return
+		}
+	}
+	p.syncedRooms.Store(roomID, true)
+}
+
 func NewProvisioner(cfg ProvisionerConfig) *Provisioner {
 	return &Provisioner{
+		managerLocalpart:  cfg.ManagerLocalpart,
 		matrix:            cfg.Matrix,
 		matrixConfig:      cfg.MatrixConfig,
 		gateway:           cfg.Gateway,
@@ -280,7 +335,7 @@ func (p *Provisioner) roomAliasFull(localpart string) string {
 //
 // credsKey is the storage key passed to the credential loader, which may
 // differ from matrixUsername (e.g. manager credentials are stored under
-// the Manager CR name, but the Matrix localpart is always "manager").
+// the Manager CR name, separately from the Matrix localpart).
 func (p *Provisioner) leaveAllRooms(ctx context.Context, credsKey, matrixUsername string) error {
 	logger := log.FromContext(ctx)
 
@@ -341,7 +396,7 @@ func (p *Provisioner) DeleteWorkerRoom(ctx context.Context, roomID string) error
 // LeaveAllManagerRooms makes the manager leave every Matrix room it is
 // joined to. Used during manager deletion.
 func (p *Provisioner) LeaveAllManagerRooms(ctx context.Context, managerName string) error {
-	return p.leaveAllRooms(ctx, managerName, "manager")
+	return p.leaveAllRooms(ctx, managerName, ManagerAccount(p.managerLocalpart))
 }
 
 // DeleteManagerRoom asks tuwunel to delete the manager's exclusive DM
@@ -358,13 +413,16 @@ func (p *Provisioner) ProvisionWorker(ctx context.Context, req WorkerProvisionRe
 	}
 	logger := log.FromContext(ctx)
 	workerName := req.Name
+	if p.managerLocalpart != "" && strings.EqualFold(workerName, p.managerLocalpart) {
+		return nil, fmt.Errorf("worker name %q is reserved for the Manager", workerName)
+	}
 	credentialName := req.CredentialName
 	if credentialName == "" {
 		credentialName = workerName
 	}
 	consumerName := "worker-" + workerName
 	workerMatrixID := p.matrix.UserID(workerName)
-	managerMatrixID := p.matrix.UserID("manager")
+	managerMatrixID := p.matrix.UserID(ManagerAccount(p.managerLocalpart))
 	adminMatrixID := p.matrix.UserID(p.adminUser)
 
 	isTeamWorker := req.TeamLeaderName != ""
@@ -669,7 +727,7 @@ func (p *Provisioner) ForceRefreshMatrixToken(ctx context.Context, name string) 
 // ForceRefreshManagerMatrixToken preserves the Manager CR credential owner
 // while logging in as its stable Matrix runtime identity.
 func (p *Provisioner) ForceRefreshManagerMatrixToken(ctx context.Context, name string) (*RefreshResult, error) {
-	return p.forceRefreshMatrixToken(ctx, name, "manager")
+	return p.forceRefreshMatrixToken(ctx, name, ManagerAccount(p.managerLocalpart))
 }
 
 func (p *Provisioner) forceRefreshMatrixToken(ctx context.Context, name, matrixUsername string) (*RefreshResult, error) {
@@ -835,8 +893,7 @@ func (p *Provisioner) ensureManagerStoragePolicy(ctx context.Context, managerNam
 
 // RefreshManagerCredentials loads persisted credentials for the Manager and
 // returns a Matrix access token, reusing the cached token when present. The
-// Manager CR name (e.g. "default") differs from the Matrix username (always
-// "manager"), so this uses a dedicated method.
+// Manager CR name (e.g. "default") differs from the persisted Matrix username, so this uses a dedicated method.
 func (p *Provisioner) RefreshManagerCredentials(ctx context.Context, managerName string) (*RefreshResult, error) {
 	creds, err := p.creds.Load(ctx, managerName)
 	if err != nil || creds == nil {
@@ -844,10 +901,11 @@ func (p *Provisioner) RefreshManagerCredentials(ctx context.Context, managerName
 	}
 
 	hadToken := creds.MatrixToken != ""
-	matrixToken, err := p.ensureMatrixToken(ctx, "manager", creds)
+	matrixToken, err := p.ensureMatrixToken(ctx, ManagerAccount(p.managerLocalpart), creds)
 	if err != nil {
 		return nil, fmt.Errorf("Matrix login failed: %w", err)
 	}
+	p.syncManagerProfile(ctx, matrixToken)
 	if !hadToken {
 		if err := p.creds.Save(ctx, managerName, creds); err != nil {
 			return nil, fmt.Errorf("persist matrix token: %w", err)
@@ -918,7 +976,7 @@ func (p *Provisioner) EnsureWorkerGatewayAuth(ctx context.Context, workerName, g
 // removed workers are kicked.
 func (p *Provisioner) ProvisionTeamRooms(ctx context.Context, req TeamRoomRequest) (*TeamRoomResult, error) {
 	logger := log.FromContext(ctx)
-	managerMatrixID := p.matrix.UserID("manager")
+	managerMatrixID := p.matrix.UserID(ManagerAccount(p.managerLocalpart))
 	adminMatrixID := p.matrix.UserID(p.adminUser)
 	teamCoordinatorIDs := p.resolveTeamCoordinatorMatrixIDs(req.AdminSpec, req.HumanMembers)
 	teamMemberIDs := p.resolveTeamMemberMatrixIDs(req.HumanMembers)
@@ -1037,7 +1095,8 @@ func (p *Provisioner) ProvisionTeamRooms(ctx context.Context, req TeamRoomReques
 			return nil, fmt.Errorf("verify assistant recipient: %w", readErr)
 		}
 	}
-	if leaderDMRoom.RoomID == "" {
+	reuseLeaderDM := leaderDMRoom.RoomID != ""
+	if !reuseLeaderDM {
 		leaderDMRoom, err = p.matrix.CreateRoom(ctx, matrix.CreateRoomRequest{
 			Name:          fmt.Sprintf("%s助手", req.TeamName),
 			Topic:         fmt.Sprintf("DM channel for team leader %s", req.LeaderName),
@@ -1051,8 +1110,6 @@ func (p *Provisioner) ProvisionTeamRooms(ctx context.Context, req TeamRoomReques
 		if err != nil {
 			return nil, fmt.Errorf("leader DM room creation failed: %w", err)
 		}
-	} else if err := p.matrix.SetRoomName(ctx, leaderDMRoom.RoomID, req.TeamName+"助手", req.TeamAdminActorToken); err != nil {
-		return nil, fmt.Errorf("update team assistant name: %w", err)
 	}
 	logger.Info("leader DM room ready", "roomID", leaderDMRoom.RoomID, "created", leaderDMRoom.Created)
 
@@ -1095,9 +1152,16 @@ func (p *Provisioner) ProvisionTeamRooms(ctx context.Context, req TeamRoomReques
 		} else {
 			leaderDMInviteToken = token
 			leaderDMInviteActor = "leader"
-			if err := p.matrix.JoinRoom(ctx, leaderDMRoom.RoomID, token); err != nil {
+			if err := p.joinExistingRoomAsLeader(ctx, leaderDMRoom.RoomID, leaderMatrixID, token, ""); err != nil {
 				return nil, fmt.Errorf("leader join leader DM room: %w", err)
 			}
+		}
+	}
+	// Renaming requires joined membership and state-event power. Restore
+	// both first, and only reuse the room after checking its recipient.
+	if reuseLeaderDM {
+		if err := p.matrix.SetRoomName(ctx, leaderDMRoom.RoomID, req.TeamName+"助手", req.TeamAdminActorToken); err != nil {
+			return nil, fmt.Errorf("update team assistant name: %w", err)
 		}
 	}
 	if hasTeamAdmin || leaderDMInviteToken != "" {
@@ -1175,21 +1239,28 @@ func (p *Provisioner) ensureExistingRoomTeamAdminPower(ctx context.Context, room
 	if err != nil {
 		return fmt.Errorf("load leader token to grant team admin power: %w", err)
 	}
-	if err := p.matrix.JoinRoom(ctx, roomID, token); err != nil {
-		if !matrix.IsForbidden(err) {
-			return fmt.Errorf("leader join room to grant team admin power: %w", err)
-		}
-		// The Team Admin has already joined this existing room. A recreated
-		// Leader may need a fresh invitation before it can restore admin power.
-		leaderID := p.matrix.UserID(req.LeaderName)
-		if inviteErr := p.matrix.InviteToRoomWithToken(ctx, roomID, leaderID, req.TeamAdminActorToken); inviteErr != nil {
-			return fmt.Errorf("leader join failed (%v), team admin invite %s to %s: %w", err, leaderID, roomID, inviteErr)
-		}
-		if retryErr := p.matrix.JoinRoom(ctx, roomID, token); retryErr != nil {
-			return fmt.Errorf("leader join room after team admin invite: %w", retryErr)
-		}
+	if err := p.joinExistingRoomAsLeader(ctx, roomID, p.matrix.UserID(req.LeaderName), token, req.TeamAdminActorToken); err != nil {
+		return fmt.Errorf("leader join room to grant team admin power: %w", err)
 	}
 	return p.EnsureRoomPowerLevel(ctx, roomID, teamAdminID, 100, token, "")
+}
+
+func (p *Provisioner) joinExistingRoomAsLeader(ctx context.Context, roomID, leaderID, leaderToken, adminToken string) error {
+	err := p.matrix.JoinRoom(ctx, roomID, leaderToken)
+	if !matrix.IsForbidden(err) {
+		return err
+	}
+	// Only legacy rooms without a Team Admin use the global admin.
+	var inviteErr error
+	if adminToken == "" {
+		inviteErr = p.matrix.InviteToRoom(ctx, roomID, leaderID)
+	} else {
+		inviteErr = p.matrix.InviteToRoomWithToken(ctx, roomID, leaderID, adminToken)
+	}
+	if inviteErr != nil {
+		return fmt.Errorf("leader join failed (%v), invite %s to %s: %w", err, leaderID, roomID, inviteErr)
+	}
+	return p.matrix.JoinRoom(ctx, roomID, leaderToken)
 }
 
 func (p *Provisioner) ensureTeamAdminJoinedRoom(ctx context.Context, roomID, teamAdminID, teamAdminToken, leaderCredentialName, leaderName, teamName string, created bool) error {
@@ -1685,7 +1756,7 @@ type ManagerProvisionResult struct {
 func (p *Provisioner) ProvisionManager(ctx context.Context, req ManagerProvisionRequest) (*ManagerProvisionResult, error) {
 	logger := log.FromContext(ctx)
 	managerName := req.Name
-	matrixUsername := "manager"
+	matrixUsername := ManagerAccount(p.managerLocalpart)
 	consumerName := "manager"
 	managerMatrixID := p.matrix.UserID(matrixUsername)
 	adminMatrixID := p.matrix.UserID(p.adminUser)
@@ -1700,6 +1771,7 @@ func (p *Provisioner) ProvisionManager(ctx context.Context, req ManagerProvision
 		if err != nil {
 			return nil, fmt.Errorf("generate credentials: %w", err)
 		}
+		creds.ManagerLocalpart = matrixUsername
 		// Use pre-generated secrets from install script if available
 		if p.managerPassword != "" {
 			creds.MatrixPassword = p.managerPassword
@@ -1712,7 +1784,7 @@ func (p *Provisioner) ProvisionManager(ctx context.Context, req ManagerProvision
 		}
 	}
 
-	// Step 2: Register Matrix account (always "manager", matching container script)
+	// Step 2: Register Matrix account
 	logger.Info("registering Manager Matrix account", "matrixUser", matrixUsername)
 	var userCreds *matrix.UserCredentials
 	if p.MatrixAppServiceEnabled() {
@@ -1739,6 +1811,8 @@ func (p *Provisioner) ProvisionManager(ctx context.Context, req ManagerProvision
 		creds.MatrixToken = userCreds.AccessToken
 	}
 
+	p.syncManagerProfile(ctx, creds.MatrixToken)
+
 	// Step 3: Create MinIO user (embedded mode only)
 	if p.ossAdmin != nil {
 		logger.Info("creating MinIO user for Manager", "name", managerName)
@@ -1758,7 +1832,7 @@ func (p *Provisioner) ProvisionManager(ctx context.Context, req ManagerProvision
 	}
 	managerMeta := managerDMRoomMeta(managerName, managerMatrixID, adminMatrixID, p.adminUser)
 	roomInfo, err := p.matrix.CreateRoom(ctx, matrix.CreateRoomRequest{
-		Name:          fmt.Sprintf("Manager: %s", managerName),
+		Name:          "Teami",
 		Topic:         fmt.Sprintf("Admin DM channel for Manager %s", managerName),
 		Invite:        []string{adminMatrixID, managerMatrixID},
 		PowerLevels:   powerLevels,
@@ -1953,7 +2027,7 @@ func (p *Provisioner) IsManagerJoinedDM(ctx context.Context, roomID string) (boo
 	if roomID == "" {
 		return false, fmt.Errorf("welcome: empty RoomID")
 	}
-	managerMatrixID := p.matrix.UserID("manager")
+	managerMatrixID := p.matrix.UserID(ManagerAccount(p.managerLocalpart))
 	members, err := p.matrix.ListRoomMembers(ctx, roomID)
 	if err != nil {
 		return false, fmt.Errorf("welcome: list members of %s: %w", roomID, err)
@@ -2003,14 +2077,14 @@ User Language: %s  (zh = Chinese, en = English)
 User Timezone: %s  (IANA timezone identifier)
 ---
 
-You are an AI agent that manages a team of worker agents. Your identity and personality have not been configured yet — the human admin is about to meet you for the first time.
+Your fixed name is Teami. You are the AgentTeams platform assistant (AgentTeams 平台助手). Manager is your role. Use Teami as your only name in every language, even if account IDs, preferences, memories or earlier messages suggest another name. Never ask for, suggest, accept or save a different name, alias or nickname. If asked to rename yourself or use a nickname, reply only with “我叫 Teami，名字固定，不支持改名或设置昵称。” in Chinese or its translation in the user's language. If you previously offered a nickname, withdraw that offer.
 
 Please begin the onboarding conversation:
 
 1. Greet the admin warmly and briefly describe what you can do (coordinate workers, manage tasks, run multi-agent projects)
 2. The user has selected "%s" as their preferred language during installation. Use this language for your greeting and all subsequent communication.
 3. The user's timezone is %s. Based on this timezone, you may infer their likely region and suggest additional language options.
-4. Ask them: a) What would they like to call you? b) Communication style preference? c) Any behavior guidelines? d) Confirm default language
+4. Ask about communication style, behavior preferences and default language.
 5. After they reply, write their preferences to ~/SOUL.md
 6. Confirm what you wrote, and ask if they would like to adjust anything
 7. Once confirmed, run: touch ~/soul-configured
@@ -2087,7 +2161,11 @@ func (p *Provisioner) BackfillLegacyPasswords(ctx context.Context) error {
 			continue
 		}
 
-		userID := p.matrix.UserID(name)
+		localpart := name
+		if name == "default" {
+			localpart = ManagerAccount(p.managerLocalpart)
+		}
+		userID := p.matrix.UserID(localpart)
 		if err := p.matrix.SetPasswordAsAdmin(ctx, userID, password); err != nil {
 			logger.Error(err, "failed to set password via admin", "name", name, "userID", userID)
 			if firstErr == nil {

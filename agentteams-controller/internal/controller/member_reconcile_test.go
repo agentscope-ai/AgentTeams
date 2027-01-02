@@ -1054,3 +1054,44 @@ func TestDockerWorkerDefaultImageUpgrade(t *testing.T) {
 		})
 	}
 }
+
+func TestDockerMemberLifecycleTransitions(t *testing.T) {
+	for _, tc := range []struct {
+		raw, desired string
+		status       backend.WorkerStatus
+		starts       int
+		phase        string
+	}{
+		{"created", "Running", backend.StatusStopped, 1, "Starting"},
+		{"exited", "Running", backend.StatusStopped, 1, "Starting"},
+		{"created", "Sleeping", backend.StatusStopped, 0, "Sleeping"},
+		{"restarting", "Running", backend.StatusStarting, 0, "Starting"},
+		{"paused", "Running", backend.StatusUnknown, 0, "Pending"},
+	} {
+		t.Run(tc.raw+"_"+tc.desired, func(t *testing.T) {
+			wb := mocks.NewMockWorkerBackend()
+			wb.NameOverride = "docker"
+			wb.StatusFn = func(context.Context, string) (*backend.WorkerResult, error) {
+				return &backend.WorkerResult{Status: tc.status, RawStatus: tc.raw}, nil
+			}
+			m := MemberContext{Name: "transition", Spec: v1beta1.WorkerSpec{State: &tc.desired}}
+			state := &MemberState{ProvResult: &service.WorkerProvisionResult{}}
+			res, err := ReconcileMemberContainer(context.Background(), MemberDeps{Backend: backend.NewRegistry([]backend.WorkerBackend{wb})}, m, state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := computeMemberPhase("", "@transition:test", tc.desired, state.ContainerState, nil); got != tc.phase {
+				t.Errorf("phase %s, want %s", got, tc.phase)
+			}
+			if len(wb.Calls.Start) != tc.starts || len(wb.Calls.Stop)+len(wb.Calls.Delete)+len(wb.Calls.Create) != 0 {
+				t.Errorf("unexpected lifecycle calls: %+v", wb.Calls)
+			}
+			if tc.desired == "Running" && res.RequeueAfter <= 0 && state.RequeueAfter <= 0 {
+				t.Error("missing status recheck")
+			}
+			if tc.raw == "restarting" && (len(wb.Calls.ProjectAuthToken) != 0 || state.Message != "") {
+				t.Errorf("unexpected token refresh during restart: %s", state.Message)
+			}
+		})
+	}
+}

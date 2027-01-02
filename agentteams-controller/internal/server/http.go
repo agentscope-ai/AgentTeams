@@ -254,7 +254,8 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// /status is a live metrics view and stays unprotected; /version is a
 	// stable deployment descriptor, so it gets ETag/304 (issue #1475 PR-3).
 	mux.Handle("GET /api/v1/status", mw.RequireAuthz(authpkg.ActionGet, "status", nil)(http.HandlerFunc(sh.ClusterStatus)))
-	mux.Handle("GET /api/v1/files/policy", mw.Authenticate(http.HandlerFunc(getFilePolicy)))
+	mux.Handle("GET /api/v1/files/policy", mw.Authenticate(filePolicyHandler(deps.OSS)))
+	mux.Handle("PUT /api/v1/files/policy", mw.Authenticate(filePolicyHandler(deps.OSS)))
 	mux.Handle("GET /api/v1/version", mw.Authenticate(httputil.ETagMiddleware(http.HandlerFunc(sh.Version))))
 	avatarAPI := avatarHandler{dir: "/data/avatars", matrix: deps.MatrixConfig.ServerURL}
 	avatars := mw.Authenticate(avatarAPI)
@@ -281,7 +282,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// One shared audit client: resource mutations (human updates, capability
 	// changes) and approval OFF transitions append to the same durable trail.
 	auditClient := audit.NewClient(deps.OSS)
-	rh := NewResourceHandler(deps.Client, deps.Namespace, deps.Backend, deps.ControllerName, auditClient).WithOSS(deps.OSS).WithAPIReader(deps.APIReader)
+	rh := NewResourceHandler(deps.Client, deps.Namespace, deps.Backend, deps.ControllerName, auditClient).WithOSS(deps.OSS).WithAPIReader(deps.APIReader).WithTaskForgeClient(deps.TaskForgeClient, deps.TaskForgeClaimsAudience)
 	rh.workerEnvBuilder = deps.WorkerEnvBuilder
 	rh.defaultWorkerRuntime = deps.DefaultWorkerRuntime
 	rh.defaultManagerRuntime = deps.DefaultManagerRuntime
@@ -500,6 +501,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	// --- Tasks ---
 	taskHandler := NewTaskHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixClient)
+	roomFiles := taskHandler.roomFiles(deps.MatrixConfig.ServerURL)
+	mux.HandleFunc("POST /api/v1/room-files", roomFiles)
+	mux.HandleFunc("GET /api/v1/room-files/{scope}/{id}", roomFiles)
 	taskHandler.archives = archives
 	if deps.TaskStateBackend != nil {
 		taskHandler.taskState = deps.TaskStateBackend
@@ -574,6 +578,10 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// qwenpaw app). The dashboard renders a worker's conversation history
 	// for the caller's scoped workers; embedded mode only. ---
 	chatsh := NewChatsHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.ContainerPrefix)
+	publisher := &workerPublisher{deps: deps}
+	for _, method := range []string{"GET", "POST"} {
+		mux.Handle(method+" /api/v1/workers/{name}/publication", mw.Authenticate(publisher))
+	}
 	// L2 participation anchor (room level): the caller's own Matrix token
 	// → homeserver GET /joined_rooms (ListJoinedRooms takes the caller's
 	// token — membership is a property of the token's user, no admin
@@ -779,12 +787,12 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 		mux.Handle("POST /api/v1/tasks/{id}/submit", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.SubmitTask)))
 		mux.Handle("POST /api/v1/tasks/{id}/complete", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.CompleteTask)))
 		mux.Handle("POST /api/v1/tasks/{id}/retry-handoff", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.RetryTaskHandoff)))
+		mux.Handle("GET /api/v1/tasks/persist/active", mw.RequireAuthz(authpkg.ActionList, "task", nil)(http.HandlerFunc(taskHandler.ActivePersist)))
+		mux.Handle("POST /api/v1/tasks/{id}/persist", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.SetPersist)))
 	}
 	mux.Handle("GET /api/v1/tasks/{id}/files", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetTaskFiles)))
 	mux.Handle("GET /api/v1/tasks/{id}/traces", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetMainTaskTraces)))
 	mux.Handle("POST /api/v1/tasks/{id}/files", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.PublishTaskFile)))
-	mux.Handle("GET /api/v1/tasks/persist/active", mw.RequireAuthz(authpkg.ActionList, "task", nil)(http.HandlerFunc(taskHandler.ActivePersist)))
-	mux.Handle("POST /api/v1/tasks/{id}/persist", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.SetPersist)))
 	mux.Handle("POST /api/v1/tasks/{id}/recover-review", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewIntervention("recover-review")))
 	mux.Handle("POST /api/v1/tasks/{id}/approve", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewIntervention("approve")))
 	mux.Handle("POST /api/v1/tasks/{id}/review-decision", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewIntervention("review-decision")))
@@ -794,11 +802,11 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/tasks/{id}/branch", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.ReportTaskBranch)))
 	mux.Handle("POST /api/v1/tasks/{id}/amend", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.AmendTask)))
 	mux.Handle("POST /api/v1/tasks/{id}/rework", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.ReworkTask)))
-	mux.Handle("GET /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetTaskMeta)))
-	// Under routes cutover the task meta WRITE surface moves to the task
-	// service (registerTaskForgeGateway registers the same external path);
+	// Under routes cutover the task meta surfaces move to the task
+	// service (registerTaskForgeGateway registers the same external paths);
 	// registering both would panic the mux.
 	if !taskForgeOwnsLegacyRoutes(deps) {
+		mux.Handle("GET /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetTaskMeta)))
 		mux.Handle("PUT /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.PutTaskMeta)))
 	}
 
@@ -906,6 +914,9 @@ func (s *HTTPServer) Start() error {
 	if s.coordination != nil && s.coordinationCtx != nil {
 		defer s.coordinationCancel()
 		go s.coordination.Run(s.coordinationCtx)
+		if tasks := s.coordination.taskNotifications; tasks != nil && tasks.oss != nil {
+			go tasks.importTaskHistory(s.coordinationCtx)
+		}
 	}
 	if s.notifyRoute != nil && s.coordinationCtx != nil {
 		go s.notifyRoute.Run(s.coordinationCtx)

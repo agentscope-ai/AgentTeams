@@ -18,6 +18,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/accessresolver"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/agentconfig"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/apiserver"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/audit"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/config"
@@ -362,7 +363,6 @@ func (a *App) initInfraClients(_ context.Context) error {
 	}
 	a.matrixConfig = matrixConfig
 	a.matrix = matrix.NewTuwunelClient(a.matrixConfig, nil)
-	a.agentGen = agentconfig.NewGenerator(cfg.AgentConfig())
 	a.shell = executor.NewShell(cfg.SkillsDir)
 	a.packages = executor.NewPackageResolver("/tmp/import")
 
@@ -565,6 +565,26 @@ func (a *App) initFieldIndexers(ctx context.Context) error {
 func (a *App) initAuth(ctx context.Context) error {
 	logger := ctrl.Log.WithName("app")
 
+	// Deny-audit sink shared by both middleware arms: controller-side
+	// authorization denials land in the controller dual-layer audit trail.
+	// A denied request never reaches the service; the service records its own
+	// 403 rows at its registration-layer guard.
+	//
+	// This is an opt-in feature (AGENTTEAMS_AUDIT_DENY_ENABLED, default off).
+	// When off, no hook is installed and 403 responses are byte-for-byte the
+	// pre-existing behavior (no synchronous audit read/write on the deny path).
+	var denyHook authpkg.DenyHook
+	if a.cfg.AuditDenyEnabled {
+		auditClient := audit.NewClient(a.oss)
+		denyHook = func(ctx context.Context, caller *authpkg.CallerIdentity, req authpkg.AuthzRequest, err error) {
+			auditClient.Record(ctx, audit.Event{
+				Who: caller.Username, Role: caller.Role, // Role is a string field
+				Target: req.ResourceName, TargetTeam: req.ResourceTeam,
+				Action: "authz_deny", Detail: err.Error(),
+			})
+		}
+	}
+
 	if a.restCfg != nil {
 		var err error
 		a.k8sClient, err = kubernetes.NewForConfig(a.restCfg)
@@ -582,16 +602,16 @@ func (a *App) initAuth(ctx context.Context) error {
 		composite := authpkg.NewCompositeAuthenticator(authenticator, matrixAuth)
 		enricher := authpkg.NewCREnricher(a.mgr.GetClient(), a.namespace)
 		authorizer := authpkg.NewAuthorizer()
-		a.authMw = authpkg.NewMiddleware(composite, enricher, authorizer, a.mgr.GetClient(), a.namespace)
+		a.authMw = authpkg.NewMiddleware(composite, enricher, authorizer, a.mgr.GetClient(), a.namespace).WithDenyHook(denyHook)
 		logger.Info("K8s SA + Matrix token authentication enabled", "audience", a.cfg.AuthAudience)
 	} else {
-		a.authMw = authpkg.NewMiddleware(nil, nil, authpkg.NewAuthorizer(), nil, a.namespace)
+		a.authMw = authpkg.NewMiddleware(nil, nil, authpkg.NewAuthorizer(), nil, a.namespace).WithDenyHook(denyHook)
 		logger.Info("authentication disabled (no REST config)")
 	}
 	return nil
 }
 
-func (a *App) initServiceLayer(_ context.Context) error {
+func (a *App) initServiceLayer(ctx context.Context) error {
 	cfg := a.cfg
 
 	// Build the STS service now that the controller-runtime Manager (and
@@ -620,11 +640,44 @@ func (a *App) initServiceLayer(_ context.Context) error {
 		credStore = &service.FileCredentialStore{Dir: cfg.CredsDir()}
 	}
 
+	// Read the singleton before building allowlists. The informer cache has
+	// not started yet, so mirror its ownership selector on the direct reader.
+	var managers v1beta1.ManagerList
+	options := []crclient.ListOption{crclient.InNamespace(a.namespace)}
+	if cfg.KubeMode == "incluster" {
+		options = append(options, crclient.MatchingLabels{v1beta1.LabelController: cfg.ControllerName})
+	}
+	if err := a.mgr.GetAPIReader().List(ctx, &managers, options...); err != nil {
+		return fmt.Errorf("read Manager identity: %w", err)
+	}
+	owner, matrixID := "default", ""
+	for _, m := range managers.Items {
+		owner, matrixID = m.Name, m.Status.MatrixUserID
+		if owner == "default" {
+			break
+		}
+	}
+	stored, err := credStore.Load(ctx, owner)
+	if err != nil {
+		return fmt.Errorf("read Manager identity: %w", err)
+	}
+	localpart, err := service.ManagerLocalpart(stored, matrixID)
+	if err != nil {
+		return err
+	}
+	if strings.EqualFold(localpart, cfg.MatrixAdminUser) {
+		return fmt.Errorf("admin username conflicts with Manager Matrix account %q", localpart)
+	}
+	agentCfg := cfg.AgentConfig()
+	agentCfg.ManagerLocalpart = localpart
+	a.agentGen = agentconfig.NewGenerator(agentCfg)
+
 	var workerReader crclient.Reader
 	if a.ossAdmin != nil {
 		workerReader = a.mgr.GetAPIReader()
 	}
 	a.provisioner = service.NewProvisioner(service.ProvisionerConfig{
+		ManagerLocalpart:  localpart,
 		Matrix:            a.matrix,
 		Gateway:           a.gateway,
 		OSSAdmin:          a.ossAdmin,
@@ -703,6 +756,7 @@ func (a *App) initReconcilers(_ context.Context) error {
 		remoteDynamicClientProvider = a.remoteClientCache
 	}
 	if _, err := (&controller.WorkerReconciler{
+		ManagerLocalpart:            a.agentGen.ManagerLocalpart(),
 		AuthCache:                   a.authCache,
 		HandoffMatrix:               a.provisioner.HandoffMatrix(),
 		RuntimeStore:                &service.WorkerRuntimeStore{Storage: a.oss},
@@ -733,6 +787,7 @@ func (a *App) initReconcilers(_ context.Context) error {
 	}
 
 	if _, err := (&controller.TeamReconciler{
+		ManagerLocalpart:    a.agentGen.ManagerLocalpart(),
 		Client:              a.mgr.GetClient(),
 		ObservabilityReader: a.mgr.GetAPIReader(),
 		Provisioner:         a.provisioner,
@@ -921,7 +976,53 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		ctrl.Log.WithName("app").Info("service writeback disabled: AGENTTEAMS_SERVICE_URL and AGENTTEAMS_INTERNAL_TOKEN must both be set",
 			"service_url_set", a.cfg.ServiceURL != "", "internal_token_set", a.cfg.InternalToken != "")
 	}
+
+	// Optional controller → service Human/Team projection. The isolated and
+	// embedded stacks run with the TaskForge pair only, so fall back to it
+	// when the dedicated ServiceURL/InternalToken pair is unset.
+	projectionURL, projectionToken := resourceProjectionTarget(a.cfg)
+	if projectionURL != "" && projectionToken != "" {
+		projector := server.NewResourceProjector(a.mgr.GetClient(), a.namespace, projectionURL, projectionToken)
+		if err := a.mgr.Add(projector); err != nil {
+			return fmt.Errorf("setup resource projector: %w", err)
+		}
+	} else if projectionURL != "" || projectionToken != "" {
+		ctrl.Log.WithName("app").Info("resource projection disabled: service URL and internal token must both be available",
+			"url_set", projectionURL != "", "token_set", projectionToken != "")
+	}
+
+	// Optional controller → service → Matrix project-room invitation sync for
+	// direct human project ACL members. It shares the resource projector's
+	// service endpoint/token resolution and the controller's existing Matrix
+	// client, and is skipped when either side is unavailable.
+	if projectionURL != "" && projectionToken != "" && a.matrix != nil {
+		inviteSync := server.NewProjectRoomInviteSyncer(a.matrix, projectionURL, projectionToken)
+		if err := a.mgr.Add(inviteSync); err != nil {
+			return fmt.Errorf("setup project room invite sync: %w", err)
+		}
+	}
 	return nil
+}
+
+// resourceProjectionTarget resolves the service endpoint and shared bearer
+// the resource projector should use. InternalToken is the controller's
+// inbound service->controller bearer; the service's internal API uses the
+// TaskForge internal token. Prefer the TaskForge token, and only fall back
+// to InternalToken when a dedicated ServiceURL deployment has no TaskForge
+// credential configured.
+func resourceProjectionTarget(cfg *config.Config) (baseURL, token string) {
+	if cfg == nil {
+		return "", ""
+	}
+	baseURL = strings.TrimSpace(cfg.ServiceURL)
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(cfg.TaskForgeURL)
+	}
+	token = cfg.TaskForgeToken
+	if token == "" && strings.TrimSpace(cfg.ServiceURL) != "" {
+		token = cfg.InternalToken
+	}
+	return baseURL, token
 }
 
 // =========================================================================

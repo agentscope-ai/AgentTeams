@@ -164,7 +164,12 @@ func applyTaskReplacementPlan(main, child map[string]any, review taskReview) err
 		attempts[oldID] = archived
 		if review.Remove {
 			// Use the active graph: an earlier amendment may have changed these edges.
-			if node["decision_class"] == "r1" || (node["status"] != "planned" && !(node["status"] == "revision" && node["review_id"] == review.ID)) {
+			if review.SubmissionID != "" {
+				if review.SubmissionID != child["submission_id"] || !independentStep(main, child) || (node["submission_id"] != nil && node["submission_id"] != review.SubmissionID) {
+					return fmt.Errorf("cannot retire a required submission")
+				}
+				archived["resolution_note"], archived["resolved_by_actor"] = review.Note, review.Actor
+			} else if node["decision_class"] == "r1" || (node["status"] != "planned" && !(node["status"] == "revision" && node["review_id"] == review.ID)) {
 				return fmt.Errorf("cannot remove a protected or active step")
 			}
 			var upstream []string

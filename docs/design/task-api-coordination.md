@@ -178,6 +178,13 @@ Approval requests an independent Leader review. Only acceptance releases
 dependent work. The Leader can reject defective results with corrections
 while waiting. Chat text and notification receipts grant no approval.
 
+When a change in scope makes a submitted proposal obsolete, the owning
+Leader can use `amend` with the execution ID, `remove: true` and a `note`
+explaining the change. This archives the submission without accepting its
+artifacts. A pending approval becomes superseded. A recorded rejection stays
+rejected. Replan any dependent work first. Keep at least one active step.
+If a proposal is still required, revise it and obtain fresh approval.
+
 For work that has yet to be submitted, use `amend` with `replacementNodes`
 to restructure an unfinished assignment. Resolve uncertain external effects
 before replacing work.

@@ -46,11 +46,15 @@ func currentInspection(main map[string]any, delivery string) bool {
 	}
 	intent := coordinationMap(coordinationMap(main, "task_notifications"), delivery)
 	step := coordinationString(intent, "admission_step")
-	if !inspectionAllowed(main, step != "") {
+	reviewStep := coordinationString(intent, "review_step")
+	if !inspectionAllowed(main, step != "" || reviewStep != "") {
 		return false
 	}
 	if coordinationMap(intent, "event")["delivery_id"] != delivery || (intent["status"] != "pending" && intent["status"] != "queued") {
 		return false
+	}
+	if reviewStep != "" {
+		return delivery == reviewFollowupID(main, reviewStep, coordinationString(intent, "review_submission"), coordinationString(intent, "review_receipt"))
 	}
 	if target := coordinationString(intent, "evidence_step"); target != "" {
 		return delivery == evidenceID(main, target, coordinationString(intent, "evidence_submission"))
@@ -90,16 +94,22 @@ func (h *TaskHandler) recoverLeaderFollowup(ctx context.Context, key string, bod
 	h.inspectPlan(ctx, key, body, now, "")
 }
 func (h *TaskHandler) inspectPlan(ctx context.Context, key string, body []byte, now time.Time, step string) {
+	h.inspectPlanReview(ctx, key, body, now, step, nil)
+}
+func (h *TaskHandler) inspectPlanReview(ctx context.Context, key string, body []byte, now time.Time, step string, candidate map[string]any) {
 	strict, ok := h.oss.(conditionalWriter)
 	if !ok || h.coordination == nil {
 		return
 	}
 	var main map[string]any
-	if json.Unmarshal(body, &main) != nil || !inspectionAllowed(main, step != "") {
+	if json.Unmarshal(body, &main) != nil || !inspectionAllowed(main, step != "" || candidate != nil) {
 		return
 	}
 	id := coordinationString(main, "task_id")
 	if !isSafeTaskID(id) || key != "teams/"+candidateTeam(key)+"/shared/tasks/"+id+"/meta.json" {
+		return
+	}
+	if candidate != nil && (main["status"] == "planned" || main["task_id"] != candidate["main_task_id"] || main["room_id"] != candidate["room_id"] || main["team_id"] != candidate["team_id"] || coordinationMap(main, "task_plan")["id"] != candidate["task_plan_id"] || !taskReviewMembership(main, candidate)) {
 		return
 	}
 	notices := coordinationMap(main, "task_notifications")
@@ -130,7 +140,17 @@ func (h *TaskHandler) inspectPlan(ctx context.Context, key string, body []byte, 
 		var reports []string
 		var child map[string]any
 		var err error
-		if step != "" {
+		var reviewStep, receipt, reviewSub string
+		if candidate != nil {
+			if candidate["task_id"] != childID {
+				continue
+			}
+			reviewStep, receipt, reviewSub = childID, coordinationString(coordinationMap(coordinationMap(candidate, "task_notifications"), "submitted"), "event_id"), coordinationString(candidate, "submission_id")
+			delivery = reviewFollowupID(main, childID, reviewSub, receipt)
+			if delivery == "" {
+				continue
+			}
+		} else if step != "" {
 			if step != childID || n["status"] != "planned" {
 				continue
 			}
@@ -155,7 +175,9 @@ func (h *TaskHandler) inspectPlan(ctx context.Context, key string, body []byte, 
 				continue
 			}
 		}
-		if evidence != "" {
+		if candidate != nil {
+			child = candidate
+		} else if evidence != "" {
 			reports = h.newerEvidence(ctx, key, main, child)
 			if len(reports) == 0 {
 				continue
@@ -163,7 +185,7 @@ func (h *TaskHandler) inspectPlan(ctx context.Context, key string, body []byte, 
 		} else {
 			child, err = h.coordination.read(ctx, path.Join(path.Dir(path.Dir(key)), childID, "meta.json"))
 		}
-		if err != nil || (evidence == "" && step == "" && !leaderFollowupDue(main, n, child, now)) || (step != "" && !admissionPending(main, n, child, now)) {
+		if err != nil || (candidate == nil && evidence == "" && step == "" && !leaderFollowupDue(main, n, child, now)) || (step != "" && !admissionPending(main, n, child, now)) {
 			continue
 		}
 		leader, err := h.coordination.worker(ctx, coordinationString(coordinationMap(main, "task_plan"), "actor_name"))
@@ -181,7 +203,7 @@ func (h *TaskHandler) inspectPlan(ctx context.Context, key string, body []byte, 
 			}
 			priorID = retry.Event.ID
 		}
-		notices[delivery] = taskNotificationIntent{EvidenceResults: reports, EvidenceStep: evidence, EvidenceSubmission: submission, AdmissionStep: step, RetryOf: priorID, Event: coordinationEvent{Kind: "task_persist", MainTaskID: id, DeliveryID: delivery}, ActorRole: authpkg.RoleTeamLeader, ActorName: leader.Name, Team: team.Name, Status: "pending", UpdatedAt: now.UTC().Format(time.RFC3339Nano)}
+		notices[delivery] = taskNotificationIntent{ReviewStep: reviewStep, ReviewReceipt: receipt, ReviewSubmission: reviewSub, EvidenceResults: reports, EvidenceStep: evidence, EvidenceSubmission: submission, AdmissionStep: step, RetryOf: priorID, Event: coordinationEvent{Kind: "task_persist", MainTaskID: id, DeliveryID: delivery}, ActorRole: authpkg.RoleTeamLeader, ActorName: leader.Name, Team: team.Name, Status: "pending", UpdatedAt: now.UTC().Format(time.RFC3339Nano)}
 		next, err := json.Marshal(main)
 		if err != nil || len(next) > taskMetaCommitMaxBytes || strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)) != nil {
 			return

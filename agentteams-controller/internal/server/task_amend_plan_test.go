@@ -263,3 +263,56 @@ func TestLeaderRemovePlannedNode(t *testing.T) {
 		}
 	}
 }
+
+func TestRetireObsoleteSubmission(t *testing.T) {
+	for _, decision := range []string{"pending", "rejected"} {
+		t.Run(decision, func(t *testing.T) {
+			h, store, leader, _ := taskPlanFixtureWithStatus(t, true)
+			if w := callPlan(h, leader, planRequest()); w.Code != 200 {
+				t.Fatal(w.Body.String())
+			}
+			const key = "teams/alpha/shared/tasks/main/meta.json"
+			main, _ := h.coordination.read(t.Context(), key)
+			nodes := main["tasks"].([]any)
+			n, b := nodes[0].(map[string]any), nodes[1].(map[string]any)
+			id := n["task_id"].(string)
+			ck := "teams/alpha/shared/tasks/" + id + "/meta.json"
+			child, _ := h.coordination.read(t.Context(), ck)
+			n["status"], n["decision_class"] = "in_progress", "r1"
+			main["status"] = "in_progress"
+			child["status"], child["decision_class"], child["result_status"], child["submission_id"] = "submitted", "r1", "SUCCESS", "candidate"
+			record := map[string]any{"kind": "approval", "submissionId": "candidate", "resolved": decision == "rejected"}
+			if decision == "rejected" {
+				record["decision"] = decision
+			}
+			child["attention"] = []any{record}
+			putTask(store, ck, child)
+			remove := func(code int) {
+				r := httptest.NewRequest("POST", "/api/v1/tasks/"+id+"/amend?team=alpha", strings.NewReader(`{"remove":true,"note":"Changed goal covered by accepted sibling"}`))
+				r.SetPathValue("id", id)
+				w := httptest.NewRecorder()
+				h.AmendTask(w, withCaller(r, leader))
+				if w.Code != code {
+					t.Fatalf("%d %s", w.Code, w.Body.String())
+				}
+			}
+			b["depends_on"] = []string{id}
+			putTask(store, key, main)
+			remove(409)
+			main["tasks"] = nodes[:2]
+			b["depends_on"], b["status"], b["submission_id"] = []string{}, "completed", "proof"
+			putTask(store, key, main)
+			remove(200)
+			remove(200)
+			got, _ := h.coordination.read(t.Context(), key)
+			saved, _ := h.coordination.read(t.Context(), ck)
+			if !taskReviewArchived(got, saved) || !coordinationReady(got) || len(got["tasks"].([]any)) != 1 || saved["status"] != "revision" || saved["task_review"] != nil {
+				t.Fatalf("not retired %v %v", got["tasks"], saved["status"])
+			}
+			rec := saved["attention"].([]any)[0].(map[string]any)
+			if rec["resolved"] != true || decision == "rejected" && rec["decision"] != "rejected" || decision == "pending" && rec["resolvedVia"] != "superseded" {
+				t.Fatal(rec)
+			}
+		})
+	}
+}

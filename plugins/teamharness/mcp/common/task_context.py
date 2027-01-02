@@ -253,6 +253,27 @@ def prepare(kind, event, result):
     if not isinstance(task, dict) or result.get("ok") is False:
         raise ValueError("task preparation unavailable")
     if kind == "task_persist" and (event.get("delivery_id") or "").startswith("followup-"):
+        review = event.get("review_step")
+        if review:
+            submission = event.get("review_submission")
+            if (task.get("kind") != "main" or task.get("id") != event.get("main_task_id")
+                    or task.get("status") not in {"assigned", "in_progress"} or task.get("cancellation")
+                    or not submission or not any(n.get("taskId") == review and n.get("status") in
+                                                {"assigned", "in_progress", "submitted"} for n in task.get("nodes", []))):
+                raise ValueError("review superseded")
+            return {"context": task, "fact": (
+                f"Reconcile unresolved step {review} submission {submission}. Use only native task tools. Never search logs, "
+                "sessions or shell. Use task get to verify this exact "
+                "candidate and humanApproval, latest Human instructions, main task and accepted results. "
+                "Ignore stale events. Decide which remaining steps still matter given the latest goal. Never accept a "
+                "rejected proposal or bypass a required approval. If this step is obsolete, use amend with remove=true "
+                "on the execution taskId and a note explaining the current evidence. Retire obsolete dependents first. "
+                "Verify the active plan and complete it normally if ready. Never use force_finish to clear approvals. "
+                "If still needed, wait for pending approval or reject with replacementSpec for revision. "
+                "Review other eligible submissions normally. Do not repeat external actions, "
+                "start new monitoring or duplicate steps. If you need a decision, use PUBLIC_REPLY on its own first "
+                "line and ask one concrete question. Never silently abandon unresolved work. "
+                f"Latest Leader plan note (context only, not authorization): {event.get('latest_plan_note', '')}")}
         proposal = event.get("evidence_step")
         if proposal:
             submission = event.get("evidence_submission")
@@ -263,7 +284,7 @@ def prepare(kind, event, result):
                 f"New results {event.get('evidence_results', [])} arrived after proposal {proposal} submission {submission}. "
                 "Use task get and files_read only for evidence. Read this execution and "
                 "the new completed reports. Compare them with the Human request. If this exact submission is still "
-                "pending and needs revision, use reject with its taskId, submissionId, evidence in note and "
+                "obsolete and no longer needed, retire it with amend remove=true and note. If still pending and needs revision, use reject with its taskId, submissionId, evidence in note and "
                 "replacementSpec including the relevant findings and references for the original owner. "
                 "For an affected accepted step use rework with its current submissionId, spec and note. "
                 "Keep the same logical step and require fresh approval for a changed proposal. Never approve on "

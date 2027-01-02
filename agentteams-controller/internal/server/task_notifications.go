@@ -15,6 +15,9 @@ import (
 )
 
 type taskNotificationIntent struct {
+	ReviewStep         string            `json:"review_step,omitempty"`
+	ReviewReceipt      string            `json:"review_receipt,omitempty"`
+	ReviewSubmission   string            `json:"review_submission,omitempty"`
 	EvidenceResults    []string          `json:"evidence_results,omitempty"`
 	EvidenceStep       string            `json:"evidence_step,omitempty"`
 	EvidenceSubmission string            `json:"evidence_submission,omitempty"`
@@ -427,12 +430,15 @@ func (h *TaskHandler) recoverTaskNotifications(ctx context.Context) {
 				if h.reconcileVerification(ctx, key, body, task, time.Now().UTC()) {
 					continue
 				}
+				if string(task["status"]) == `"submitted"` && intents["submitted"].Status == "queued" {
+					h.inspectUnsettledReview(ctx, key, body, time.Now())
+				}
 				checked := h.checkTaskSubmission(ctx, key, body, task, intents)
 				checked = h.checkStalledExecution(ctx, key, body, task, intents, time.Now()) && checked
 				if submitted, ok := intents["submitted"]; ok && (submitted.ReviewCard != nil || string(task["status"]) == `"submitted"` && (string(task["decision_class"]) == `"r1"` || string(task["decisionClass"]) == `"r1"`)) {
 					checked = h.reconcileReviewCard(ctx, key, body, submitted) && checked
 				}
-				if !sharedRoom && checked && len(settled) < maxSettledTaskVersions && etag != "" &&
+				if string(task["status"]) != `"submitted"` && !sharedRoom && checked && len(settled) < maxSettledTaskVersions && etag != "" &&
 					strings.EqualFold(etag, contentETag(body)) && taskHasNoRecoveryWork(task, intents) {
 					settled[key] = etag
 				}

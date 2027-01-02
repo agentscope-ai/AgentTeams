@@ -366,3 +366,39 @@ def test_late_evidence_rechecks_snapshot_and_pending_decision(packet):
     plan["tasks"][1]["submission_id"] = "newer"
     with pytest.raises(protocol.IgnoredNotification):
         check()
+
+
+def test_review_followup_rechecks_candidate_and_receipt(packet):
+    import hashlib
+    content, receipt, child, plan, fetch = packet
+    delivery = "followup-review-" + hashlib.sha256(b'["leaf","v2","old","current",{}]').hexdigest()[:32]
+    for control in (content["org.agentteams.coordination"], receipt["control"]):
+        control["channel_meta"]["agent_matrix_user_id"] = "@lead:test"
+        control["channel_meta"]["teamharness_coordination"].update(kind="task_persist", task_id="", delivery_id=delivery)
+    receipt.update(recipient="@lead:test", native_id="matrix:$wake")
+    plan.update(room_id="!room:test", task_id="main",
+                task_notifications={delivery: {"event": {"delivery_id": delivery}, "status": "queued",
+                                               "review_step": "leaf", "review_submission": "v2", "review_receipt": "old"}})
+    plan["tasks"][0].update(status="in_progress", assigned_to=child["assigned_to"])
+    child.update(room_id="!room:test", status="submitted", submission_id="v2",
+                 task_notifications={"submitted": {"event_id": "old", "status": "queued"}},
+                 attention=[dict(kind="approval", submissionId="v2", resolved=True, decision="rejected")])
+
+    def check():
+        return protocol.notification(content, "!room:test", "@lead:test", "@lead:test", fetch=fetch, event_id="$wake")
+
+    plan.update(task_correction_id="current", task_plan_amendments={"current": {"note": "Goal changed", "run_id": "private"}})
+    wake = check()
+    assert wake["meta"]["teamharness_coordination"]["review_step"] == "leaf"
+    assert wake["meta"]["teamharness_coordination"]["latest_plan_note"] == "Goal changed"
+    plan["task_correction_id"] = "other"
+    with pytest.raises(protocol.IgnoredNotification):
+        check()
+    plan["task_correction_id"] = "current"
+    child["attention"][0]["resolved"] = False
+    with pytest.raises(protocol.IgnoredNotification):
+        check()
+    child["attention"][0]["resolved"] = True
+    child["task_notifications"]["submitted"]["event_id"] = "new"
+    with pytest.raises(protocol.IgnoredNotification):
+        check()

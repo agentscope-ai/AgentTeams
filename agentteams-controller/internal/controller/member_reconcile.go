@@ -682,7 +682,7 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 	specChanged := m.SpecChanged
 	// Migrate containers predating projection using the same busy-worker
 	// checks as a Docker image upgrade, including when the image is pinned.
-	migratePrivateEnv := wb.Name() == "docker" && m.Spec.SecureEnvRevision != "" && result.EnvProxyID == ""
+	migratePrivateEnv := (wb.Name() == "docker" || wb.Name() == "k8s") && m.Spec.SecureEnvRevision != "" && result.EnvProxyID == ""
 	// A conflicting status write can lose the hash recorded at container creation.
 	// Compare observed collaboration identity so a stale Docker process cannot
 	// adopt the desired hash while still dispatching tools with the old role.
@@ -694,7 +694,7 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 	owner, worker := m.Owner.(*v1beta1.Worker)
 	if resolver, ok := wb.(interface {
 		DefaultWorkerImageID(context.Context, string) (string, error)
-	}); ok && worker && result.Status != backend.StatusNotFound && (migratePrivateEnv || (m.Spec.Image == "" && result.ImageID != "")) {
+	}); worker && result.Status != backend.StatusNotFound && (migratePrivateEnv || (ok && m.Spec.Image == "" && result.ImageID != "")) {
 		var id string
 		var err error
 		if !migratePrivateEnv {
@@ -959,7 +959,7 @@ func createMemberContainer(ctx context.Context, d MemberDeps, m MemberContext, s
 	}
 
 	var privateEnv map[string]string
-	if wb.Name() == "docker" && m.Spec.SecureEnvRevision != "" {
+	if (wb.Name() == "docker" || wb.Name() == "k8s") && m.Spec.SecureEnvRevision != "" {
 		privateEnv = make(map[string]string)
 	}
 	workerEnv, err := buildMemberEnv(ctx, d, m, prov, privateEnv)

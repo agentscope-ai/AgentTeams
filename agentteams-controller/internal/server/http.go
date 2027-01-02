@@ -687,13 +687,27 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("PUT /api/v1/gateway/manager-mcp/mcpServer/consumers", managerMCPHandler)
 	assets := &gatewayAssets{gateway: deps.Gateway, resources: rh, gatewayURL: deps.GatewayURL, workerKey: probe.key, modelProbeKey: managerProbe.key}
 	taskHandler.prRead = assets.readPR
-	if deps.KubeMode == "embedded" && deps.Backend != nil && deps.DataDir != "" {
-		docker, _ := deps.Backend.GetWorkerBackend(context.Background(), "docker")
-		if source, ok := docker.(credentialapproval.Source); ok {
-			gate := credentialapproval.New(assistant.reader(), deps.Namespace, source, grants.NewFile(deps.DataDir))
-			mux.HandleFunc("POST "+envproxy.CheckPath, gate.Check)
-			mux.Handle("GET "+credentialapproval.API, mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(gate))
-			mux.Handle("POST "+credentialapproval.API, mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(gate))
+	if deps.Backend != nil {
+		var store grants.Store
+		var kind string
+		switch deps.KubeMode {
+		case "embedded":
+			if deps.DataDir != "" {
+				kind = "docker"
+				store = grants.NewFile(deps.DataDir)
+			}
+		case "incluster":
+			kind = "k8s"
+			store = grants.NewKubernetes(assistant.reader(), deps.Client, deps.Namespace, deps.ControllerName)
+		}
+		if store != nil {
+			wb, _ := deps.Backend.GetWorkerBackend(context.Background(), kind)
+			if source, ok := wb.(credentialapproval.Source); ok {
+				gate := credentialapproval.New(assistant.reader(), deps.Namespace, source, store)
+				mux.HandleFunc("POST "+envproxy.CheckPath, gate.Check)
+				mux.Handle("GET "+credentialapproval.API, mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(gate))
+				mux.Handle("POST "+credentialapproval.API, mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(gate))
+			}
 		}
 	}
 	secure := newSecureInputs(assets, assistant.reader(), deps.Namespace)

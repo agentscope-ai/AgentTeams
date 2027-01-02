@@ -13,6 +13,8 @@ import (
 	"errors"
 	"math/big"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -27,8 +29,9 @@ type Config struct {
 	PrivateKey      []byte
 	Replacements    map[string]string
 	Hosts           map[string]string
-	ProjectListener bool   `json:",omitempty"`
-	ProjectHandles  string `json:"-"`
+	HostFields      map[string]string `json:",omitempty"`
+	ProjectListener bool              `json:",omitempty"`
+	ProjectHandles  string            `json:"-"`
 }
 
 // Keep the DNS suffix and standard API version path for clients that validate
@@ -64,6 +67,10 @@ func Project(values map[string]string) (map[string]string, *Config, error) {
 				alias += "." + suffix
 			}
 			config.Hosts[alias] = u.Host
+			if config.HostFields == nil {
+				config.HostFields = map[string]string{}
+			}
+			config.HostFields[alias] = name
 			u.Host = alias
 			env[name] = u.String()
 			continue
@@ -92,4 +99,43 @@ func Project(values map[string]string) (map[string]string, *Config, error) {
 	config.Certificate = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	config.PrivateKey, err = x509.MarshalECPrivateKey(key)
 	return env, config, err
+}
+
+// LoadMounted resolves the original, immutable K8s Secret inside the proxy.
+// The per-Pod session carries only the random handles and field names.
+func (c *Config) LoadMounted(dir string) error {
+	if c.Replacements != nil || c.Hosts != nil {
+		return errors.New("unexpected inline credentials")
+	}
+	read := func(name string) (string, error) {
+		if name == "" || strings.HasPrefix(name, ".") || filepath.Base(name) != name {
+			return "", errors.New("invalid mounted field")
+		}
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || len(b) == 0 || strings.ContainsAny(string(b), "\r\n\x00") {
+			return "", errors.New("missing or invalid mounted field")
+		}
+		return string(b), nil
+	}
+	c.Replacements = map[string]string{}
+	for handle, field := range c.Fields {
+		value, err := read(field)
+		if err != nil {
+			return err
+		}
+		c.Replacements[handle] = value
+	}
+	c.Hosts = map[string]string{}
+	for alias, field := range c.HostFields {
+		value, err := read(field)
+		if err != nil {
+			return err
+		}
+		u, err := url.Parse(value)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.Host != u.Hostname() || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !versionPath.MatchString(u.EscapedPath()) {
+			return errors.New("invalid mounted base URL")
+		}
+		c.Hosts[alias] = u.Host
+	}
+	return nil
 }

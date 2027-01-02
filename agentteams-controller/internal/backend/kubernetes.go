@@ -21,12 +21,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/pkg/envproxy"
 )
 
 const defaultK8sNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 
 // K8sConfig holds Kubernetes backend configuration.
 type K8sConfig struct {
+	EnvProxyImage  string
+	EnvApprovalURL string
+
 	CodexAppArmorProfile   string
 	CodexSeccompProfile    string
 	QwenChatGPTImage       string
@@ -69,6 +73,7 @@ type K8sConfig struct {
 
 // K8sBackend manages worker lifecycle via Kubernetes Pods.
 type K8sBackend struct {
+	secrets         corev1client.SecretsGetter
 	accounts        podLoginClient
 	client          K8sCoreClient
 	config          K8sConfig
@@ -178,6 +183,24 @@ func NewK8sBackendWithCache(config K8sConfig, containerPrefix string, scheme *ru
 		return nil, fmt.Errorf("create authentication client: %w", err)
 	}
 	b := NewK8sBackendWithClient(&k8sCoreClientWrapper{client: clientset, authClient: authClient}, config, containerPrefix, scheme)
+	b.secrets = clientset
+	// Existing installations may upgrade the Controller image before Helm.
+	// Only the controller's own Pod can supply the implicit sidecar image.
+	if b.config.EnvProxyImage == "" && os.Getenv("KUBERNETES_SERVICE_HOST") != "" {
+		host, err := os.Hostname()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err == nil {
+			if self, err := b.client.Pods(b.namespace).Get(ctx, host, metav1.GetOptions{}); err == nil {
+				for _, ctr := range self.Spec.Containers {
+					if ctr.Name == "controller" {
+						b.config.EnvProxyImage = ctr.Image
+						break
+					}
+				}
+			}
+		}
+	}
 	b.accounts = &podAccountClient{clientset, restConfig}
 	return b, nil
 }
@@ -369,6 +392,21 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 		}
 	}
 
+	// Do not accept a caller that omitted the private channel for a protected Worker.
+	if w, ok := req.Owner.(*v1beta1.Worker); ok && w != nil && w.Spec.SecureEnvRevision != "" && len(req.PrivateEnv) == 0 {
+		return nil, fmt.Errorf("missing Worker credential projection")
+	}
+	var projection *envproxy.Config
+	if len(req.PrivateEnv) > 0 {
+		if k.secrets == nil || k.config.EnvProxyImage == "" || k.config.EnvApprovalURL == "" {
+			return nil, fmt.Errorf("Kubernetes credential sidecar unavailable")
+		}
+		projection, err = projectPrivateEnv(&req, req.Runtime == RuntimeAntigravity)
+		if err != nil {
+			return nil, err
+		}
+		projection.Authority.Endpoint = k.config.EnvApprovalURL
+	}
 	defaultResources := buildDefaultResources(k.config.WorkerCPU, k.config.WorkerMemory)
 	var resourcesOverride *corev1.ResourceRequirements
 	if req.Resources != nil {
@@ -466,6 +504,13 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 	if err := k.attachWorkerData(ctx, pod, req); err != nil {
 		return nil, err
 	}
+	var session *corev1.Secret
+	if projection != nil {
+		session, err = k.attachEnvProxy(pod, req, projection)
+		if err != nil {
+			return nil, err
+		}
+	}
 	created, err := targetClient.Pods(targetNS).Create(ctx, pod, metav1.CreateOptions{})
 	if err != nil {
 		if apierrors.IsAlreadyExists(err) {
@@ -474,6 +519,16 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 		return nil, fmt.Errorf("kubernetes create pod %s: %w", podName, err)
 	}
 
+	if session != nil {
+		if err := k.publishEnvProxy(ctx, created, session); err != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if e := targetClient.Pods(targetNS).Delete(cleanup, podName, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &created.UID}}); e != nil && !apierrors.IsNotFound(e) {
+				return nil, fmt.Errorf("credential session unavailable; Pod cleanup failed: %w", e)
+			}
+			return nil, err
+		}
+	}
 	return &WorkerResult{
 		Name:         req.Name,
 		Backend:      "k8s",
@@ -568,12 +623,27 @@ func (k *K8sBackend) Status(ctx context.Context, name string) (*WorkerResult, er
 		DeploymentMode:  DeployCloud,
 		Status:          status,
 		InstanceID:      podInstanceID(pod),
+		EnvProxyID:      podEnvProxyID(pod),
 		Runtime:         pod.Labels[v1beta1.LabelRuntime],
 		Subscription:    pod.Labels[labelSubscription],
 		HandoffLabel:    pod.Labels[RuntimeHandoffLabel],
 		HandoffSpecHash: pod.Labels[RuntimeHandoffSpecLabel],
 		Message:         message,
 		RawStatus:       rawStatus,
+	}
+	// A crash between Pod admission and session creation leaves a non-optional
+	// Secret mount pending. Reconcile it like a legacy Pod after a grace period.
+	if result.EnvProxyID != "" && pod.DeletionTimestamp == nil && time.Since(pod.CreationTimestamp.Time) > 30*time.Second {
+		if k.secrets == nil {
+			return nil, errEnvSession
+		}
+		session, e := k.secrets.Secrets(targetNS).Get(ctx, result.EnvProxyID, metav1.GetOptions{})
+		if e != nil && !apierrors.IsNotFound(e) {
+			return nil, errEnvSession
+		}
+		if e != nil || !metav1.IsControlledBy(session, pod) || session.DeletionTimestamp != nil {
+			result.EnvProxyID = ""
+		}
 	}
 	if pod.DeletionTimestamp == nil && result.HandoffLabel != "" {
 		result.TerminatedInstanceID = terminatedPodInstanceID(pod)

@@ -2,7 +2,7 @@
 
 ## 当前运行方式
 
-Docker 下的凭证长期授权保存在 Controller 数据卷的 `authorization/grants.json`。托管 MCP 沿用对象存储的 `mcp-servers/<服务名>.json`，其中 `authorizedWorkers` 记录绑定，`workerConsumers` 记录网关身份，`pendingRemovalWorkers` 表示尚未完成的撤销。Higress 继续执行 Consumer 校验，Worker 的 `spec.mcpServers` 保留运行配置。两条写入路径互不依赖。没有新增 CRD 字段、双写或启动时迁移。
+Docker 下的凭证长期授权保存在 Controller 数据卷的 `authorization/grants.json`。Kubernetes 以同样的文档格式独立保存在 Controller 所在命名空间的授权 Secret 中。托管 MCP 沿用对象存储的 `mcp-servers/<服务名>.json`，其中 `authorizedWorkers` 记录绑定，`workerConsumers` 记录网关身份，`pendingRemovalWorkers` 表示尚未完成的撤销。Higress 继续执行 Consumer 校验，Worker 的 `spec.mcpServers` 保留运行配置。两条写入路径互不依赖。没有新增 CRD 字段、双写或启动时迁移。
 
 ## 统一的长期授权记录
 

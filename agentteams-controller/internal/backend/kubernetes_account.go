@@ -317,7 +317,7 @@ func (k *K8sBackend) SubscriptionLogin(ctx context.Context, profile string, mana
 	pods := k.client.Pods(k.namespace)
 	p, err := pods.Get(ctx, podName, metav1.GetOptions{})
 	harness, service := v1beta1.RuntimeFields(profile)
-	if err != nil || p.UID == "" || p.DeletionTimestamp != nil || p.Status.Phase != corev1.PodRunning || !isolatedAccountPod(p, profile, true) ||
+	if err != nil || p.UID == "" || p.DeletionTimestamp != nil || p.Status.Phase != corev1.PodRunning || !k.isolatedLoginPod(p, profile) ||
 		p.Labels[v1beta1.LabelController] != k.config.ControllerName || p.Labels[v1beta1.LabelRuntime] != harness || p.Labels[labelSubscription] != service || p.Labels[label] != name ||
 		p.Spec.ServiceAccountName != sa || accountContainer(p).Image != k.accountImage(harness) {
 		return LoginResult{}, errAccountUnavailable

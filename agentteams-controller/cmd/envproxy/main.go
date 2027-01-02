@@ -62,8 +62,10 @@ func run() error {
 		}
 		return conn.Close()
 	case len(os.Args) == 2 && os.Args[1] == "init":
-		return configure()
-	case len(os.Args) != 2 || (os.Args[1] != "serve" && os.Args[1] != "serve-project"):
+		return configure(true)
+	case len(os.Args) == 2 && os.Args[1] == "net-init":
+		return configure(false)
+	case len(os.Args) != 2 || (os.Args[1] != "serve" && os.Args[1] != "serve-project" && os.Args[1] != "serve-mounted"):
 		return errors.New("expected project, init, serve, serve-project or check-approval-v1")
 	}
 	data, err := os.ReadFile("/envproxy.json")
@@ -74,7 +76,11 @@ func run() error {
 	if err := json.Unmarshal(data, &c); err != nil {
 		return err
 	}
-	if (os.Args[1] == "serve-project") != c.ProjectListener {
+	if os.Args[1] == "serve-mounted" {
+		if err := c.LoadMounted("/var/run/agentteams-private"); err != nil {
+			return err
+		}
+	} else if (os.Args[1] == "serve-project") != c.ProjectListener {
 		return errors.New("inconsistent proxy mode")
 	}
 	if c.ProjectListener {
@@ -110,7 +116,7 @@ func listeners() map[string]string {
 
 // Only init runs with NET_ADMIN. The proxy UID is exempt from redirection
 // so its own verified upstream connection cannot loop.
-func configure() error {
+func configure(serve bool) error {
 	for tool := range listeners() {
 		rule := []string{"-w", "5", "-t", "nat", "-C", "OUTPUT", "-p", "tcp", "--dport", "443",
 			"-m", "owner", "!", "--uid-owner", "65532", "-j", "REDIRECT", "--to-ports", port}
@@ -120,6 +126,9 @@ func configure() error {
 				return err
 			}
 		}
+	}
+	if !serve {
+		return nil
 	}
 	setpriv, err := exec.LookPath("setpriv")
 	if err != nil {

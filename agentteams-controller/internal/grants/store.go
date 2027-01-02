@@ -79,6 +79,11 @@ func (f *File) read() (document, error) {
 		return d, err
 	}
 	defer file.Close()
+	return decodeDocument(file)
+}
+
+func decodeDocument(file io.Reader) (document, error) {
+	var d document
 	dec := json.NewDecoder(file)
 	dec.DisallowUnknownFields()
 	if dec.Decode(&d) != nil || dec.Decode(new(any)) != io.EOF || d.Schema != 1 || d.Version == "" {
@@ -97,38 +102,29 @@ func (f *File) List(ctx context.Context, sub Ref) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
+	return d.list(sub), nil
+}
+
+func (d document) list(sub Ref) Snapshot {
 	out := Snapshot{Version: d.Version}
 	for _, g := range d.Grants {
 		if g.Subject == sub {
 			out.Grants = append(out.Grants, g)
 		}
 	}
-	return out, nil
+	return out
 }
 
 func (f *File) Set(ctx context.Context, r Relation, actor, expected string, allow bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if actor == "" || r.Action == "" {
-		return errors.New("incomplete permission")
-	}
-	for _, ref := range []Ref{r.Subject, r.Resource, r.Target} {
-		if ref.Kind == "" || ref.ID == "" {
-			return errors.New("missing authorization reference")
-		}
-	}
 	d, err := f.read()
 	if err != nil {
 		return err
 	}
-	if d.Version != expected {
-		return ErrConflict
+	if err := d.set(r, actor, expected, allow); err != nil {
+		return err
 	}
-	d.Grants = slices.DeleteFunc(d.Grants, func(g Grant) bool { return g.Relation == r })
-	if allow {
-		d.Grants = append(d.Grants, Grant{r, actor, time.Now().UTC()})
-	}
-	d.Version = rand.Text()
 	dir := filepath.Dir(f.path)
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -162,4 +158,24 @@ func (f *File) Set(ctx context.Context, r Relation, actor, expected string, allo
 	}
 	defer parent.Close()
 	return parent.Sync()
+}
+
+func (d *document) set(r Relation, actor, expected string, allow bool) error {
+	if actor == "" || r.Action == "" {
+		return errors.New("incomplete permission")
+	}
+	for _, ref := range []Ref{r.Subject, r.Resource, r.Target} {
+		if ref.Kind == "" || ref.ID == "" {
+			return errors.New("missing authorization reference")
+		}
+	}
+	if d.Version != expected {
+		return ErrConflict
+	}
+	d.Grants = slices.DeleteFunc(d.Grants, func(g Grant) bool { return g.Relation == r })
+	if allow {
+		d.Grants = append(d.Grants, Grant{r, actor, time.Now().UTC()})
+	}
+	d.Version = rand.Text()
+	return nil
 }

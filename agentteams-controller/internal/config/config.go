@@ -663,6 +663,8 @@ func (c *Config) usesMinIOStorage() bool {
 
 func (c *Config) K8sConfig() backend.K8sConfig {
 	return backend.K8sConfig{
+		EnvProxyImage:              os.Getenv("AGENTTEAMS_K8S_ENVPROXY_IMAGE"),
+		EnvApprovalURL:             c.ControllerURL,
 		CodexAppArmorProfile:       strings.TrimSpace(os.Getenv("AGENTTEAMS_K8S_CODEX_APPARMOR_PROFILE")),
 		CodexSeccompProfile:        strings.TrimSpace(os.Getenv("AGENTTEAMS_K8S_CODEX_SECCOMP_PROFILE")),
 		Namespace:                  c.K8sNamespace,

@@ -1,4 +1,4 @@
-// Package credentialapproval gates Docker credential use independently of
+// Package credentialapproval gates Worker credential use independently of
 // native command autonomy. Only a verified human can settle a pending call.
 package credentialapproval
 

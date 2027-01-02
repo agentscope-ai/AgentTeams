@@ -65,45 +65,9 @@ func (d *DockerBackend) prepareEnvProxy(ctx context.Context, container string, r
 	if strings.HasPrefix(req.Network, "container:") {
 		return nil, errors.New("cannot share another container's network for private environment")
 	}
-	env, config, err := envproxy.Project(req.PrivateEnv)
+	config, err := projectPrivateEnv(req, projectOnly)
 	if err != nil {
 		return nil, err
-	}
-	if projectOnly {
-		// An isolated tool mounts its handles on demand. No projection
-		// into the login, model, or other Worker service environments.
-		config.ProjectListener = true
-		handles, err := publicHandles(CreateRequest{PrivateEnv: req.PrivateEnv, Env: env}, config)
-		if err != nil {
-			return nil, err
-		}
-		config.ProjectHandles = handles
-	} else {
-		if req.Runtime == RuntimeDeepSeekHarness || req.Runtime == RuntimeDSHChatGPT {
-			env["BASH_ENV"] = envProxyBash
-		}
-		for _, k := range []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"} {
-			if _, exists := env[k]; exists {
-				return nil, fmt.Errorf("reserved private environment variable %s", k)
-			}
-			env[k] = envProxyBundle
-		}
-		if req.Env == nil {
-			req.Env = map[string]string{}
-		}
-		for k, v := range env {
-			if _, exists := req.Env[k]; exists {
-				return nil, fmt.Errorf("private environment conflicts with existing variable %s", k)
-			}
-			req.Env[k] = v
-		}
-		for alias := range config.Hosts {
-			req.ExtraHosts = append(req.ExtraHosts, alias+":127.0.0.1")
-		}
-	}
-	w, ok := req.Owner.(*v1.Worker)
-	if !ok || w == nil || w.Name != req.Name || w.UID == "" || w.Spec.SecureEnvRevision == "" {
-		return nil, errors.New("missing credential owner")
 	}
 	endpoint := d.config.EnvApprovalURL
 	if endpoint == "" {
@@ -117,7 +81,7 @@ func (d *DockerBackend) prepareEnvProxy(ctx context.Context, container string, r
 		}
 		endpoint = "http://" + self.dockerName + ":8090"
 	}
-	config.Authority = envproxy.Authority{Identity: envproxy.Identity{Worker: w.Name, UID: string(w.UID), Revision: w.Spec.SecureEnvRevision}, Endpoint: endpoint, Key: rand.Text() + rand.Text()}
+	config.Authority.Endpoint = endpoint
 	// Retire an old network owner before taking the name. Handoffs must
 	// never displace an existing instance.
 	old, err := d.WithPrefix("").Status(ctx, envProxyName(container))
@@ -314,4 +278,50 @@ func (d *DockerBackend) EnvAuthority(ctx context.Context, worker string) (envpro
 		return envproxy.Authority{}, errors.New("invalid approval identity")
 	}
 	return a, nil
+}
+
+// Shared by the Docker network owner and the Kubernetes Pod sidecar.
+func projectPrivateEnv(req *CreateRequest, projectOnly bool) (*envproxy.Config, error) {
+	env, config, err := envproxy.Project(req.PrivateEnv)
+	if err != nil {
+		return nil, err
+	}
+	if projectOnly {
+		// An isolated tool mounts its handles on demand. No projection
+		// into the login, model, or other Worker service environments.
+		config.ProjectListener = true
+		handles, err := publicHandles(CreateRequest{PrivateEnv: req.PrivateEnv, Env: env}, config)
+		if err != nil {
+			return nil, err
+		}
+		config.ProjectHandles = handles
+	} else {
+		if req.Runtime == RuntimeDeepSeekHarness || req.Runtime == RuntimeDSHChatGPT {
+			env["BASH_ENV"] = envProxyBash
+		}
+		for _, k := range []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"} {
+			if _, exists := env[k]; exists {
+				return nil, fmt.Errorf("reserved private environment variable %s", k)
+			}
+			env[k] = envProxyBundle
+		}
+		if req.Env == nil {
+			req.Env = map[string]string{}
+		}
+		for k, v := range env {
+			if _, exists := req.Env[k]; exists {
+				return nil, fmt.Errorf("private environment conflicts with existing variable %s", k)
+			}
+			req.Env[k] = v
+		}
+		for alias := range config.Hosts {
+			req.ExtraHosts = append(req.ExtraHosts, alias+":127.0.0.1")
+		}
+	}
+	w, ok := req.Owner.(*v1.Worker)
+	if !ok || w == nil || w.Name != req.Name || w.UID == "" || w.Spec.SecureEnvRevision == "" {
+		return nil, errors.New("missing credential owner")
+	}
+	config.Authority = envproxy.Authority{Identity: envproxy.Identity{Worker: w.Name, UID: string(w.UID), Revision: w.Spec.SecureEnvRevision}, Key: rand.Text() + rand.Text()}
+	return config, nil
 }

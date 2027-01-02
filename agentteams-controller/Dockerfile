@@ -47,7 +47,7 @@ RUN apk add --no-cache curl && \
 # ============ Final: Minimal image with all artifacts ============
 FROM ${HIGRESS_REGISTRY}/higress/alpine:3.20
 
-RUN apk add --no-cache bash jq curl unzip kubectl
+RUN apk add --no-cache bash jq curl unzip kubectl ca-certificates iptables ip6tables
 
 COPY --from=mc /usr/bin/mc /usr/local/bin/mc
 COPY --from=builder /agentteams-controller /usr/local/bin/agentteams-controller

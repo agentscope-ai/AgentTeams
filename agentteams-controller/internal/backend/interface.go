@@ -204,7 +204,7 @@ type CreateRequest struct {
 	Name         string            `json:"name"`
 	Image        string            `json:"image,omitempty"`
 	Env          map[string]string `json:"env,omitempty"`
-	PrivateEnv   map[string]string `json:"-"` // Docker egress credentials, never Worker env.
+	PrivateEnv   map[string]string `json:"-"` // Private egress credentials, never Worker env.
 	Subscription string            `json:"subscription,omitempty"`
 	Runtime      string            `json:"runtime,omitempty"` // "openclaw" | "copaw" | "hermes" | "qwenpaw" | "deepseek-harness"
 	// RuntimeFallback is the value used by Backend.Create when Runtime is

@@ -1,8 +1,8 @@
-# Docker Worker 的私密环境变量
+# Docker 和 Kubernetes Worker 的私密环境变量
 
 ## 适用范围
 
-Docker 部署通过安全输入 `agent-env` 保存的变量，在新建 Worker 时按原变量名投影随机占位符。Skill 沿用 `$API_KEY`、`os.environ["API_KEY"]` 等写法。普通 `spec.env`、平台运行凭证、订阅登录、Kubernetes 和其他后端保持原有行为。请勿把敏感值放入普通环境变量。
+Docker 和 Kubernetes Pod 后端通过安全输入 `agent-env` 保存的变量，在新建 Worker 时按原变量名投影随机占位符。Skill 沿用 `$API_KEY`、`os.environ["API_KEY"]` 等写法。普通 `spec.env`、平台运行凭证、订阅登录和其他后端保持原有行为。请勿把敏感值放入普通环境变量。
 
 ## 凭证授权
 
@@ -38,6 +38,16 @@ Worker 中读取变量只得到占位符。未使用占位符的请求无需凭�
 ```
 
 凭证长期授权和托管 MCP 授权分别保留在 Controller 数据卷和对象存储中。托管 MCP 沿用 `mcp-servers/<服务名>.json` 和 Higress Consumer 授权。两者没有双写，也不互相授予权限。后续可以按[统一授权表设计和迁移演练](../../../design/worker-authorization.zh-CN.md)迁到同一张表。
+
+## Kubernetes 升级与隔离
+
+使用支持[原生 Sidecar](https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/) 的 Linux 集群，建议 Kubernetes 1.33 或更高版本。1.29 至 1.32 需启用 SidecarContainers。普通 Harness 通过一次性初始化容器配置 iptables，要求允许 NET_ADMIN 和 NET_RAW。启用 [Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/) Baseline 或 Restricted 的命名空间会拒绝此配置。升级前请在目标命名空间验证准入策略、镜像拉取、网络和资源配额。禁止主机网络、主机 PID、共享进程空间、hostPath 和特权容器。Worker 服务账号不得具有读取 Secret、创建 Pod 或进入代理容器的权限。
+
+- 升级 Controller、Dashboard 和所用 Harness。Helm 默认使用与 Controller 相同的受信任镜像运行初始化程序和代理。自定义安装可以通过 `AGENTTEAMS_K8S_ENVPROXY_IMAGE` 指定包含该程序与 iptables 的受信任镜像。旧 Chart 未指定时，Controller 尝试从自身 Pod 的 controller 容器获取镜像。审批地址使用 `AGENTTEAMS_CONTROLLER_URL`，需允许代理访问内网 Controller。待审批队列保存在进程内，使用单 Controller 副本。
+- 已有安全输入沿用原 Worker UID 和原 Secret 版本，不需要再次输入。Controller 等待已知活动结束后重建没有代理的旧 Pod。旧 Pod 在重建前仍可读取原值。普通 `spec.env` 按现有规则保留，不自动猜测哪些值是秘密。如有直接写入普通变量的密钥，应将其改由安全输入保存并考虑轮换。无安全输入的 Worker 不创建凭证代理。
+- 同一个 Pod 内，只有代理挂载原始 Secret。Worker 只获得与该 Pod 绑定的占位符、公开的 CA 和必要的启动文件。Antigravity 需要支持项目 HTTPS 的新镜像，通过任务级通道访问代理，不安装全局流量规则。临时会话 Secret 归属 Pod，重建会更换占位符。挂载或审批验证失败时不会回退为明文注入。
+- Kubernetes 的长期授权保存在命名空间内独立的 `<Controller 名>-authorization` Secret 的 `grants.json` 中。它使用和 Docker 一致的文档格式，通过资源版本检测并发修改。请保留该对象和原有安全输入。升级不会修改 MCP 绑定或扩展 Worker CRD。
+- 验收时检查有私密变量的 Worker Pod 包含 `agentteams-envproxy` 且就绪。用测试密钥验证未授权请求被拦截、允许本次后下次仍需授权、授权域名外的请求须重新确认。避免在日志或工单中展示环境变量值。
 
 ## Docker 生命周期
 

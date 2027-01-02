@@ -14,7 +14,7 @@ import (
 
 func TestCredentialApprovalRoutes(t *testing.T) {
 	k := fake.NewClientBuilder().WithScheme(newTaskTestScheme(t)).Build()
-	registry := backend.NewRegistry([]backend.WorkerBackend{backend.NewDockerBackend(backend.DockerConfig{}, "")})
+	registry := backend.NewRegistry([]backend.WorkerBackend{backend.NewDockerBackend(backend.DockerConfig{}, ""), newTestApprovalBackend()})
 	for _, tc := range []struct {
 		mode, role, id string
 		want           int
@@ -23,7 +23,8 @@ func TestCredentialApprovalRoutes(t *testing.T) {
 		{"embedded", auth.RoleAdmin, "", 403},
 		{"embedded", auth.RoleManager, "", 403},
 		{"embedded", auth.RoleWorker, "", 403},
-		{"incluster", auth.RoleAdmin, "@operator:test", 404},
+		{"incluster", auth.RoleAdmin, "@operator:test", 200},
+		{"incluster", auth.RoleWorker, "", 403},
 	} {
 		identity := &auth.CallerIdentity{Role: tc.role, MatrixUserID: tc.id}
 		mw := auth.NewMiddleware(&roleAuthenticator{identity: identity}, nil, auth.NewAuthorizer(), k, "default")
@@ -35,7 +36,7 @@ func TestCredentialApprovalRoutes(t *testing.T) {
 		if rec.Code != tc.want {
 			t.Errorf("list %s/%s: %d", tc.mode, tc.role, rec.Code)
 		}
-		if tc.mode == "embedded" {
+		if tc.mode == "embedded" || tc.mode == "incluster" {
 			req = httptest.NewRequest("POST", envproxy.CheckPath, strings.NewReader("{}"))
 			rec = httptest.NewRecorder()
 			server.Mux.ServeHTTP(rec, req)
@@ -44,4 +45,8 @@ func TestCredentialApprovalRoutes(t *testing.T) {
 			}
 		}
 	}
+}
+
+func newTestApprovalBackend() *backend.K8sBackend {
+	return backend.NewK8sBackendWithClient(nil, backend.K8sConfig{Namespace: "default"}, "", nil)
 }

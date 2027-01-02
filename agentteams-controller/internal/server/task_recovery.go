@@ -1032,7 +1032,7 @@ func (h *TaskRecoveryHandler) RequestSubmissionCheck(w http.ResponseWriter, r *h
 	if !taskAssignedTo(task, owners...) {
 		if current := h.leaderCheck(ctx, key, task, owners); current != nil && *current == expected {
 			var intents map[string]taskNotificationIntent
-			if json.Unmarshal(task["task_notifications"], &intents) != nil || !h.tasks.checkPendingSubmission(ctx, key, data, task, intents, current) {
+			if json.Unmarshal(task["task_notifications"], &intents) != nil || !h.tasks.checkPendingSubmission(ctx, key, data, contentETag(data), task, intents, current) {
 				writeError(w, 409, "task changed or check unavailable")
 				return
 			}

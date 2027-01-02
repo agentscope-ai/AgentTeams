@@ -135,7 +135,7 @@ func (h *TaskHandler) flushTaskNotification(ctx context.Context, key, kind strin
 				return taskNotificationStatus{Status: "pending", Error: "assignment task snapshot unavailable"}
 			}
 			mainKey := path.Join(path.Dir(path.Dir(key)), intent.Event.MainTaskID, "meta.json")
-			main, plan, _, err := h.readTaskPlan(ctx, mainKey, coordinationString(execution, "task_plan_id"))
+			main, plan, _, _, err := h.readTaskPlan(ctx, mainKey, coordinationString(execution, "task_plan_id"))
 			if err != nil || persistPaused(main) || execution["room_id"] != plan.RoomID || taskStatusIsTerminal(coordinationString(main, "status")) {
 				return taskNotificationStatus{Status: "pending", Error: "assignment task room unavailable"}
 			}

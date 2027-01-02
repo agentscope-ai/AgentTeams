@@ -541,6 +541,9 @@ func (a *Authorizer) requireSameTeam(caller *CallerIdentity, req AuthzRequest) e
 	if caller.Team == "" && len(caller.Teams) == 0 {
 		return fmt.Errorf("authorization denied: team-leader %q has no team", caller.Username)
 	}
+	if req.Action == ActionList && req.ResourceTeam == "" && caller.Role == RoleWorker {
+		return fmt.Errorf("authorization denied: unscoped list not allowed for worker %q", caller.Username)
+	}
 	if req.ResourceTeam != "" && !caller.TeamMatches(req.ResourceTeam) {
 		return fmt.Errorf("authorization denied: team-leader %q cannot access resource in team %s",
 			caller.Username, req.ResourceTeam)

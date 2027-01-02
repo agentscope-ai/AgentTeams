@@ -314,13 +314,14 @@ reject := func() (coordinationEvent, error) { return e, errCoordinationRejected 
 				e.coordinatorSource = true
 			}
 			if e.coordinatorSource && !strings.HasPrefix(e.OriginEventID, "$") {
+				return reject()
+			}
 			// A Leader may start a handoff from any conversation it can read
 			// with the same requester (e.g. a legacy DM room beside the
 			// assistant room); the authoritative source event is fetched
 			// from `room` below with the Leader token, so identity and
 			// requester still gate the handoff.
-			if err != nil || caller.Team != tm.Name || route.name != recipient.Name || route.user != user || len(e.Tasks) > 1 {
-behavior behind cutover flags)
+			if !e.coordinatorSource && (err != nil || caller.Team != tm.Name || route.name != recipient.Name || route.user != user || len(e.Tasks) > 1) {
 				return reject()
 			}
 			taskRoom, err := h.isTaskRoom(ctx, recipient.Name, room)
@@ -354,7 +355,7 @@ behavior behind cutover flags)
 					return reject()
 				}
 			}
-		}
+			}
 		if !coordinationStorageTeamSafe(e.StorageTeam) {
 			return reject()
 		}

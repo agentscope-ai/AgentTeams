@@ -1194,6 +1194,8 @@ func (p *Provisioner) hasImplicitPower(ctx context.Context, roomID, userID, toke
 		return false, nil
 	}
 	return reader.HasImplicitPower(ctx, roomID, userID, token)
+}
+
 // adminDirectRoomEnabled gates the leader-DM m.direct registration.
 func adminDirectRoomEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("AGENTTEAMS_MATRIX_REGISTER_MDIRECT"))) {
@@ -1229,7 +1231,6 @@ func (p *Provisioner) ensureAdminDirectRoom(ctx context.Context, roomID, counter
 		return fmt.Errorf("write admin m.direct: %w", err)
 	}
 	return nil
-behavior behind cutover flags)
 }
 
 // Alias resolution does not apply CreateRoom's power-level overrides to an

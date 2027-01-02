@@ -1703,6 +1703,8 @@ func TestCreateRoomRequiresKnownPowerPolicy(t *testing.T) {
 				t.Fatal("created room with unknown creator policy")
 			}
 		})
+	}
+}
 func TestGetAccountData(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -1797,6 +1799,5 @@ func TestSetAccountData(t *testing.T) {
 	}
 	if _, ok := gotBody["!room:d"]; !ok {
 		t.Fatalf("body = %v, want m.direct entry", gotBody)
-behavior behind cutover flags)
 	}
 }

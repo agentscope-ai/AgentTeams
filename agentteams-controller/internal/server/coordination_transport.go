@@ -1031,4 +1031,3 @@ func (d *coordinationDelivery) requeueUnackedMatrix(now time.Time) bool {
 	d.NextAttempt = now.Add(time.Duration(d.Attempts) * 15 * time.Second)
 	return true
 }
-behavior behind cutover flags)

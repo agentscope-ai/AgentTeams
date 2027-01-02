@@ -375,6 +375,10 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				}
 			}
 		}
+		// The public coordination API and the task outbox share this sender.
+		if e.Kind == "task_submitted" && coordinationMap(coordinationMap(t, "task_notifications"), "submitted")["awaiting_reply"] == true {
+			return
+		}
 		if e.Kind == "task_submitted" && taskStatus != "submitted" {
 			d.Status = "ignored"
 			return
@@ -423,19 +427,30 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			}
 			// A plan update and its mentions share one publishing order, even
 			// when the outbox runs before the next room-update retry scan.
-			if e.Kind == "task_assigned" && h.taskNotifications != nil && d.Replays == 0 {
-				h.taskNotifications.publishPlanMessages(ctx, coordinationPlanPath(e, "meta.json"), p)
+			if e.Kind == "task_assigned" && h.taskNotifications != nil && d.Replays == 0 &&
+				!h.taskNotifications.publishAssignmentContext(ctx, e, p) {
+				// Keep the queued mention for the next outbox pass. Task
+				// state and execution admission are independent of chat.
+				return
 			}
 			// Matrix transaction IDs make an uncertain send safe to retry.
 			// The wire payload carries only the receipt pointer; the full
 			// payload is served by GET /api/v1/coordination/events/{id}. This
 			// keeps handoffs below the 65,535-byte Matrix PDU limit regardless
 			// of task-spec size.
-			content := fitMatrixNotification(e, coordinationMatrixNotification(e, p))
+			content := coordinationMatrixNotification(e, p)
+			notice := coordinationMap(coordinationMap(t, "task_notifications"), "submitted")
+			combined := e.Kind == "task_submitted" && d.Replays == 0 && e.DeliveryID == "" && notice["combined"] == true && coordinationString(coordinationMap(notice, "event"), "submission_id") == e.SubmissionID
+			if combined {
+				request := coordinationMap(coordinationMap(t, "task_submission"), "request")
+				content = reviewMessage(e, coordinationString(request, "summary"), coordinationString(request, "handoff"))
+			} else {
+				content = fitMatrixNotification(e, content)
+			}
 			pduBytes := matrixContentBytes(content)
 			id, sendErr := h.sendMatrixEvent(ctx, e.ActorRole, e.ActorName, e.RoomID, d.matrixTransactionID(), d.notificationEventType(e), content, false)
 			if sendErr != nil {
-				if me, ok := sendErr.(*matrixSendError); ok && (me.StatusCode == http.StatusRequestEntityTooLarge || me.ErrCode == "M_TOO_LARGE") {
+				if me, ok := sendErr.(*matrixSendError); !combined && ok && (me.StatusCode == http.StatusRequestEntityTooLarge || me.ErrCode == "M_TOO_LARGE") {
 					// A 413 can still occur on a large descriptor; compact once
 					// and retry instead of retrying the same oversized PDU.
 					compact := compactMatrixNotification(e)
@@ -844,7 +859,9 @@ func supportsInternalTaskWake(runtime string) bool {
 
 func (d coordinationDelivery) notificationEventType(e coordinationEvent) string {
 	// A previous dispatch already notified the room. Only wake the restarted recipient.
-	selfCheck := e.continuationNotice() != ""
+	// Reopening delivery of the same candidate (approval, decline or
+	// retry) is an internal continuation, not a second Worker submission.
+	selfCheck := e.continuationNotice() != "" || e.Kind == "task_submitted" && e.DeliveryID != ""
 	if (d.Replays > 0 || e.Kind == "task_persist" || selfCheck) && e.Protocol == "task/v1" && supportsInternalTaskWake(e.RecipientRuntime) {
 		return "org.agentteams.coordination"
 	}

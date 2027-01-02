@@ -381,7 +381,8 @@ def test_review_waits_for_approval_without_changing_candidate_identity():
             "candidate": {"id": "candidate", "artifacts": [], "reportFile": {"artifactId": "report"}}}
     prepared = context.prepare("task_submitted", event, {"task": task})
     assert prepared["review"] == ("step", "candidate")
-    assert "ask the Human" in prepared["fact"]
+    assert "ask the Human to approve this candidate once" in prepared["fact"]
+    assert "one short yes/no question" in prepared["fact"]
     task["humanApproval"] = "approved"
     assert "Review this exact candidate" in context.prepare("task_submitted", event, {"task": task})["fact"]
 

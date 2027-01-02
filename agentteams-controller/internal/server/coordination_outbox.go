@@ -237,6 +237,7 @@ func (h *CoordinationHandler) step(ctx context.Context, key string) {
 		h.outboxDefer.deferUntil(key, d.NextAttempt)
 		return
 	}
+	wasSent := d.MatrixEventID != ""
 	d.LeaseUntil = now.Add(30 * time.Second)
 	claim, _ := json.Marshal(d)
 	if strict.PutObjectIfMatchStrict(ctx, key, claim, contentETag(data)) != nil {
@@ -278,6 +279,9 @@ func (h *CoordinationHandler) step(ctx context.Context, key string) {
 	updated, _ := json.Marshal(d)
 	if strict.PutObjectIfMatchStrict(ctx, key, updated, contentETag(claim)) != nil {
 		return
+	}
+	if !wasSent && h.taskNotifications != nil && d.Event.Kind == "task_submitted" && d.MatrixEventID != "" {
+		h.taskNotifications.finishReviewReply(ctx, &d)
 	}
 	if d.Status == "completed" || d.Status == "ignored" || d.Status == "failed" {
 		if d.Status == "failed" && (d.HandoffRetryable || d.FailureEventID == "") {

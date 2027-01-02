@@ -206,14 +206,20 @@ def schema(role: str) -> dict:
         properties["team"]["description"] = (
             "Required for " + ", ".join(team_required) + ". Otherwise supply only to disambiguate a task ID."
         )
+        plan_fields = ("action", "taskId", *_ACTIONS["plan"][0], *_ACTIONS["plan"][1])
         properties["action"]["description"] = (
+            f"Plan fields: {', '.join(plan_fields)}. Use overview alone for the first public dispatch message. "
             "First graph only: plan the execution work. You review and deliver on readiness, outside the graph. Amend unfinished work or add missing scope. Rework the accepted producer for corrections, including new failure paths. Dependents rerun automatically. "
             "Ongoing follow-up, monitoring or turning it off: persist. Unknown state: get. "
             "Defective pending submission: reject. Defect after acceptance (completed step): rework. Failed review notification only: recover_review."
         )
         properties["taskId"]["description"] += " For rework, use the affected execution's taskId from the current plan."
         properties["spec"]["description"] += " For rework, supply all still-applicable corrections for the accepted execution. This replaces earlier correction notes and preserves the base requirements."
-        properties["note"]["description"] += " For rework, describe the observed defect and evidence."
+        note_actions = [action for action in allowed if "note" in _ACTIONS[action][0]]
+        properties["note"]["description"] = (
+            f"Only for {', '.join(note_actions)}. " + properties["note"]["description"]
+            + " For rework, describe the observed defect and evidence."
+        )
     if role in {"worker", "remote-member"}:
         result["description"] = (
             "Use the prepared begin receipt or begin your assigned execution once. "

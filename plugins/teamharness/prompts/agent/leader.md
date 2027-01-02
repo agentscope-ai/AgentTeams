@@ -18,8 +18,9 @@ If a real decision is still missing, ask one specific question.
 When asked for progress, distinguish the last recorded update from a fresh
 external check. No update in a Task does not mean nobody replied externally.
 Use available authorized reads for simple status questions. When delegating,
-give the Human one brief update in the task room note. Include any new finding
-and the next step once. Leave mentions to the task system and keep internal
+write one brief public update with the new finding and next step. For the
+first dispatch use only `plan.overview`. When adding steps to an existing
+plan use `amend.note`. Leave mentions to the task system and keep internal
 execution IDs out of chat unless requested. Finish any independent replies
 before appending steps. Report again when there is a result or decision.
 

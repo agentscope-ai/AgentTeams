@@ -290,3 +290,51 @@ func TestTaskSubmitBlockedPreservesUnconfirmedOperation(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewNotificationFollowsMatrixReply(t *testing.T) {
+	for _, status := range []string{"SUCCESS_WITH_NOTES", "BLOCKED"} {
+		t.Run(status, func(t *testing.T) {
+			h, store, leader, _ := taskPlanFixture(t)
+			plan := planRequest()
+			plan.Nodes = plan.Nodes[:1]
+			plan.Nodes[0].RequireHumanApproval = status != "BLOCKED"
+			if w := callPlan(h, leader, plan); w.Code != 200 {
+				t.Fatal(w.Body.String())
+			}
+			id := taskPlanExecutionID("alpha", "main", "A")
+			key := "teams/alpha/shared/tasks/" + id + "/meta.json"
+			submitPlannedWithDelivery(t, h, store, id, "worker-cr", "analysis", false, status)
+			if status == "BLOCKED" {
+				// A prior progress event must not satisfy the new report.
+				child, _ := h.coordination.read(t.Context(), key)
+				run := coordinationMap(child, "execution")
+				run["checkpoint"] = taskCheckpoint{Version: 5, Delivery: "delivered", ReplyEvent: "$progress", ReplyTxn: "progress", Result: &taskArtifact{Key: "previous-progress", Size: 12}}
+				run["reply_generation"] = run["generation"]
+				putTask(store, key, child)
+			}
+			h.recoverTaskNotifications(t.Context())
+			if got := h.flushTaskNotification(t.Context(), key, "submitted"); got.Status != "pending" || got.EventID != "" {
+				t.Fatalf("premature review notice: %+v", got)
+			}
+			coordinator := h.coordination
+			if status == "BLOCKED" {
+				h.coordination = nil
+			}
+			acknowledgePlannedReply(t, h, store, id, &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "worker-cr", Team: "alpha"})
+			if status == "BLOCKED" {
+				// Simulate an outage between saving the acknowledgement and admission.
+				h.coordination = coordinator
+				h.recoverTaskNotifications(t.Context())
+			}
+			child, _ := h.coordination.read(t.Context(), key)
+			notice := coordinationMap(coordinationMap(child, "task_notifications"), "submitted")
+			if notice["status"] != "queued" || coordinationString(notice, "event_id") == "" {
+				t.Fatalf("missing review notice: %+v", notice)
+			}
+			h.recoverTaskNotifications(t.Context())
+			if got := h.flushTaskNotification(t.Context(), key, "submitted"); got.EventID != notice["event_id"] {
+				t.Fatalf("notification changed: %+v", got)
+			}
+		})
+	}
+}

@@ -590,3 +590,23 @@ def test_reviewed_pr_wait_command(monkeypatch):
     for invalid in (dict(prReport="bad"), dict(delivery=""), dict(mode="follow_up"), dict(goal="change")):
         with pytest.raises(ValueError):
             tool.command(dict(args, **invalid))
+
+
+def test_plan_and_review_explain_distinct_message_fields(monkeypatch):
+    tool = load(monkeypatch)
+    leader = tool.schema("leader")["inputSchema"]["properties"]
+    assert "Plan fields: action, taskId, nodes, team, overview, workbenches." in leader["action"]["description"]
+    assert leader["note"]["description"].startswith("Only for amend, rework, accept, reject.")
+    assert tool.schema("leader")["inputSchema"]["properties"] == leader
+    assert "note" not in tool.schema("worker")["inputSchema"]["properties"]
+    assert "Only for" not in tool.TASK_SCHEMA["inputSchema"]["properties"]["note"]["description"]
+
+
+def test_plan_keeps_one_public_message_and_rejects_ambiguous_note(monkeypatch):
+    tool = load(monkeypatch)
+    args = dict(action="plan", taskId="main", overview="Verify the release",
+                nodes=[dict(id="qa", assignedTo="tester", spec="Verify")])
+    with pytest.raises(ValueError, match="unsupported arguments for task plan: note"):
+        tool.command(dict(args, note="Also verify it"))
+    argv, _ = tool.command(args)
+    assert argv.count("Verify the release") == 1

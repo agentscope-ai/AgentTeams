@@ -13,6 +13,7 @@ import (
 func TestLeaderRecoversExhaustedReviewWithoutAcceptingOrRepeatingWork(t *testing.T) {
 	h, store, leader := nativeOperationFixture(t)
 	plan := planRequest()
+	plan.Overview = "Analyse and validate"
 	plan.Nodes = plan.Nodes[:2]
 	plan.Nodes[0].RequireHumanApproval = true
 	plan.Nodes[1].DependsOn = []string{"A"}
@@ -178,6 +179,9 @@ func TestLeaderRecoversExhaustedReviewWithoutAcceptingOrRepeatingWork(t *testing
 	main, _ = h.coordination.read(t.Context(), "teams/alpha/shared/tasks/main/meta.json")
 	if main["tasks"].([]any)[1].(map[string]any)["status"] != "assigned" {
 		t.Fatal("downstream never resumed")
+	}
+	if coordinationMap(coordinationMap(main, "task_plan"), "pending_reviews")[id] != nil || coordinationMap(read(), "task_review")["note"] != "Independent business validation passed" {
+		t.Fatal("accepted evidence belongs in the task record")
 	}
 	call(leader, false, sub, approved, 409)
 }

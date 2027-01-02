@@ -208,17 +208,49 @@ func (h *TaskRecoveryHandler) owns(ctx context.Context, caller *authpkg.CallerId
 	return false
 }
 
-// A later chat turn can submit after the execution already sent a progress
-// reply. The handoff flag is cleared atomically with its own acknowledgement,
-// so an older delivered checkpoint cannot satisfy a still-pending handoff.
-func needsHandoffReply(task map[string]json.RawMessage, cp *taskCheckpoint) bool {
-	if cp == nil || cp.Delivery != "delivered" || unresolvedOperation(cp) {
-		return false
+// A submission has one successor: a direct handoff or a review notice.
+// Both recovery and live publication use this same submission-bound receipt.
+type submissionPublication struct {
+	handoff *taskHandoff
+	notices map[string]taskNotificationIntent
+}
+
+func pendingPublication(task map[string]json.RawMessage) submissionPublication {
+	var id string
+	if json.Unmarshal(task["submission_id"], &id) != nil || id == "" {
+		return submissionPublication{}
 	}
 	var handoff taskHandoff
-	var submissionID string
-	return json.Unmarshal(task["task_handoff"], &handoff) == nil && handoff.AwaitingReply &&
-		json.Unmarshal(task["submission_id"], &submissionID) == nil && submissionID != "" && handoff.SubmissionID == submissionID
+	if json.Unmarshal(task["task_handoff"], &handoff) == nil && handoff.AwaitingReply && handoff.SubmissionID == id {
+		return submissionPublication{handoff: &handoff}
+	}
+	var notices map[string]taskNotificationIntent
+	if json.Unmarshal(task["task_notifications"], &notices) == nil {
+		n := notices["submitted"]
+		if n.AwaitingReply && n.Status == "pending" && n.Event.SubmissionID == id {
+			return submissionPublication{notices: notices}
+		}
+	}
+	return submissionPublication{}
+}
+
+func (p submissionPublication) waiting() bool { return p.handoff != nil || p.notices != nil }
+
+func (p submissionPublication) acknowledge(task map[string]json.RawMessage) {
+	if p.handoff != nil {
+		p.handoff.AwaitingReply = false
+		task["task_handoff"], _ = json.Marshal(p.handoff)
+	} else if p.notices != nil {
+		n := p.notices["submitted"]
+		n.AwaitingReply = false
+		p.notices["submitted"] = n
+		task["task_notifications"], _ = json.Marshal(p.notices)
+	}
+}
+
+// A progress reply from an earlier turn cannot satisfy a new submission.
+func needsSubmissionReply(task map[string]json.RawMessage, cp *taskCheckpoint) bool {
+	return cp != nil && cp.Delivery == "delivered" && !unresolvedOperation(cp) && pendingPublication(task).waiting()
 }
 
 func recoveryStatus(task map[string]json.RawMessage) bool {
@@ -267,7 +299,7 @@ func recoveryStatus(task map[string]json.RawMessage) bool {
 		if json.Unmarshal(task["task_handoff"], &handoff) == nil && handoff.SubmissionID != "" && handoff.SubmissionID == submissionID && unresolvedOperation(cp) {
 			return true
 		}
-		if (cp.Delivery == "pending" && cp.Result != nil) || needsHandoffReply(task, cp) {
+		if (cp.Delivery == "pending" && cp.Result != nil) || needsSubmissionReply(task, cp) {
 			return true
 		}
 		if cp.Result != nil || cp.Delivery != "" || unresolvedOperation(cp) {
@@ -638,6 +670,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		writeError(w, 409, "this saved result requires device-scoped Matrix delivery")
 		return
 	}
+	previousReply := execution.Checkpoint
 	switch input.Action {
 	case "resume_interrupted":
 		// A replacement Worker can perform independent work after looking for a
@@ -770,7 +803,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	var submissionID string
 	_ = json.Unmarshal(task["submission_id"], &submissionID)
 	if input.Action == "claim" && (status == "submitted" || status == "completed") &&
-		(execution.Checkpoint == nil || execution.Checkpoint.Result == nil || needsHandoffReply(task, execution.Checkpoint)) {
+		(execution.Checkpoint == nil || execution.Checkpoint.Result == nil || needsSubmissionReply(task, execution.Checkpoint)) {
 		old := execution.Checkpoint
 		if unresolvedOperation(old) || submissionID == "" {
 			writeError(w, 409, "verify the submitted operation and result before delivery")
@@ -833,6 +866,9 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		if r.Header.Get("X-AgentTeams-Reply-Scope") == "device-v1" {
 			cp.ReplyAttempt = &matrixReplyAttempt{State: "ready"}
 		}
+		if r.Header.Get("X-AgentTeams-Review-Reply") == "matrix-v1" {
+			h.tasks.combineReview(r.Context(), task, &cp, string(result))
+		}
 		if err := h.validateCheckpoint(r.Context(), key, old, &cp); err != nil {
 			writeError(w, 409, err.Error())
 			return
@@ -840,21 +876,17 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		execution.Checkpoint = &cp
 		savedResult = string(result)
 	}
-	// Commit the handoff release with the validated Matrix acknowledgement.
-	// A crash before projection is recovered by the normal notification scan.
-	releaseHandoff := false
-	if cp := execution.Checkpoint; status == "completed" && input.Action == "checkpoint" && cp != nil && cp.Delivery == "delivered" {
-		var receipt taskHandoff
-		var submission string
-		if json.Unmarshal(task["task_handoff"], &receipt) == nil && receipt.AwaitingReply {
-			if json.Unmarshal(task["submission_id"], &submission) != nil || submission == "" || receipt.SubmissionID != submission || !strings.HasPrefix(cp.ReplyEvent, "$") || len(cp.ReplyEvent) < 2 {
-				writeError(w, 409, "handoff requires the current submission and Matrix reply event")
-				return
-			}
-			receipt.AwaitingReply = false
-			task["task_handoff"], _ = json.Marshal(receipt)
-			releaseHandoff = true
+	// Save the publication receipt with the validated reply. The notification
+	// scan can repeat downstream delivery after a crash without rerunning work.
+	var release submissionPublication
+	if cp := execution.Checkpoint; input.Action == "checkpoint" && cp != nil && cp.Delivery == "delivered" &&
+		(previousReply == nil || previousReply.ReplyEvent != cp.ReplyEvent) {
+		release = pendingPublication(task)
+		if release.waiting() && (!strings.HasPrefix(cp.ReplyEvent, "$") || len(cp.ReplyEvent) < 2) {
+			writeError(w, 409, "submission requires a Matrix reply event")
+			return
 		}
+		release.acknowledge(task)
 	}
 	task["execution"], _ = json.Marshal(execution)
 	body, _ := json.Marshal(task)
@@ -871,7 +903,18 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		}
 		return
 	}
-	if releaseHandoff {
+	if input.Action == "claim" && combinedIntent(task, execution.Checkpoint) {
+		latest, current, run, ok := h.tasks.publishCombinedReview(r.Context(), key, execution)
+		if !ok {
+			writeError(w, 503, "combined Matrix reply awaiting outbox confirmation")
+			return
+		}
+		task, execution, body = current, run, latest
+	}
+	if release.notices != nil {
+		h.tasks.flushTaskNotification(r.Context(), key, "submitted")
+	}
+	if release.handoff != nil {
 		var child map[string]any
 		if json.Unmarshal(body, &child) == nil {
 			h.tasks.syncTaskHandoff(r.Context(), key, child)

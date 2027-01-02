@@ -124,7 +124,7 @@ func (h *TaskHandler) submitRecoveryBlocker(ctx context.Context, key string, bod
 		}
 	}
 	canonical, _ := json.Marshal(input)
-	submission, err := recordTaskSubmission(task, team, id, run, input, fmt.Sprintf("%x", sha256.Sum256(canonical)), reportDigest, []string{}, caller)
+	submission, err := recordTaskSubmission(task, team, id, run, input, fmt.Sprintf("%x", sha256.Sum256(canonical)), reportDigest, []string{}, caller, false)
 	if err != nil {
 		return false
 	}

@@ -182,7 +182,10 @@ func (h *TaskHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		caller := authpkg.CallerFromContext(r.Context())
-		submission, err := recordTaskSubmission(task, team, id, execution, input, digest, reportDigest, deliverables, caller)
+		// Managed runs publish their own Matrix reply. Legacy submissions
+		// without checkpoints and reconciler reports have no such callback.
+		nativeReply := coordinationString(task, "task_plan_id") != "" || execution.Checkpoint != nil
+		submission, err := recordTaskSubmission(task, team, id, execution, input, digest, reportDigest, deliverables, caller, nativeReply)
 		if err != nil {
 			writeError(w, 409, err.Error())
 			return
@@ -259,7 +262,7 @@ func validateTaskSubmissionCommit(w http.ResponseWriter, current, next []byte) b
 
 // The execution owner and recovery reconciler use the same immutable
 // candidate identity and transactional notification outbox.
-func recordTaskSubmission(task map[string]any, team, id string, execution taskExecution, input taskSubmitRequest, digest, reportDigest string, deliverables []string, caller *authpkg.CallerIdentity) (taskSubmission, error) {
+func recordTaskSubmission(task map[string]any, team, id string, execution taskExecution, input taskSubmitRequest, digest, reportDigest string, deliverables []string, caller *authpkg.CallerIdentity, nativeReply bool) (taskSubmission, error) {
 	identity, _ := json.Marshal([]any{team, id, execution.Generation, execution.ProcessID, execution.InstanceID, digest})
 	submissionHash := sha256.Sum256(identity)
 	submissionID := hex.EncodeToString(submissionHash[:])
@@ -281,7 +284,10 @@ func recordTaskSubmission(task map[string]any, team, id string, execution taskEx
 	task["submitted_at"] = time.Now().UTC().Format(time.RFC3339Nano)
 
 	event := coordinationEvent{Kind: "task_submitted", TaskID: id, MainTaskID: coordinationString(task, "main_task_id"), SubmissionID: submissionID}
-	task["task_notifications"] = map[string]taskNotificationIntent{"submitted": {Event: event, ActorRole: caller.Role, ActorName: caller.Username, Team: caller.Team, Status: "pending"}}
+	task["task_notifications"] = map[string]taskNotificationIntent{"submitted": {
+		Event: event, ActorRole: caller.Role, ActorName: caller.Username, Team: caller.Team, Status: "pending",
+		AwaitingReply: nativeReply && submission.PendingOperationID == "",
+	}}
 	appendTaskOperationHistory(task, "in_progress", "submitted", "submit_task", authzActor(caller))
 	return submission, nil
 }

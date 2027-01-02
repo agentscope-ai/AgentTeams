@@ -47,7 +47,7 @@ def test_actual_workflow_selection(tmp_path, runtime, architecture, publish, suc
 
 
 @pytest.mark.parametrize("version,count", [
-    ("v1.3.1", 8), ("v1.3.2-RC.1", 10), ("v1.3.2", 10), ("v1.4.0", 10), ("v2.0.0", 10),
+    ("v1.3.1", 9), ("v1.3.2-RC.1", 11), ("v1.3.2", 11), ("v1.4.0", 11), ("v2.0.0", 11),
 ])
 @pytest.mark.parametrize("missing,partial", [
     ("", False), ("qoder", False), ("antigravity", False),
@@ -74,11 +74,11 @@ docker() {
         env={**os.environ, "VERSION": version, "REGISTRY": "registry.test", "REPO": "agentteams",
              "MISSING": missing, "PARTIAL": str(partial), "CALLS": str(calls),
              "GITHUB_OUTPUT": str(tmp_path / "output")})
-    if count == 8 or not missing:
+    if count == 9 or not missing:
         assert result.returncode == 0, result.stderr
         assert len(set(calls.read_text().splitlines())) == count
         output = tmp_path / "output"
-        if count == 10:
+        if count == 11:
             assert output.read_text().strip() == "subscription_images=true"
         else:
             assert not output.exists()

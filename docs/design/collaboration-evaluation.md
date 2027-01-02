@@ -49,3 +49,10 @@ python3 scripts/evaluate_collaboration.py --observations after.jsonl --baseline 
 Each harness/model/case has its own means. Compare matching trials only.
 Deltas are current minus baseline. Negative success or quality changes need review.
 The checked-in baseline contains no live model observations.
+
+Each observation group records `success_by_trial`. When both reports include it,
+`delta.observations` lists the trial IDs that changed from success to failure
+(`pass_to_fail`) and from failure to success (`fail_to_pass`). Check both lists
+even if the mean success rate is unchanged. Empty lists mean no outcomes changed.
+Older baselines lack individual outcomes, so both lists are omitted.
+These lists guide investigation and do not affect protocol regressions or exit status.

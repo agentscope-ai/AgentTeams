@@ -84,7 +84,8 @@ func (h *TaskHandler) listMainTasks(ctx context.Context, prefixes []string, acce
 			}
 		}
 		for id, main := range records {
-			if coordinationString(main, "task_kind") != "main" {
+			history := main["task_kind"] == historicalTaskKind
+			if !history && coordinationString(main, "task_kind") != "main" {
 				continue
 			}
 			add := func(record map[string]any, parent string) {
@@ -114,6 +115,10 @@ func (h *TaskHandler) listMainTasks(ctx context.Context, prefixes []string, acce
 				}
 				if parent == "" {
 					row.Views = taskWorkbenchHints(main)
+					if history {
+						row.LegacyStatus = coordinationString(main, "legacy_status")
+						row.LegacyProjectID = coordinationString(main, "legacy_project_id")
+					}
 				}
 				if watch := persistView(main); parent == "" && watch != nil {
 					row.Status = taskPublicStatus(main)
@@ -127,12 +132,21 @@ func (h *TaskHandler) listMainTasks(ctx context.Context, prefixes []string, acce
 						}
 					}
 				}
+				if parent == "" && row.Status == "in_progress" && h.correctionAwaitingVerification(ctx, team, main, records) {
+					row.Status = "blocked"
+					row.Issue = &executionIssue{Kind: verificationRequired}
+				}
 				if row.CreatedAt == "" {
 					row.CreatedAt = coordinationString(record, "assigned_at")
 				}
 				tasks = append(tasks, row)
 			}
 			add(main, "")
+			// Historic node IDs were project-local. Never join a snapshot
+			// to a live execution that happens to share the same ID.
+			if history {
+				continue
+			}
 			nodes, _ := main["tasks"].([]any)
 			for _, item := range nodes {
 				node, _ := item.(map[string]any)
@@ -162,4 +176,38 @@ func (h *TaskHandler) listMainTasks(ctx context.Context, prefixes []string, acce
 		}
 	}
 	return tasks, nil
+}
+
+// Project a stalled Leader correction without changing the durable plan or
+// the replay fence. A revision alone can be normal work awaiting a decision.
+func (h *TaskHandler) correctionAwaitingVerification(ctx context.Context, team string, main map[string]any, records map[string]map[string]any) bool {
+	nodes, _ := main["tasks"].([]any)
+	stalled := false
+	for _, item := range nodes {
+		node, _ := item.(map[string]any)
+		status := coordinationString(node, "status")
+		if current := coordinationString(records[coordinationString(node, "task_id")], "status"); current != "" {
+			status = current
+		}
+		switch status {
+		case "revision", "blocked":
+			stalled = true
+		case "completed", "cancelled":
+		default:
+			return false
+		}
+	}
+	actor := coordinationString(coordinationMap(main, "task_plan"), "actor_name")
+	if !stalled || actor == "" {
+		return false
+	}
+	id := coordinationString(main, "task_id")
+	key := canonicalNativeLedgerKey([]string{h.namespace, "worker", actor, "task", team, id})
+	raw, err := h.oss.GetObject(ctx, key)
+	var op canonicalNativeOperation
+	if err != nil || json.Unmarshal(raw, &op) != nil || op.Team != team || op.TaskID != id || op.Action != "amend" || op.State != "unknown" || op.CorrectionID == "" {
+		return false
+	}
+	// A lost response can leave an unknown receipt for an already applied change.
+	return coordinationMap(main, "task_plan_amendments")[op.CorrectionID] == nil
 }

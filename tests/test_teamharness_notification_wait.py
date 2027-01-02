@@ -9,14 +9,39 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class ManagerRoomReadinessTests(unittest.TestCase):
+    def test_only_the_configured_joined_manager_is_ready(self):
+        script = """
+            source tests/lib/test-helpers.sh
+            exec_in_agent() { echo '{"ready":true}'; }
+            docker() { printf '%s\\n' "$MEMBERS"; }
+            sleep() { :; }
+            wait_for_manager_agent_ready 1 '!dm:test' test-token
+        """
+        for localpart, member, membership, ready in (
+            ('', '@teami:test', 'join', True),
+            ('manager', '@manager:test', 'join', True),
+            ('manager', '@teami:test', 'join', False),
+            ('', '@teami:test', 'invite', False),
+            ('', '@teami:test-other', 'join', False),
+        ):
+            with self.subTest(localpart=localpart, member=member, membership=membership):
+                members = {'chunk': [{'state_key': member, 'content': {'membership': membership}}]}
+                result = subprocess.run(['bash', '-c', script], cwd=ROOT, capture_output=True,
+                    text=True, env={**os.environ, 'TEST_MANAGER_LOCALPART': localpart,
+                        'TEST_MATRIX_DOMAIN': 'test', 'TEST_CONTROLLER_CONTAINER': 'controller',
+                        'TEST_AGENT_CONTAINER': 'agent', 'MEMBERS': json.dumps(members)})
+                self.assertEqual(result.returncode, 0 if ready else 1, result.stdout + result.stderr)
+
+
 class PublicTaskObservationTests(unittest.TestCase):
-    def call(self, function, payload):
+    def call(self, function, payload, manager="teami"):
         script = (ROOT / 'tests/test-26-qwenpaw-teamharness-plugin-mode.sh').read_text()
         start = script.index('_task_check_succeeded()')
         end = script.index('SOURCE_ROOM=', start)
         return subprocess.run(['bash', '-c', script[start:end] + '\n' + function],
             input=json.dumps(payload), capture_output=True, text=True, env={**os.environ,
-                'TASK_ID': 'main', 'TEST_TEAM': 'team', 'TEST_WORKER': 'worker',
+                'TEST_MANAGER_LOCALPART': manager, 'TASK_ID': 'main', 'TEST_TEAM': 'team', 'TEST_WORKER': 'worker',
                 'TEST_LEADER': 'leader', 'LEADER_MXID': '@leader:test', 'TEST_MATRIX_DOMAIN': 'test', 'MARKER': 'CURRENT',
                 'ARTIFACT_ID': 'a1', 'ARTIFACT_VERSION': 'v1', 'DELIVERABLE_NAME': 'readiness.txt'})
 
@@ -72,10 +97,16 @@ class PublicTaskObservationTests(unittest.TestCase):
 
     def delivery(self):
         return {'chunk': [
-            {'type': 'm.room.message', 'sender': '@manager:test', 'event_id': '$delivery',
+            {'type': 'm.room.message', 'sender': '@teami:test', 'event_id': '$delivery',
                 'content': {'msgtype': 'm.file', 'body': 'Final CURRENT', 'filename': 'readiness.txt',
                     'url': 'mxc://test/media',
                     'org.agentteams.task_artifact': {'artifactId': 'a1', 'version': 'v1'}}}]}
+
+    def test_upgraded_manager_delivery_uses_persisted_id(self):
+        messages = self.delivery()
+        messages['chunk'][0]['sender'] = '@manager:test'
+        self.assertNotEqual(self.call('_delivered_result', messages).returncode, 0)
+        self.assertEqual(self.call('_delivered_result', messages, manager='manager').returncode, 0)
 
     def test_delivery_requires_one_native_file_with_the_report_and_matching_version(self):
         messages = self.delivery()
@@ -93,7 +124,7 @@ class PublicTaskObservationTests(unittest.TestCase):
             if label == 'stale-report': file['content']['body'] = 'OLD'
             if label == 'separate-report':
                 file['content'].update({'body': 'readiness.txt', 'm.relates_to': {'event_id': '$report'}})
-                changed['chunk'].append({'type': 'm.room.message', 'sender': '@manager:test', 'event_id': '$report',
+                changed['chunk'].append({'type': 'm.room.message', 'sender': '@teami:test', 'event_id': '$report',
                     'content': {'msgtype': 'm.text', 'body': 'Final CURRENT'}})
             if label == 'wrong-uri': file['content']['url'] = 'https://example.test/download'
             with self.subTest(label=label):

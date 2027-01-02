@@ -7,8 +7,7 @@ import (
 	"strings"
 )
 
-// LegacyPlan is only for clients that still send an explicit selection.
-// New plans omit the field so the client can discover views from task data.
+// LegacyPlan carries an optional Leader selection. Omission allows client discovery.
 type LegacyPlan struct {
 	Workbenches []string `json:"workbenches"`
 }

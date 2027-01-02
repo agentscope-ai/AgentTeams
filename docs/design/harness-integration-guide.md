@@ -107,7 +107,7 @@ Controller 将模型连接、MCP 和技能的期望状态投影到 Worker 的共
 | 事件 `kind` | 核对关键字段 | 原生框架准备 |
 | --- | --- | --- |
 | `handoff` | 协调事件 ID、当前 Matrix 事件 ID、接收 Leader、公共回执确认的主任务 | 调用阶段 `begin`。只有 `active=true` 才使用返回的 `pending_task_ids` 开启规划，模型使用同一主任务并读取交接正文里的原始需求与注册执行成员 |
-| `task_assigned` | `task_id`、`main_task_id`、`delivery_id`、接收 Worker，已有 Project 时核对 `project_id` | 经公共 `begin` 领取并准备输入。用权威执行身份及目录开启工作。已收到有效准备回执时直接使用 |
+| `task_assigned` | `task_id`、`main_task_id`、`delivery_id`、接收 Worker | 经公共 `begin` 领取并准备输入。用权威执行身份及目录开启工作。已收到有效准备回执时直接使用 |
 | `task_submitted` | `task_id`、`main_task_id`、`submission_id`、接收 Leader | 阶段 `begin` 后经 `get` 取得该候选。限制工具为公共 Task 操作，允许查证并验收或退回 |
 | `main_task_ready` | `main_task_id`、接收 Leader、全部节点已验收 | 阶段 `begin` 后经 `get` 取得已验收结果及文件版本，完成报告后调用 `complete` |
 
@@ -157,7 +157,7 @@ MCP 连接会话与任务、聊天及原生 Agent 会话分别管理。HTTP MCP 
 
 透传公共任务上下文的执行说明。Worker 用原始需求理解上下文，按当前节点的委派范围交付。简单读写优先使用原生文件工具，节点需要运行命令或补丁时由对应工具执行并按其风险策略审批。
 
-基于 `task_native.py` 的 `schema` 和 `task` 接入，复用公共角色 schema 及 CLI 语义。注册时调用 `{"operation":"schema","role":"leader"}` 取得角色 schema。调用工具时传 `operation="task"`、模型参数对象 `arguments` 和框架对象 `context`，后者包含真实 `role`、当前阶段作用域及建单所需的来源绑定。固定工具的身份须关联实际 SDK 注册与受信桥接进程。它使用任务系统已有权限。Shell、其他 MCP 和文件工具依原有权限执行。TaskFlow 已移除。所有任务通过 `task` 执行，不再提供旧工具发现、调用或恢复入口。Project 保留独立的管理能力。更新前先在原版本处理完需要保留的在途工作，历史文件继续保存在原存储中。
+基于 `task_native.py` 的 `schema` 和 `task` 接入，复用公共角色 schema 及 CLI 语义。注册时调用 `{"operation":"schema","role":"leader"}` 取得角色 schema。调用工具时传 `operation="task"`、模型参数对象 `arguments` 和框架对象 `context`，后者包含真实 `role`、当前阶段作用域及建单所需的来源绑定。固定工具的身份须关联实际 SDK 注册与受信桥接进程。它使用任务系统已有权限。Shell、其他 MCP 和文件工具依原有权限执行。任务统一通过 `task` 执行。更新前先在原版本处理完需要保留的在途工作，历史文件继续保存在原存储中。
 
 Worker 和 remote-member 的 TeamHarness MCP 列表仅包含 `health`、`filesync`、`artifact`、`task`。任务通过 `begin` 和 `submit` 执行，普通会话的文件同步不能代替任务提交。使用 `{"operation":"schema","role":"worker","includeInstructions":true}` 返回的 `workerInstructions` 注入执行说明。Python 适配器也可以用 `task_cli.worker_instructions(text)` 投影公共 Task Skill。验收时检查最终发给模型的工具描述和上下文，不得出现 Manager 接单或 Leader 规划、审核、结单指令。
 
@@ -193,7 +193,7 @@ Worker 和 remote-member 的 TeamHarness MCP 列表仅包含 `health`、`filesyn
 
 ### 工作台接入与实时编辑
 
-客户端根据任务和产物识别入口，原生工具回调说明谁在操作哪个文件，任务文件回执说明哪一版内容可供预览。适配器不按小队名、仓库地址、文件后缀或 Harness 名称决定是否上报。
+客户端优先采用 Leader 的选择，缺省时根据任务和产物识别入口，原生工具回调说明谁在操作哪个文件，任务文件回执说明哪一版内容可供预览。适配器不按小队名、仓库地址、文件后缀或 Harness 名称决定是否上报。
 
 | 接入方 | 需实现的能力 | 可降级的部分 |
 | --- | --- | --- |
@@ -203,9 +203,9 @@ Worker 和 remote-member 的 TeamHarness MCP 列表仅包含 `health`、`filesyn
 
 自建 Worker 与内置小队遵循同一要求。安装包必须包含适配器实际调用的公共模块。用正式启动入口验证模型看到的工具参数和可访问的技能脚本，不能只在源码目录导入测试。
 
-#### 客户端识别入口
+#### Leader 选择入口与客户端识别
 
-支持 Leader 的 Harness 传递[公共 Task 工具](../../plugins/teamharness/mcp/common/task_cli.py)的角色 schema。规划时保留节点与概要，不向模型提供工作台选择参数。新任务不传 `workbenches`，也不补空数组。新增视图时在客户端实现识别和展示。旧计划的显式选择仍保留，见[任务房间标准数据流](task-room-data-flow-standard.zh-CN.md#一总体流程)。
+支持 Leader 的 Harness 传递[公共 Task 工具](../../plugins/teamharness/mcp/common/task_cli.py)的角色 schema。仅向 Leader 提供首次规划的可选参数 `workbenches`，与节点一起提交。代码变更或 PR 任务选 `["development"]`。缺省时不补空数组，见[任务房间标准数据流](task-room-data-flow-standard.zh-CN.md#一总体流程)。
 
 创建任务的回执可带 `displayText`，由 Controller 的展示模块生成。原生适配器沿用公共桥接层的终态展示结果，不能将文案或链接当作控制凭证。验证时覆盖无标签计划、多种交付物、旧计划空数组和重试，并核对受理链接能打开对应任务房间。
 
@@ -377,7 +377,7 @@ python3 tests/task-protocol/summarize_runs.py /path/to/evidence/runs --source FU
 
 接入两类 [HITL 协议](runtime-approvals.md)：人工决策、问题确认和选项选择使用 Ask User；工具执行前的授权使用 Tool Approval。Dashboard 和 Mobile Client 按协议读写，不为新 Harness 增加审批命令分支。原生命令、RPC、Future 和 SDK 参数的转换由对应 Adapter 负责。
 
-- **Ask User。** 使用 `org.agentteams.run` 的 `confirmation` 块，提供稳定的 `confirmation_id`、问题及选项、可选截止时间。新请求声明 `reply_format=com.agentteams.answer`。答复使用 `kind=ask_user`，逐题保留 `responses` 的问题 ID、选项 ID 和补充文本。原生能力优先暂停并恢复原 Turn；`request_attention` 等非原生路径先持久化决策，再通过后续 Turn 继续同一工作。
+- **Ask User。** 使用 `org.agentteams.run` 的 `confirmation` 块，提供稳定的 `confirmation_id`、问题及选项、可选截止时间。新请求声明 `reply_format=com.agentteams.answer`。答复使用 `kind=ask_user`，逐题保留 `responses` 的问题 ID、选项 ID 和补充文本。原生能力优先暂停并恢复原 Turn；非原生路径先持久化决策，再通过后续 Turn 继续同一工作。
 - **Tool Approval。** 使用 `org.agentteams.approval`，新请求提供 `context_id` 并声明相同的 `reply_format`。客户端统一回传 `kind=tool_approval`、请求 ID、上下文、目标 Agent 和 `approved/rejected`。Adapter 保留原有权限策略，在执行前完成原生授权。聊天中的自报 `actor`、自然语言“批准”和普通 Ask User 答案都不能授予工具权限。
 - **状态与回执。** 两条链路等待期间统一展示 `waiting_user`，与正常执行、完成和空闲区分。进程仍存活不代表模型仍在推理；发送成功也不代表运行时接受。原生等待器与持久决策分别由其拥有者确认。问题回执使用 `answered/cancelled/expired`，审批回执使用 `approved/rejected/cancelled/expired`。普通问题不应使 Task 进入 blocked；业务审批的可信 Human 门禁保持不变。
 - **非原生等待与恢复。** 持久 Task 标记为 `waiting_user` 后，自动恢复扫描跳过该 Task，新的原生工具调用暂停准入；发起问题的工具仍须写完自己的执行回执。收到可信答复并提交决策后，后续 Turn 从公共任务上下文读取 `human_decisions`，继续同一 Task。
@@ -508,7 +508,7 @@ python3 tests/task-protocol/summarize_runs.py /path/to/evidence/runs --source FU
 
 #### Resume projection
 
-Keep the durable checkpoint in the runtime and Controller. The model's managed Task resume message contains the current Task/team identity, status, completed/remaining business steps when present, and resolved Human decisions. It does not repeat the Task specification, result/report snapshots, operation records or delivery transaction fields. Prepare the current assignment with the common Task tool and read other files on demand. This projection must not erase authoritative recovery evidence or relax unknown-effect fences. Legacy taskflow recovery retains its existing contract.
+Keep the durable checkpoint in the runtime and Controller. The model's managed Task resume message contains the current Task/team identity, status, completed/remaining business steps when present, and resolved Human decisions. It does not repeat the Task specification, result/report snapshots, operation records or delivery transaction fields. Prepare the current assignment with the common Task tool and read other files on demand. This projection must not erase authoritative recovery evidence or relax unknown-effect fences.
 
 Apply the same model projection to nonterminal native Task tool results, including begin: retain the current assignment, exact input/artifact references and real local/output paths, but omit execution checkpoints/generations and upstream file previews. Framework-generated tools: operation hashes are control evidence, not business steps. Keep them in durable runtime storage, not in resume prose. Explicit files_read content and primary/extra receipt identities remain available.
 

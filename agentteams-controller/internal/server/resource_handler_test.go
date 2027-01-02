@@ -309,6 +309,22 @@ func TestCreateTeamRejectsEmptyWorkerRole(t *testing.T) {
 	}
 }
 
+func TestTeamiRejectsSecondManager(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).Build()
+	h := NewResourceHandler(c, "default", nil, "", nil)
+	for _, tc := range []struct {
+		name string
+		want int
+	}{{"default", http.StatusCreated}, {"another", http.StatusConflict}} {
+		body := []byte(`{"name":"` + tc.name + `","model":"qwen-plus"}`)
+		rec := httptest.NewRecorder()
+		h.CreateManager(rec, httptest.NewRequest(http.MethodPost, "/api/v1/managers", bytes.NewReader(body)))
+		if rec.Code != tc.want {
+			t.Fatalf("create %s: got %d, want %d", tc.name, rec.Code, tc.want)
+		}
+	}
+}
+
 func TestCreateManagerPreservesResources(t *testing.T) {
 	scheme := newServerTestScheme(t)
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).Build()

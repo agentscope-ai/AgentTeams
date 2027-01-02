@@ -33,7 +33,7 @@ def _script_without_preflight() -> str:
 
 @unittest.skipUnless(shutil.which("jq"), "jq is required to patch openclaw.json")
 class UpdateManagerModelTest(unittest.TestCase):
-    def switch(self, model, *extra, existing_model=True, runtime="openclaw"):
+    def switch(self, model, *extra, existing_model=True, runtime="openclaw", vision=None):
         """Run the selected standard-config runtime path in a temp HOME."""
         script = _script_without_preflight()
         with tempfile.TemporaryDirectory() as directory:
@@ -62,6 +62,9 @@ class UpdateManagerModelTest(unittest.TestCase):
             env = dict(os.environ)
             env["HOME"] = str(home)
             env["AGENTTEAMS_MANAGER_RUNTIME"] = runtime
+            env.pop("AGENTTEAMS_MODEL_VISION", None)
+            if vision is not None:
+                env["AGENTTEAMS_MODEL_VISION"] = vision
             env.pop("AGENTTEAMS_AI_GATEWAY_URL", None)
             result = subprocess.run(
                 ["bash", "-s", "--", model, *extra],
@@ -117,6 +120,12 @@ class UpdateManagerModelTest(unittest.TestCase):
     def test_reasoning_defaults_to_true(self):
         config, _ = self.switch("my-model")
         self.assertTrue(self.entry(config)["reasoning"])
+
+    def test_custom_model_accepts_images_unless_disabled(self):
+        config, _ = self.switch("my-model")
+        self.assertEqual(self.entry(config)["input"], ["text", "image"])
+        config, _ = self.switch("my-model", vision="false")
+        self.assertEqual(self.entry(config)["input"], ["text"])
 
     def test_existing_model_fields_refresh_from_catalog(self):
         # A model already listed with stale values is brought back in line with

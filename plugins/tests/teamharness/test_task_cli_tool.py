@@ -568,3 +568,14 @@ def test_resolution_receipt_requires_matching_recheck(monkeypatch, status):
     assert not task_canonical.confirmed(args, dict(result, effect="pending"))
     assert not task_canonical.confirmed(args, dict(result, amendment=dict(resolvedBy="recheck")))
     assert not task_canonical.confirmed(args, dict(result, task=dict(id="initial", status="active")))
+
+
+def test_model_guidance_identifies_owners_without_changing_parameters(monkeypatch):
+    tool = load(monkeypatch)
+    for field in ("nodes", "replacementNodes"):
+        node = tool.schema("leader")["inputSchema"]["properties"][field]["items"]
+        assert "Registered Worker" in node["properties"]["assignedTo"]["description"]
+    for role in ("worker", "remote-member"):
+        text = tool.schema(role)["inputSchema"]["properties"]["taskId"]["description"]
+        assert "inputs[].taskId" in text and "artifactId or name" in text
+    assert tool.command({"action":"files_read", "taskId":"up", "name":"数据.txt"})[0]

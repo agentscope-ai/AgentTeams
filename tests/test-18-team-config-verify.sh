@@ -261,7 +261,7 @@ else
     assert_contains "${LEADER_AGENTS}" "agentteams-builtin-start" "Leader AGENTS.md has builtin-start"
     assert_contains "${LEADER_AGENTS}" "agentteams-builtin-end" "Leader AGENTS.md has builtin-end"
     assert_contains "${LEADER_AGENTS}" "agentteams-team-context-start" "Leader has team-context block"
-    assert_contains "${LEADER_AGENTS}" "@manager:" "Leader coordination: upstream is Manager"
+    assert_contains "${LEADER_AGENTS}" "@${TEST_MANAGER_LOCALPART:-teami}:" "Leader coordination: upstream is Manager"
     assert_contains "${LEADER_AGENTS}" "Upstream" "Leader coordination: has Upstream label"
     assert_contains "${LEADER_AGENTS}" "${TEST_TEAM}" "Leader coordination: references team name"
 fi
@@ -289,7 +289,7 @@ else
     assert_contains "${W1_AGENTS}" "agentteams-team-context-start" "Worker 1 has team-context block"
     assert_contains "${W1_AGENTS}" "@${TEST_LEADER}:" "Worker 1 coordinator is Team Leader"
     W1_CTX=$(echo "${W1_AGENTS}" | sed -n '/agentteams-team-context-start/,/agentteams-team-context-end/p')
-    if echo "${W1_CTX}" | grep -q "@manager:"; then
+    if echo "${W1_CTX}" | grep -q "@${TEST_MANAGER_LOCALPART:-teami}:"; then
         log_fail "Worker 1 team-context references Manager (should only reference Leader)"
     else
         log_pass "Worker 1 team-context does NOT reference Manager"
@@ -312,7 +312,7 @@ wait_agent_matrix_allow_contains "manager" ".channels.matrix.groupAllowFrom" "@$
 
 # Leader: should have [Manager, Admin, , ]
 LEADER_GAF=$(read_worker_matrix_allowlist "${TEST_LEADER}")
-if echo "${LEADER_GAF}" | grep -q "@manager:"; then
+if echo "${LEADER_GAF}" | grep -q "@${TEST_MANAGER_LOCALPART:-teami}:"; then
     log_pass "Leader groupAllowFrom includes Manager"
 else
     log_fail "Leader groupAllowFrom missing Manager"
@@ -334,7 +334,7 @@ else
     log_fail "Worker 1 groupAllowFrom missing Leader"
 fi
 
-if echo "${W1_GAF}" | grep -q "@manager:"; then
+if echo "${W1_GAF}" | grep -q "@${TEST_MANAGER_LOCALPART:-teami}:"; then
     log_fail "Worker 1 groupAllowFrom includes Manager (should NOT)"
 else
     log_pass "Worker 1 groupAllowFrom does NOT include Manager"
@@ -362,7 +362,7 @@ else
     log_fail "Worker 2 groupAllowFrom missing Leader"
 fi
 
-if echo "${W2_GAF}" | grep -q "@manager:"; then
+if echo "${W2_GAF}" | grep -q "@${TEST_MANAGER_LOCALPART:-teami}:"; then
     log_fail "Worker 2 groupAllowFrom includes Manager (should NOT)"
 else
     log_pass "Worker 2 groupAllowFrom does NOT include Manager"
@@ -407,22 +407,8 @@ fi
 log_section "Verify Skills by Role"
 
 if [ "${TEST_WORKER_RUNTIME}" = "qwenpaw" ]; then
-    LEADER_SKILLS=$(read_qwenpaw_skills "${TEST_LEADER}")
-    W1_SKILLS=$(read_qwenpaw_skills "${TEST_W1}")
-    for skill in team-coordination task-management; do
-        if echo "${LEADER_SKILLS}" | jq -e --arg skill "${skill}" '.[] | select(.name == $skill and .source == "plugin:teamharness")' >/dev/null 2>&1; then
-            log_pass "Leader has plugin skill ${skill}"
-        else
-            log_fail "Leader missing plugin skill ${skill}"
-        fi
-    done
-    for skill in communication file-sharing mcporter; do
-        if echo "${W1_SKILLS}" | jq -e --arg skill "${skill}" '.[] | select(.name == $skill and .source == "plugin:teamharness")' >/dev/null 2>&1; then
-            log_pass "Worker 1 has plugin skill ${skill}"
-        else
-            log_fail "Worker 1 missing plugin skill ${skill}"
-        fi
-    done
+    assert_qwenpaw_role_skills "${TEST_LEADER}" leader
+    assert_qwenpaw_role_skills "${TEST_W1}" worker
 else
     for skill in team-coordination task-management; do
         LEADER_SKILL=$(exec_in_manager bash -c "mc ls '${STORAGE_PREFIX}/agents/${TEST_LEADER}/skills/${skill}/SKILL.md' >/dev/null 2>&1 && echo yes || echo no")

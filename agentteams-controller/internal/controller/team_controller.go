@@ -38,6 +38,7 @@ const (
 // TeamReconciler reconciles Team resources that reference existing Worker CRs
 // through spec.workerMembers.
 type TeamReconciler struct {
+	ManagerLocalpart string
 	client.Client
 
 	Provisioner         service.WorkerProvisioner
@@ -478,7 +479,7 @@ func (r *TeamReconciler) reconcileTeam(ctx context.Context, t *v1beta1.Team, pat
 	}
 	// 6. Channel authorization
 	if r.ManagerConfig != nil && r.ManagerConfig.Enabled() {
-		managerMatrixID := r.ManagerConfig.MatrixUserID("manager")
+		managerMatrixID := r.ManagerConfig.MatrixUserID(service.ManagerAccount(r.ManagerLocalpart))
 		leaderMatrixID := r.ManagerConfig.MatrixUserID(leaderRuntimeName)
 		if err := r.ManagerConfig.UpdateManagerGroupAllowFrom(leaderMatrixID, true); err != nil {
 			logger.Error(err, "failed to update Manager groupAllowFrom for team leader (non-fatal)")
@@ -882,7 +883,7 @@ func (r *TeamReconciler) detachTeamMember(ctx context.Context, t *v1beta1.Team, 
 		if r.SystemAdminUser != "" {
 			systemAdminID = r.ManagerConfig.MatrixUserID(r.SystemAdminUser)
 		}
-		standaloneAllowFrom := uniqueTeamStrings([]string{r.ManagerConfig.MatrixUserID("manager"), systemAdminID, teamAdminMatrixID(t)})
+		standaloneAllowFrom := uniqueTeamStrings([]string{r.ManagerConfig.MatrixUserID(service.ManagerAccount(r.ManagerLocalpart)), systemAdminID, teamAdminMatrixID(t)})
 		if err := r.Deployer.InjectChannelPolicy(ctx, service.InjectChannelPolicyRequest{
 			WorkerName:     runtimeName,
 			GroupAllowFrom: standaloneAllowFrom,
@@ -921,7 +922,7 @@ func (r *TeamReconciler) detachTeamMember(ctx context.Context, t *v1beta1.Team, 
 	if r.ManagerConfig == nil || !r.ManagerConfig.Enabled() {
 		return nil
 	}
-	managerMatrixID := r.ManagerConfig.MatrixUserID("manager")
+	managerMatrixID := r.ManagerConfig.MatrixUserID(service.ManagerAccount(r.ManagerLocalpart))
 	if w.Status.RoomID != "" {
 		if err := r.Provisioner.InviteToRoom(ctx, w.Status.RoomID, managerMatrixID); err != nil {
 			return fmt.Errorf("restore Manager to Worker %q personal room: %w", w.Name, err)
@@ -945,7 +946,7 @@ func (r *TeamReconciler) teamChannelPolicy(t *v1beta1.Team, members []teamWorker
 	}
 
 	leaderRuntimeName := teamLeaderMember(members, leaderName).runtimeName
-	managerMatrixID := resolve("manager")
+	managerMatrixID := resolve(service.ManagerAccount(r.ManagerLocalpart))
 	coordinatorIDs := teamCoordinatorIDs(t)
 
 	// Always include the system admin so the operator retains visibility.

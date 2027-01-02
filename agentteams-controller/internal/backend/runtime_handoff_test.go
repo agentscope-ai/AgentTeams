@@ -63,6 +63,73 @@ func TestRuntimeHandoffPodNeedsTerminalWorkerAndChildren(t *testing.T) {
 	}
 }
 
+func TestRuntimeHandoffK8sReadinessIsNotTargetFailure(t *testing.T) {
+	now := metav1.Now()
+	for _, tc := range []struct {
+		reason, message string
+	}{
+		{"ContainersNotReady", "containers with unready status: [worker]"},
+		{"ReadinessGatesNotReady", "corresponding condition of pod readiness gate not ready"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{UID: "target", Name: "agentteams-worker-alice", Namespace: "agentteams", Labels: map[string]string{RuntimeHandoffLabel: "op"}},
+				Status: corev1.PodStatus{
+					Phase: corev1.PodRunning,
+					Conditions: []corev1.PodCondition{{
+						Type: corev1.PodReady, Status: corev1.ConditionFalse, Reason: tc.reason, Message: tc.message,
+					}},
+					ContainerStatuses: []corev1.ContainerStatus{{
+						Name: "worker", ContainerID: "containerd://live",
+						State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: now}},
+					}},
+				},
+			}
+			got, err := newTestK8sBackend(pod).Status(t.Context(), "alice")
+			if err != nil || got.Status != StatusStarting || got.Message != tc.message || got.InstanceID == "" || got.TerminatedInstanceID != "" {
+				t.Fatalf("running target must be able to register while waiting for readiness: %+v %v", got, err)
+			}
+			pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}
+			got, err = newTestK8sBackend(pod).Status(t.Context(), "alice")
+			if err != nil || got.Status != StatusFailed || got.RawStatus != "CrashLoopBackOff" || got.InstanceID != "" {
+				t.Fatalf("explicit container failure must take precedence: %+v %v", got, err)
+			}
+		})
+	}
+}
+
+func TestRuntimeHandoffCanReplaceTerminalK8sTarget(t *testing.T) {
+	now := metav1.Now()
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{UID: "target", Name: "agentteams-worker-alice", Namespace: "agentteams", Labels: map[string]string{RuntimeHandoffLabel: "op"}},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{
+			Name: "worker", ContainerID: "containerd://dead",
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{StartedAt: now, FinishedAt: now, ExitCode: 137, Reason: "OOMKilled"}},
+		}}},
+	}
+	b := newTestK8sBackend(pod)
+	got, err := b.Status(t.Context(), "alice")
+	id := "target/containerd://dead/" + now.UTC().Format(time.RFC3339Nano)
+	if err != nil || got.Status != StatusFailed || got.TerminatedInstanceID != id || got.InstanceID != "" {
+		t.Fatalf("terminal start unavailable for retry: %+v %v", got, err)
+	}
+	if stopped, err := b.StopRuntimeInstance(t.Context(), "alice", id); err != nil || !stopped {
+		t.Fatalf("terminal target not recognized: %v %v", stopped, err)
+	}
+	if stopped, err := b.StopRuntimeInstance(t.Context(), "alice", id+"-other"); err == nil || stopped {
+		t.Fatal("unrelated start accepted")
+	}
+	pod.Status.Phase = corev1.PodRunning
+	if terminatedPodInstanceID(pod) != "" {
+		t.Fatal("restartable container reported as terminal")
+	}
+	pod.Status.Phase = corev1.PodFailed
+	pod.Status.ContainerStatuses[0].State.Terminated.Reason = "ContainerStatusUnknown"
+	if terminatedPodInstanceID(pod) != "" {
+		t.Fatal("unknown termination reported as exit")
+	}
+}
+
 func TestRuntimeHandoffLiveDockerStopsToolChildBeforeNameReuse(t *testing.T) {
 	socket, image := os.Getenv("AGENTTEAMS_HANDOFF_TEST_SOCKET"), os.Getenv("AGENTTEAMS_HANDOFF_TEST_IMAGE")
 	if socket == "" || image == "" {

@@ -15,7 +15,7 @@ import sys
 # executable, shell, environment, storage path, recipient or Project routing.
 _ACTIONS = {
     "create": (("leader", "title"), ("spec", "inputId"), {"relatedInputIds": "related-input-id"}),
-    "plan": (("nodes",), ("team", "overview"), {}),
+    "plan": (("nodes",), ("team", "overview", "workbenches"), {}),
     "recover_review": (("submissionId", "eventId"), ("team",), {}),
     "retry_execution": (("team", "main", "generation", "reason"), ("instructions",), {}),
     "request_blocker_review": (("team", "main", "generation", "reason", "reviewToken"), (), {}),
@@ -73,11 +73,14 @@ TASK_SCHEMA = {
             "inputId": {"type": "string", "description": "For create: source input reference supplied by the framework; required when more than one message could be the original request. This is not a room, Project or storage path."},
             "relatedInputIds": {"type": "array", "items": {"type": "string"}, "description": "For create: later corrections or supplements to this same request, in supplied input order; same Human conversation only. Never use this field to merge distinct work requests merely because their text matches. The task system captures their exact bodies automatically."},
             "spec": {"type": "string", "description": "For amend unless renaming, resolving or removing: required full updated requirements of this unfinished execution, preserving all unchanged requirements. For create: only necessary earlier context outside the supplied inputs. Bind supplied corrections with relatedInputIds; never put only their paraphrase here. The task system captures original Human bodies automatically."},
+            "workbenches": {"type": "array", "items": {"type": "string", "enum": ["ppt", "video", "music", "development"]},
+                            "description": "First plan only. Select views by deliverable. Use development for code changes or pull requests. Omit for automatic discovery, [] for none."},
             "overview": {"type": "string", "description": "For plan: concise room message with the task goal, requirements, acceptance criteria, planned responsibilities and final deliverables. Publish once after planning, before assigning the first node. Never repeat the full original request or embed tool/control receipts."},
             "nodes": {"type": "array", "description": "For plan: complete execution DAG; no source routes or execution Task IDs.",
                       "items": {"type": "object", "additionalProperties": False, "required": ["id", "assignedTo", "spec", "dependsOn"],
                                 "properties": {"id": {"type": "string", "description": "Use a short ASCII ID like compute. Put localized names in title."}, "title": {"type": "string"},
-                                               "assignedTo": {"type": "string"}, "spec": {"type": "string", "description": "Only this node responsibility, inputs, outputs and acceptance checks. The original Human request is attached automatically; do not copy it or other nodes into each spec."},
+                                               "assignedTo": {"type": "string", "description": "Registered Worker name. Your own coordination, acceptance and delivery happen outside the execution graph."},
+                                               "spec": {"type": "string", "description": "Only this node responsibility, inputs, outputs and acceptance checks. The original Human request is attached automatically; do not copy it or other nodes into each spec."},
                                                "requireHumanApproval": {"type": "boolean", "description": "Set true on the step producing a candidate for Human approval. Make later work that needs this approval depend on that step. Rework retains existing approval requirements."},
                                                "dependsOn": {"type": "array", "items": {"type": "string"}, "description": "Required on every node. List all upstream local node IDs whose completed outputs this node needs; use [] only for independent work."}}}},
             "summary": {"type": "string", "description": "For submit: actual result and validation summary."},
@@ -93,7 +96,8 @@ TASK_SCHEMA = {
             "team": {"type": "string", "description": "Only when the task system reports an ambiguous task ID."},
             "name": {"type": "string", "description": "For files_put: task-local artifact name, defaulting to the source filename. With artifactId, this is an optional consistency check and must match that artifact."},
             "eventId": {"type": "string", "description": "Exact failed notifications.submitted.eventId from task get."},
-            "artifactId": {"type": "string"}, "version": {"type": "string"},
+            "artifactId": {"type": "string", "description": "For files_read or files_get, select a file by artifactId or name from the same taskId. Use files_list to discover selectors."},
+            "version": {"type": "string", "description": "For a specific revision, copy version from that file reference."},
             "offset": {"type": "integer", "description": "For get: zero-based node offset. Follow nextOffset until absent. For files_read: nonnegative byte offset."},
             "limit": {"type": "integer", "description": "For get: nodes per page (up to 6). For files_read: maximum number of bytes, from 4 to 32768."},
             "source": {"type": "string", "description": "For files_put: file relative to your prepared task output directory, including scratch intermediates. The Controller sets the per-file limit. For capacity checks use GET /api/v1/files/policy and local file sizes. Do not create or publish large dummy test files."},
@@ -116,23 +120,61 @@ TASK_SCHEMA["inputSchema"]["properties"]["replacementNodes"]["items"]["propertie
 }
 
 
+_LEADER_SECTIONS = {
+    "Plan as Leader", "Review as Leader", "Correct an existing Task",
+    "Recover a stalled review as Leader", "Force completion as Leader",
+    "Complete as Leader", "Retry a stalled execution as its Leader",
+}
+
+
+def role_instructions(text: str, role: str) -> str:
+    """Render a stable role contract. Never infer authority from the event or phase."""
+    role = {"team_leader": "leader", "standalone": "worker"}.get(role, role)
+    wanted = {"Read artifacts"}
+    if role in {"worker", "remote-member"}:
+        wanted.add("Execute as Worker")
+    elif role == "manager":
+        wanted.add("Manager intake")
+    elif role == "leader":
+        wanted.update(_LEADER_SECTIONS)
+        wanted.add("Leader intake")
+    else:
+        raise ValueError("unknown Task role")
+    header, *parts = re.split(r"^## ", text, flags=re.MULTILINE)
+    selected = [header]
+    for part in parts:
+        title = part.partition("\n")[0]
+        if title == "Manager intake" and role == "leader":
+            boundary, manager = part.split("### Team routing", 1)
+            _, shared = manager.split("### Input references", 1)
+            part = boundary.replace(title, "Leader intake", 1) + "### Input references" + shared
+            title = "Leader intake"
+        if title in wanted:
+            wanted.remove(title)
+            selected.append("## " + part)
+    if wanted:
+        raise ValueError(f"Task skill is missing {role} sections: {sorted(wanted)}")
+    return "".join(selected).strip()
+
+
 def worker_instructions(text: str) -> str:
-    """Project the installed Task skill without intake or review instructions."""
-    sections = re.split(r"^## ", text, flags=re.MULTILINE)
-    selected = [part for part in sections[1:] if part.splitlines()[0] in {"Execute as Worker", "Read artifacts"}]
-    if len(selected) != 2:
-        raise ValueError("Task skill is missing Worker instructions")
-    return (sections[0].split("# Task Collaboration", 1)[-1] + "".join("## " + part for part in selected)).strip()
+    return role_instructions(text, "worker").split("# Task Collaboration", 1)[-1].strip()
 
 
-def schema(role: str) -> dict:
-    """Present each runtime role's operations; API authorization remains final."""
+def role_actions(role: str) -> tuple[str, ...]:
+    """Share the operation allowlist across schema, MCP and native dispatch."""
     allowed = {
         "manager": {"create", "get", "cancel", "files_list", "files_read", "files_get"},
         "leader": {"persist", "recover_review", "retry_execution", "request_blocker_review", "amend", "rework", "create", "plan", "get", "accept", "reject", "complete", "cancel", "force_finish", "files_list", "files_read", "files_get"},
         "worker": {"begin", "get", "submit", "files_list", "files_read", "files_get", "files_put"},
         "remote-member": {"begin", "get", "submit", "files_list", "files_read", "files_get", "files_put"},
-    }.get(role, set(_ACTIONS))
+    }.get(role, set())
+    return tuple(action for action in _ACTIONS if action in allowed)
+
+
+def schema(role: str) -> dict:
+    """Present each runtime role's operations. API authorization remains final."""
+    allowed = role_actions(role)
     result = copy.deepcopy(TASK_SCHEMA)
     if role == "manager":
         result["description"] = (
@@ -143,29 +185,44 @@ def schema(role: str) -> dict:
         )
     elif role == "leader":
         result["description"] = (
-            "Use request_blocker_review with the current reviewToken to preserve an uncertain interrupted operation for BLOCKED review. Use retry_execution only after confirming the old run stopped and replay is safe. "
-            "In a Task room, enable or update persist on its main taskId only when the Human explicitly requests it. Use follow_up and preserve the original goal and conditions in goal. Never infer permission from monitoring. Use off for an explicit stop or verified goal attainment. Never change the goal from a scheduled turn. "
-            "Use create for authorized work from your registered Team Admin in any non-Task conversation. "
-            "Set leader to your own registered identity. Omit inputId for one input; for multiple inputs select only a current reference. "
-            "Preserve its receipt and wait for the admitted handoff before plan. "
-            "Use force_finish on your main Task only after you diagnose an abnormal state that cannot reasonably be corrected. Include the evidence, unfinished steps and missing outputs in reason. Use the normal final report and optional accepted artifacts. The Task succeeds with a forced completion note. Use complete for verified delivery and cancel for explicit withdrawal. "
-            "When notifications.submitted.status is failed, use recover_review with that execution taskId, submissionId and eventId to restart only the review. When humanApproval is pending, present the candidate and wait for independent approval. Never use force_finish to bypass approval. "
-            "With plan, include the room overview alongside nodes. In the assigned Task room you may supply the first plan if none was saved, review a submitted node by exact submissionId or complete verified work after the notification turn ends. "
-            "To rename your main Task use amend with taskId, title and note only. Use amend on an unfinished execution in your registered Team: use its execution ID, updated spec and note. To add omitted work such as an independent review, use amend with the main Task ID, spec, note and replacementNodes. This is available in ordinary task-room follow-ups and at final acceptance, including after completion. Use acceptedInputIds on each appended node to select accepted execution IDs, [] for none, or omit to inherit all at entry nodes only; the main Task waits for the new steps. Resume a withdrawn Task only on a fresh Human instruction. "
-            "With replacementNodes you can reassign or restructure that node before submission, preserving its history and downstream dependencies. Unverified in-flight effects must be resolved before structural replacement. "
-            "After structural amendment, continue the replacement nodes, not the retired node. For submitted or blocked candidates use reject with their exact submissionId and correction DAG. "
-            "For a reviewed obsolete blocker, use amend on its execution ID with note and either resolvedBy for verified replacement evidence or remove=true when the step is no longer required. Omit spec. Preserve mandatory dependencies and approvals. "
-            "If an accepted result is itself defective, use rework from its Task room, your dedicated Leader inbox or the prepared final acceptance, with the exact execution taskId, submissionId, correction spec and note. The system reruns the affected steps on the saved graph."
+            "Create for your Team Admin outside Task rooms as yourself. Wait for admitted handoff. An existing main Task is already registered. "
+            "Use get to check state, plan once with overview and nodes, amend to rename, revise or append "
+            "replacementNodes (acceptedInputIds selects historical inputs). Review exact submissionId: "
+            "accept verified work, reject with corrections, rework defective accepted results. "
+            "Use recover_review with submissionId and eventId only for failed notification delivery. "
+            "For uncertain effects use request_blocker_review with reviewToken. Use retry_execution only "
+            "after confirming the old run stopped and replay is safe. Wait for pending humanApproval. "
+            "Use persist follow_up only on explicit Human request with original goal, off to stop monitoring "
+            "or after verification. Never change the goal on scheduled checks. Complete verified delivery, "
+            "cancel explicit withdrawals. Reserve force_finish for irrecoverable abnormal states with evidence "
+            "and missing outputs in reason. Never bypass approval."
         )
     properties = result["inputSchema"]["properties"]
+    if role == "leader":
+        team_required = [action for action in allowed if "team" in _ACTIONS[action][0]]
+        properties["team"]["description"] = (
+            "Required for " + ", ".join(team_required) + ". Otherwise supply only to disambiguate a task ID."
+        )
+        properties["action"]["description"] = (
+            "First graph only: plan the execution work. You review and deliver on readiness, outside the graph. Existing plan changes (add, replace or revise steps): amend. "
+            "Ongoing follow-up, monitoring or turning it off: persist. Unknown state: get. "
+            "Defective pending submission: reject. Defect after acceptance (completed step): rework. Failed review notification only: recover_review."
+        )
+        properties["taskId"]["description"] += " For rework, use the affected execution's taskId from the current plan."
+        properties["spec"]["description"] += " For rework, required correction instructions for the accepted execution."
+        properties["note"]["description"] += " For rework, describe the observed defect and evidence."
     if role in {"worker", "remote-member"}:
         result["description"] = (
             "Use the prepared begin receipt or begin your assigned execution once. "
             "Keep inputs read-only. Write outputs under outputDirectory and temporary files under scratchDirectory. "
             "Submit verified results and relative filenames. Report failed checks as REVISION_NEEDED. "
-            "Use files_read for bounded text and files_get for a verified local path."
+            "Use files_read for bounded text and files_get for a verified local path. "
+            "These read published artifacts. Verify local work directly in outputDirectory before submission."
         )
-        properties["taskId"]["description"] = "Public Task ID for this operation."
+        properties["taskId"]["description"] = (
+            "Public Task ID for this operation. Submit under your execution ID. For an upstream file, "
+            "pair its producer's inputs[].taskId with the artifactId or name from that same input's files."
+        )
         properties["report"]["description"] = "Optional detailed submission report."
     fields = {"action", "taskId"}
     for action in allowed:
@@ -174,7 +231,7 @@ def schema(role: str) -> dict:
     if "amend" in allowed:
         fields.update(("resolvedBy","title"))
     result["inputSchema"]["properties"] = {key: value for key, value in properties.items() if key in fields}
-    result["inputSchema"]["properties"]["action"]["enum"] = [action for action in _ACTIONS if action in allowed]
+    result["inputSchema"]["properties"]["action"]["enum"] = list(allowed)
     if "create" not in allowed:
         result["inputSchema"]["required"] = ["action", "taskId"]
     return result
@@ -239,6 +296,8 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
         if field not in arguments:
             continue
         value = arguments[field]
+        if field == "workbenches":
+            continue  # Encoded together with nodes in the plan.
         if field == "optional":
             if not isinstance(value, bool) or (value and arguments.get("kind") != "intermediate"):
                 raise ValueError("optional uploads require kind=intermediate")
@@ -291,7 +350,14 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
                         raise ValueError("replacementNodes must be acyclic")
                     pending = {identity: dependencies - ready for identity, dependencies in pending.items() if identity not in ready}
             if field == "nodes":
-                argv += ["--json", json.dumps({"nodes": value}, ensure_ascii=False)]
+                plan = {"nodes": value}
+                if "workbenches" in arguments:
+                    labels = arguments["workbenches"]
+                    choices = TASK_SCHEMA["inputSchema"]["properties"]["workbenches"]["items"]["enum"]
+                    if not isinstance(labels, list) or any(label not in choices for label in labels):
+                        raise ValueError("workbenches must be an array of " + ", ".join(choices))
+                    plan["workbenches"] = sorted(set(labels))
+                argv += ["--json", json.dumps(plan, ensure_ascii=False)]
             else:
                 argv += ["--replacement-nodes", json.dumps(value, ensure_ascii=False)]
         elif field == "maxTokens":
@@ -325,7 +391,8 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
     if action in {"complete", "force_finish"} and arguments.get("artifacts") == []:
         argv.append("--no-artifacts")
     if action in {"files_read", "files_get"} and not (arguments.get("name") or arguments.get("artifactId")):
-        raise ValueError("name or artifactId required")
+        raise ValueError("name or artifactId required. Copy one from the file entry for this taskId, or use files_list to locate it. "
+                         "For an input, use the upstream taskId with the name from its files.")
     env = os.environ.copy()
     if action == "create":
         source = arguments.get("_nativeSource")
@@ -364,7 +431,7 @@ def retryable_cli_error(message: str) -> bool:
     return bool(re.match(r'^(?:Error: )?(?:Get|Post|Put|Patch|Delete|Head) "https?://[^"\n]+": ', first))
 
 
-def _run(arguments: dict, *, run_id=None) -> dict:
+def _run(arguments: dict, *, run_id=None, preview=False) -> dict:
     failure_effect = "none"
     try:
         argv, env = command(arguments)
@@ -385,6 +452,8 @@ def _run(arguments: dict, *, run_id=None) -> dict:
             failure_effect = "unknown"
         transfers = arguments['action'] in {'files_put', 'files_get', 'begin'} or arguments.get('files')
         timeout = 900 if transfers else 120
+        if preview and arguments["action"] == "files_read":
+            timeout = 2
         if arguments["action"] == "files_put" and arguments.get("optional") is True:
             timeout = 10
         process = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
@@ -402,6 +471,11 @@ def _run(arguments: dict, *, run_id=None) -> dict:
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         return {"ok": False, "error": "task_operation_unavailable", "message": str(error)[:2048],
                 "retryable": isinstance(error, subprocess.TimeoutExpired), "effect": failure_effect}
+
+
+def preview_text(arguments: dict) -> dict:
+    """Optional, read-only materialization for an already authorized Task view."""
+    return _run({**arguments, "action": "files_read"}, preview=True)
 
 
 def _validate_mutation(arguments: dict) -> None:

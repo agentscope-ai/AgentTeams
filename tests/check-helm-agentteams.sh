@@ -23,12 +23,104 @@ helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" > "${render}"
 grep -q 'name: agentteams-controller' "${render}"
 grep -q 'app.kubernetes.io/name: agentteams' "${render}"
 
+if grep -q 'pod-template.yaml:' "${render}"; then
+    echo "Unexpected default agent Pod template" >&2
+    exit 1
+fi
+helm template prod "${CHART}" "${COMMON_ARGS[@]}" --namespace agentteams-system \
+    --show-only templates/controller/agent-pod-template.yaml -f - > "${upg_render}" <<'YAML'
+agent:
+  podTemplate:
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      volumes:
+        - name: settings
+          configMap:
+            name: agent-settings
+      containers:
+        - name: worker
+          volumeMounts:
+            - name: settings
+              mountPath: /etc/agent-settings
+              readOnly: true
+YAML
+grep -q '^  name: prod-agentteams-controller$' "${upg_render}"
+grep -q '^  namespace: agentteams-system$' "${upg_render}"
+grep -q '^  pod-template.yaml: |' "${upg_render}"
+grep -q 'kubernetes.io/arch: arm64' "${upg_render}"
+grep -q 'name: agent-settings' "${upg_render}"
+grep -q 'mountPath: /etc/agent-settings' "${upg_render}"
+helm template prod "${CHART}" "${COMMON_ARGS[@]}" \
+    --show-only templates/controller/agent-pod-template.yaml \
+    --set-string 'agent.podTemplate.spec.nodeSelector.kubernetes\.io/arch=arm64' > "${upg_render}"
+grep -Fq 'kubernetes.io/arch: arm64' "${upg_render}"
+for selector in '.kubernetes.io/arch=arm64' '.zone[0]=west' '=arm64'; do
+    if helm template prod "${CHART}" "${COMMON_ARGS[@]}" \
+        --set-string "agent.podTemplate.spec.nodeSelector${selector}" > /dev/null 2> "${drift_err}"; then
+        echo "Accepted a malformed node selector: ${selector}" >&2
+        exit 1
+    fi
+    grep -Fq 'agent.podTemplate.spec.nodeSelector' "${drift_err}"
+done
+echo "PASS: CLI architecture selectors preserve literal dots and reject nested values"
+if helm template prod "${CHART}" "${COMMON_ARGS[@]}" --set agent.podTemplate.kind=Pod > /dev/null 2> "${drift_err}"; then
+    echo "Accepted a Pod instead of an agent PodTemplateSpec" >&2
+    exit 1
+fi
+grep -q 'agent.podTemplate' "${drift_err}"
+echo "PASS: opt-in agent Pod template supports scheduling and ConfigMap mounts"
+
 helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" \
-    --set higress.higress-console.pluginServer.imageRegistry=harbor.example.internal \
+    --set higress.higress-console.pluginServer.imageRegistry=harbor.example.internal:5443 \
     --set higress.higress-console.pluginServer.imageNamespace=mirror-plugins > "${upg_render}"
-grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_REGISTRY' "${upg_render}" | grep -q 'value: "harbor.example.internal"'
+grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_REGISTRY' "${upg_render}" | grep -q 'value: "harbor.example.internal:5443"'
 grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_NAMESPACE' "${upg_render}" | grep -q 'value: "mirror-plugins"'
 echo "PASS: Higress Console receives the offline Wasm registry and namespace"
+
+if grep -q 'name: HIGRESS_ADMIN_WASM_PLUGIN_CUSTOM_IMAGE_URL_PATTERN' "${upg_render}"; then
+    echo "Disabled plugin server overrides the configured OCI registry" >&2
+    exit 1
+fi
+helm template prod "${CHART}" "${COMMON_ARGS[@]}" --namespace agentteams-system \
+    --set higress.global.enablePluginServer=true > "${upg_render}"
+grep -A2 '^  name: higress-plugin-server$' "${upg_render}" | grep -q 'namespace: agentteams-system'
+grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_CUSTOM_IMAGE_URL_PATTERN' "${upg_render}" | \
+    grep -Fq 'value: "http://higress-plugin-server/plugins/${name}/${version}/plugin.wasm"'
+helm template prod "${CHART}" "${COMMON_ARGS[@]}" --namespace agentteams-system \
+    --set higress.global.enablePluginServer=true \
+    --set higress.higress-console.pluginServer.imageNamespace=unused/ \
+    --set-string 'higress.higress-console.pluginServer.urlPattern=http://mirror.internal:8081/${name}/${version}/plugin.wasm' > "${upg_render}"
+grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_CUSTOM_IMAGE_URL_PATTERN' "${upg_render}" | \
+    grep -Fq 'value: "http://mirror.internal:8081/${name}/${version}/plugin.wasm"'
+echo "PASS: bundled Higress plugin server uses the release namespace and respects URL overrides"
+
+for setting in \
+    higress.higress-console.pluginServer.imageRegistry=oci://harbor.example.internal:5443 \
+    higress.higress-console.pluginServer.imageRegistry=https://harbor.example.internal:5443 \
+    higress.higress-console.pluginServer.imageRegistry=harbor.example.internal:5443/ \
+    higress.higress-console.pluginServer.imageNamespace=/plugins \
+    higress.higress-console.pluginServer.imageNamespace=mirror//plugins \
+    higress.higress-console.podEnvs.HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_REGISTRY=oci://mirror.local:5443 \
+    higress.higress-console.podEnvs.HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_NAMESPACE=plugins/ \
+    higress.global.hub=https://mirror.local \
+    higress.global.pluginNamespace=plugins/; do
+    if helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" \
+        --set-string "${setting}" \
+        > /dev/null 2> "${drift_err}"; then
+        echo "Accepted invalid Wasm plugin setting ${setting}" >&2
+        exit 1
+    fi
+    grep -Fq "${setting%%=*}" "${drift_err}"
+done
+helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" \
+    --set higress.higress-console.pluginServer.imageRegistry=oci://unused.local \
+    --set higress.higress-console.podEnvs.HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_REGISTRY=mirror.local:5443 \
+    --set higress.global.pluginNamespace=unused/ \
+    --set higress.higress-console.pluginServer.imageNamespace=team/plugins > "${upg_render}"
+grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_REGISTRY' "${upg_render}" | grep -q 'value: "mirror.local:5443"'
+grep -A1 'name: HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_NAMESPACE' "${upg_render}" | grep -q 'value: "team/plugins"'
+echo "PASS: Higress Console validates effective OCI paths and respects plugin overrides"
 
 if grep -qF AGENTTEAMS_K8S_CODEX_ "${render}"; then exit 1; fi
 helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" --set controller.codexAppArmorProfile=agentteams-bwrap --set controller.codexSeccompProfile=profiles/codex.json > "${upg_render}"

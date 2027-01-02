@@ -187,47 +187,18 @@ QwenPaw Manager 在 `/root/manager-workspace` 运行，使用共享 Manager 提�
 
 Skills 是面向 Agent 的 **Markdown**（`SKILL.md`），可带可选的 `scripts/` 和 `references/`，从工作区或镜像路径加载。
 
-### Manager skills（16）
+### Manager skills
 
-**`manager/agent/skills/`** 下每个顶层目录是一个 skill：
-
-1. `channel-management`
-2. `file-sync-management`
-3. `git-delegation-management`
-4. `agentteams-find-worker`
-5. `human-management`
-6. `matrix-server-management`
-7. `mcporter`
-8. `mcp-server-management`
-9. `model-switch`
-10. `project-management`
-11. `service-publishing`
-12. `task-coordination`
-13. `task-management`
-14. `team-management`
-15. `worker-management`
-16. `worker-model-switch`
-
-这些 skills 被 **OpenClaw** 和 **QwenPaw** Manager 共享。QwenPaw 专用 prompt overrides 位于 `manager/agent/copaw-manager-agent/`，但 skills 保持通用。
+Manager 从 `manager/agent/skills/` 加载内置技能。TeamHarness 按 `plugins/teamharness/plugin.yaml` 中的角色提供共享技能，Manager 通过 `task-management` 委派和查询任务，通过 `task-diagnosis` 核查执行证据。
 
 ### Worker skills
 
-- **按 runtime 内置**：**`manager/agent/worker-agent/`**（OpenClaw）、**`copaw-worker-agent/`** 和 **`hermes-worker-agent/`** 下的模板包含一组小型 **core** skills，例如 **file-sync**、**mcporter**、**find-skills**、**project-participation**、**task-progress**，在 worker provision 时物化到每个 worker workspace。DeepSeek Harness adapter 会根据 `plugins/teamharness/plugin.yaml`，把当前角色允许的 Skill 子集物化到 DSH profile。
+- Worker 按角色加载 `task-management` 的执行部分、通信与文件共享技能，使用 `begin` 领取任务，通过 `submit` 提交结果。
 - **按需分发**：**`manager/agent/worker-skills/`**（例如 **github-operations**、**git-delegation**）中的包，由管理员通过对话让 Manager 安装给指定 Worker；Manager 会先校验和上传 Skill，再将其加入 `spec.skills`。
 
 ### Team Leader skills
 
-**`manager/agent/team-leader-agent/skills/`** 下包含：
-
-- `communication`
-- `file-sharing`
-- `mcporter`
-- `organization`
-- `project-management`
-- `task-management`
-- `team-coordination`
-
-旧的兼容别名 `team-project-management`、`team-task-coordination` 和 `team-task-management` 已从内置模板中移除。已经复制这些 skills 的既有 Team Leader 工作区不会被原地修改；新建和升级后的工作区应使用 canonical 的 `project-management`、`task-management` 和 `team-coordination`。
+Leader 使用 `team-coordination`、`roomflow` 和 `task-management` 规划、验收和交付。持续目标沿用原主任务，参见[任务查询与升级](../usage/task-api.md)。
 
 ---
 

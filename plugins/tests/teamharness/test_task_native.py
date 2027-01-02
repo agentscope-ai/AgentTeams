@@ -660,7 +660,7 @@ def test_task_room_context_reads_current_task_and_owned_execution_without_chat(b
         return {"taskId": "main", "teamId": "alpha", "executionTaskId": "leaf"}
     def call(arguments):
         calls.append(arguments)
-        task = {"id": arguments["taskId"], "roomId": "!task:test", "spec": "current requirement", "status": "in_progress",
+        task = {"id": arguments["taskId"], "roomId": "!task:test", "team": "alpha", "spec": "current requirement", "status": "in_progress",
                 "kind": "execution" if arguments["taskId"] == "leaf" else "main", "mainTaskId": "main",
                 "assignmentId": "dispatch", "assignedTo": "canonical-worker"}
         return {"task": task, **({"taskDirectory": "/shared/tasks/leaf", "outputDirectory": "/shared/tasks/leaf/workspace",
@@ -670,6 +670,11 @@ def test_task_room_context_reads_current_task_and_owned_execution_without_chat(b
     assert result["context"]["mainTask"]["id"] == "main"
     assert result["context"]["task"]["id"] == "leaf"
     assert result["context"]["currentExecution"]["id"] == "leaf"
+    public = bridge.invoke({"operation": "model_context", "context": result["context"]})
+    assert public["currentExecution"]["id"] == "leaf"
+    assert "spec" not in public["currentExecution"]
+    assert public["task"]["spec"] == public["mainTask"]["spec"] == "current requirement"
+    assert result["context"]["currentExecution"]["spec"] == "current requirement"
     assert result["context"]["outputDirectory"] == "/shared/tasks/leaf/workspace"
     assert result["execution"] == "leaf"
     # This public bridge result is passed to native runtimes as JSON, just
@@ -699,7 +704,8 @@ def test_personal_room_does_not_invent_a_task_and_foreign_task_room_is_rejected(
                       call=lambda args: {"task": {"id": "main", "roomId": "!foreign:test"}})
 
 
-def test_main_get_pages_match_prepared_context_and_keep_references(bridge):
+@pytest.mark.parametrize("grouped", [False, True])
+def test_main_get_pages_match_prepared_context_and_keep_references(bridge, grouped):
     nodes = [{"id": str(i), "taskId": f"exec-{i}", "status": "completed",
               "spec": "repeated instructions"} for i in range(7)]
     accepted = [{"id": node["taskId"], "submissionId": "s" + node["id"], "resultStatus": "SUCCESS",
@@ -712,9 +718,17 @@ def test_main_get_pages_match_prepared_context_and_keep_references(bridge):
 
     def get(**page):
         calls = []
-        response = bridge.invoke({"operation": "task", "context": {"role": "leader"},
-                                  "arguments": {"action": "get", "taskId": "main", **page}},
-                                 call=lambda args: calls.append(args) or snapshot)
+        payload = {"operation": "task", "context": {"role": "leader"},
+                   "arguments": {"taskId": "main", **page}}
+        if grouped:
+            views = bridge.invoke({"operation": "schema", "role": "leader", "includeFunctionViews": True})
+            status = next(view["function"] for view in views["functionViews"]
+                          if view["function"]["name"] == "task_status")
+            assert payload["arguments"].keys() <= status["parameters"]["properties"].keys()
+            payload["functionName"] = status["name"]
+        else:
+            payload["arguments"]["action"] = "get"
+        response = bridge.invoke(payload, call=lambda args: calls.append(args) or snapshot)
         assert calls == [{"action": "get", "taskId": "main"}]
         assert bridge.model_result(response) == response["result"]
         assert response["result"]["version"] == "v1"
@@ -941,3 +955,122 @@ def test_worker_context_only_contains_execution_and_artifact_guidance(bridge, ro
         assert section not in instructions
     assert not any(term in json.dumps(schema) for term in ("force_finish", "replacementNodes", "Manager/Leader", "taskflow"))
     assert schema == bridge.invoke({"operation": "schema", "role": role})
+
+
+@pytest.mark.parametrize("role", ["leader", "team_leader", "manager"])
+def test_intake_projection_keeps_role_actions_and_hides_other_duties(bridge, role):
+    payload = {"operation": "schema", "role": role}
+    schema = bridge.invoke(dict(payload, includeInstructions=True))
+    contract = schema.pop("roleInstructions")
+    assert schema == bridge.invoke(payload)
+    assert "## Execute as Worker" not in contract
+    assert "### Input references" in contract and "## Read artifacts" in contract
+    assert ("### Team routing" in contract) == (role == "manager")
+    for section in ("Plan", "Review", "Complete"):
+        assert (f"## {section} as Leader" in contract) == (role != "manager")
+
+
+def test_grouped_registration_keeps_the_canonical_role_and_command(bridge):
+    schema = {"operation": "schema", "role": "leader"}
+    assert "functionViews" not in bridge.invoke(schema)
+    for role in ("worker", "manager"):
+        assert "functionViews" not in bridge.invoke(dict(schema, role=role, includeFunctionViews=True))
+    views = bridge.invoke(dict(schema, includeFunctionViews=True))["functionViews"]
+    assert len(views) == 8
+    calls = []
+    def run(args):
+        calls.append(args)
+        return {"task": {"id": "main"}}
+    payload = {"operation": "task", "context": {"role": "leader"}, "arguments": {"taskId": "main"}}
+    bridge.invoke(dict(payload, functionName="task_status"), call=run)
+    bridge.invoke(dict(payload, arguments={"taskId": "main", "action": "get"}), call=run)
+    assert len(calls) == 2 and calls[0] == calls[1]
+    for change in ({"functionName": "task_status", "context": {"role": "worker"}},
+                   {"functionName": "task_files", "arguments": {"taskId": "main", "action": "cancel"}},
+                   {"functionName": "task_review", "arguments": {"action": "submit"}},
+                   {"functionName": "task_status", "arguments": {"_nativeSource": {}}}):
+        with pytest.raises(bridge.NativeTaskValidationError):
+            bridge.invoke(dict(payload, **change), call=run)
+    assert len(calls) == 2
+
+
+def test_all_grouped_leader_calls_build_the_same_cli_invocation(bridge, monkeypatch):
+    """Cover the full public partition including arguments bound by the native receipt."""
+    import task_groups
+
+    monkeypatch.setattr(bridge.task_cli.shutil, "which", lambda _: "agt")
+    source = bridge.receipts.creation_sources(dict(event_id="$request", room_id="!team:test",
+                                                   sender_id="@human:test"))
+    review = dict(review=["work", "submission"])
+    node = dict(id="audit", assignedTo="worker", spec="verify total", dependsOn=[])
+    accepted = dict(mainTaskId="main", id="work", submissionId="submission", status="completed")
+    ready = dict(completion="main", context=dict(acceptedResults=[accepted]))
+    recovery = dict(taskId="work", team="alpha", main="main", generation="4", reason="interrupted")
+    examples = {
+        "create": (dict(sources=source), dict(leader="lead", title="Quarterly audit")),
+        "get": ({}, dict(taskId="main", offset=0, limit=3)),
+        "plan": (dict(planning=["main"]), dict(taskId="main", nodes=[node], overview="Verify accounts")),
+        "amend": ({}, dict(taskId="main", spec="add audit", note="new scope", replacementNodes=[node])),
+        "accept": (review, dict(taskId="work", note="total verified")),
+        "reject": (review, dict(taskId="work", note="wrong total", replacementSpec="fix the total",
+                                replacementNodes=[node])),
+        "rework": (ready, dict(taskId="work", submissionId="submission", spec="revise", note="missing item")),
+        "recover_review": ({}, dict(taskId="work", submissionId="submission", eventId="failed")),
+        "request_blocker_review": ({}, dict(recovery, reviewToken="current")),
+        "retry_execution": ({}, dict(recovery, instructions="use verified inputs")),
+        "persist": (dict(persistTurn=dict(taskId="main", generation="watch")), dict(taskId="main", mode="off")),
+        "files_list": ({}, dict(taskId="work")),
+        "files_read": ({}, dict(taskId="work", artifactId="file", version="v1", offset=0, limit=512)),
+        "files_get": ({}, dict(taskId="work", name="result.csv")),
+        "complete": (ready, dict(taskId="main", report="verified", artifacts=[])),
+        "cancel": ({}, dict(taskId="main", reason="withdrawn")),
+        "force_finish": ({}, dict(taskId="main", reason="unrecoverable", report="incomplete")),
+    }
+    assert set(examples) == set(bridge.task_cli.role_actions("leader"))
+
+    class Captured(Exception):
+        pass
+
+    def capture(arguments):
+        argv, env = bridge.task_cli.command(arguments)
+        raise Captured(argv, {k: v for k, v in env.items() if k.startswith("AGENTTEAMS_ORIGIN_")})
+
+    for name, (actions, _) in task_groups.GROUPS.items():
+        for action in actions:
+            context, fields = examples[action]
+            args = dict(fields, action=action)
+            request = dict(operation="task", context=dict(context, role="leader"), arguments=args)
+            with pytest.raises(Captured) as single:
+                bridge.invoke(request, call=capture)
+            with pytest.raises(Captured) as grouped:
+                bridge.invoke(dict(request, functionName=name, arguments=fields if len(actions) == 1 else args),
+                              call=capture)
+            assert single.value.args == grouped.value.args, action
+
+
+def test_ready_event_uses_optional_short_read_without_changing_explicit_tool(bridge, monkeypatch):
+    import hashlib
+
+    digest = hashlib.sha256(b"approved").hexdigest()
+    file = dict(name="check.txt", kind="output", size=8, artifactId="art", sha256=digest, version=digest)
+    child = dict(id="step", kind="execution", mainTaskId="main", status="completed", submissionId="s",
+                 candidate=dict(id="s", artifacts=[file]), resultStatus="SUCCESS",
+                 handoff=dict(actorRole="worker", actorName="editor", submissionId="s"))
+    task = dict(id="main", kind="main", status="in_progress", nodes=[dict(taskId="step", status="completed")],
+                acceptedResults=[child])
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs["timeout"]))
+        result = (dict(task=task) if "get" in argv else
+                  dict(taskId="step", name=file["name"], version=digest, text="approved", truncated=False))
+        return subprocess.CompletedProcess(argv, 0, json.dumps(result), "")
+
+    monkeypatch.setattr(bridge.task_cli.shutil, "which", lambda _: "/bin/agt")
+    monkeypatch.setattr(bridge.task_cli.subprocess, "run", run)
+    prepared = bridge.invoke(dict(operation="prepare_event", event=dict(kind="main_task_ready", main_task_id="main")))
+    assert "approved" in bridge.task_context.prepared_text(prepared)
+    assert calls[1][0][:5] == ["/bin/agt", "task", "files", "read", "step"]
+    assert "--artifact" in calls[1][0] and digest in calls[1][0]
+    bridge.task_cli.run(dict(action="files_read", taskId="step", artifactId="art"))
+    assert [timeout for _, timeout in calls] == [120, 2, 120]

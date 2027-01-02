@@ -217,7 +217,7 @@ func (h *TaskRoomArchiveHandler) Mutate(action string) http.HandlerFunc {
 				return
 			}
 			if err == nil {
-				err = clearTaskRoomDirectories(r.Context(), h.deps.OSS, dirs)
+				err = clearTaskRoomDirectories(r.Context(), h.deps.OSS, append(dirs, "control/room-files/"+roomScope(r.PathValue("roomId"))+"/"))
 			}
 			if err != nil {
 				httputil.WriteError(w, http.StatusServiceUnavailable, "task files could not be fully removed; retry while the room is archived")

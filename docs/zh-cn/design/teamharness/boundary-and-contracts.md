@@ -9,8 +9,8 @@ TeamHarness v0.1 是运行时无关的团队协作基座。它打包了稳定的
 TeamHarness 拥有：
 
 - 稳定的团队协作提示词与角色提示词。
-- 用于组织、通信、共享文件、项目、任务委派与任务执行的团队协作技能。
-- 用于团队消息、共享文件、项目流、任务流与插件健康的显式 MCP 工具。
+- 用于组织、通信、共享文件、任务委派与验收的团队协作技能。
+- 用于团队消息、共享文件、产物、任务、房间管理与插件健康的显式 MCP 工具。
 - Core 提供共享 Task 协议和资源，托管 QwenPaw 镜像打包 QwenPaw Harness 适配器。
 
 TeamHarness 不拥有：
@@ -64,15 +64,17 @@ TeamHarness 插件包到 AgentSpec 包：
 - `prompts/manager/TOOLS.md`
 - `prompts/manager/HEARTBEAT.md`
 
-技能：
+技能由 `plugins/teamharness/plugin.yaml` 的角色清单决定。运行时按角色加载 `task-management`，任务状态和回执随事件传入。
 
-- Agent 技能：`mcporter`、`find-skills`。
-- 团队技能：`organization`、`communication`、`file-sharing`、`team-coordination`、`project-management`、`task-delegation`、`task-execution`。
+- Manager 专用技能为 `resource-management` 和 `gateway-management`。
+- Agent 技能包括 `mcporter`、`find-skills` 和面向 Manager、Leader 的 `task-diagnosis`。
+- 团队技能包括 `communication`、`file-sharing`、`repository-changes`、`task-management`，以及 Leader 专用的 `team-coordination`、`roomflow`。
 
-MCP 工具：
+MCP 工具按角色开放。完整清单如下。
 
 - `health`
 - `message`
+- `roomflow`
 - `filesync`
-- `projectflow`
-- `taskflow`
+- `artifact`
+- `task`

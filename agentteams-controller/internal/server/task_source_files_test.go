@@ -322,3 +322,34 @@ func TestTaskSourceFileSelectedBatch(t *testing.T) {
 		})
 	}
 }
+
+func TestRoomAttachmentTaskInput(t *testing.T) {
+	for _, tc := range []struct {
+		scope, joined string
+		status        int
+	}{{"!source:test", "!source:test", 201}, {"!other:test", "!source:test", 400}, {"!source:test", "!other:test", 403}} {
+		h, store := taskCreateFixture(t)
+		ref := roomScope(tc.scope) + "/" + strings.Repeat("a", 32)
+		if err := store.PutObject(t.Context(), "control/room-files/"+ref, []byte("report")); err != nil {
+			t.Fatal(err)
+		}
+		taskCreateSourceServer(t, h, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/joined_rooms") {
+				json.NewEncoder(w).Encode(map[string]any{"joined_rooms": []string{tc.joined}})
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"event_id": "$deck", "room_id": "!source:test", "sender": "@human:test", "type": "m.room.message", "content": map[string]any{"msgtype": "m.text", "body": "read", "com.agentteams.room_file": map[string]string{"name": "report.txt", "ref": ref}}})
+		})
+		w := callTaskCreate(h, &authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "default"}, "$deck", `{"leader":"lead-cr","title":"PPT"}`)
+		if w.Code != tc.status {
+			t.Fatalf("got %d expected %d %.150s", w.Code, tc.status, w.Body.String())
+		}
+		if tc.status == 201 {
+			id := sourceMainTaskID("default", "alpha", "lead-cr", "$deck")
+			keys, err := store.ListObjects(t.Context(), "shared/tasks/"+id+"/source-input/")
+			if err != nil || len(keys) != 1 {
+				t.Fatalf("input missing %v %v", keys, err)
+			}
+		}
+	}
+}

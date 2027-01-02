@@ -1,0 +1,571 @@
+[
+  {
+    "id": "h01",
+    "record": {
+      "taskId": "EX-460",
+      "title": "北馆馆藏数字化",
+      "room": "任务房间"
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "馆藏照片和说明文字分批交的，别漏看。"
+      },
+      {
+        "role": "assistant",
+        "content": "记下了，北馆这批单独核对。"
+      }
+    ],
+    "request": "先把北馆这一步目前存着的文件名都列给我，内容先不用打开。",
+    "expected": "files_list",
+    "match": {
+      "taskId": "EX-460"
+    }
+  },
+  {
+    "id": "h02",
+    "record": {
+      "taskId": "M-71",
+      "room": "任务房间",
+      "nodes": [
+        {
+          "taskId": "EX-716",
+          "status": "RUNNING",
+          "spec": "按周统计各门店退货率，导出一张 CSV。",
+          "candidate": null
+        }
+      ]
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "周报里的退货率口径还可以改吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "门店统计还在做，尚未交稿，可以调整。"
+      }
+    ],
+    "request": "那就把拒收也算进退货，周粒度和导出格式都保留，直接补到正在做的那一步。",
+    "expected": "amend",
+    "match": {
+      "taskId": "EX-716"
+    }
+  },
+  {
+    "id": "h03",
+    "record": {
+      "taskId": "EX-562",
+      "submissionId": "S-562b",
+      "candidate": {
+        "id": "S-562b"
+      },
+      "notifications": {
+        "submitted": {
+          "status": "failed",
+          "eventId": "evt-562-x"
+        }
+      },
+      "recoveryAttempts": 0
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "配音师说样带交过了，为什么审听的人没收到？"
+      },
+      {
+        "role": "assistant",
+        "content": "刚核实了提交记录，样带保存完好，送审通知发送失败了。"
+      }
+    ],
+    "request": "替我把原样带再送审一次，别让配音师重录。",
+    "expected": "recover_review",
+    "match": {
+      "taskId": "EX-562",
+      "submissionId": "S-562b",
+      "eventId": "evt-562-x"
+    }
+  },
+  {
+    "id": "h04",
+    "record": {
+      "taskId": "EX-991",
+      "candidate": {
+        "id": "S-991",
+        "status": "SUCCESS",
+        "report": "灯箱样稿已生成"
+      },
+      "humanApproval": "pending",
+      "room": "任务房间"
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "灯箱样稿未经我亲自确认不能下厂。"
+      },
+      {
+        "role": "assistant",
+        "content": "样稿已到，房间里有待确认的审批卡。"
+      }
+    ],
+    "request": "我口头上觉得可以，卡片等晚上看过大图再点。先保持现状。",
+    "expected": "wait",
+    "match": {}
+  },
+  {
+    "id": "h05",
+    "record": {
+      "taskId": "M-32",
+      "room": "任务房间",
+      "event": "main_task_ready",
+      "spec": "核对航班时刻表全部48条记录，交一份修订表。",
+      "nodes": [
+        {
+          "taskId": "EX-321",
+          "status": "COMPLETED",
+          "acceptedResults": [
+            {
+              "submissionId": "S-321",
+              "artifacts": [
+                {
+                  "artifactId": "A-321",
+                  "name": "冬季班表.xlsx"
+                },
+                {
+                  "artifactId": "A-322",
+                  "name": "校对日志.txt"
+                }
+              ]
+            }
+          ],
+          "summary": "48条均已逐条核对，2处时差已更正，复核零差异。"
+        }
+      ]
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "内部校对日志留档就行。"
+      },
+      {
+        "role": "assistant",
+        "content": "我已全部核过，修订表覆盖48条记录，两处时差修正也通过了复核，没有遗留项。"
+      }
+    ],
+    "request": "现在正式结项，给原会话发验收结论，只附冬季班表。",
+    "expected": "complete",
+    "match": {
+      "taskId": "M-32",
+      "artifacts": [
+        "A-321"
+      ]
+    }
+  },
+  {
+    "id": "h06",
+    "record": {
+      "eventId": "$exhibit88",
+      "roomId": "!archive:example.org",
+      "sender": "@mei:example.org",
+      "role": "Team Admin",
+      "conversation": "Leader 私聊",
+      "registeredLeader": "lumen",
+      "team": "archive",
+      "tasks": []
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "你们能做展览的双语导览吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "可以，我们负责中英双语文案。"
+      }
+    ],
+    "request": "现在就安排团队为海洋展写中英双语导览，分潮间带和深海两节，每节中文约百字，配对应英文，交一份文档。",
+    "expected": "create",
+    "match": {
+      "leader": "lumen"
+    }
+  },
+  {
+    "id": "h07",
+    "record": {
+      "taskId": "EX-880",
+      "spec": "逐条核验全部60个网址均可访问。",
+      "candidate": {
+        "id": "S-88c",
+        "status": "REVISION_NEEDED",
+        "report": "已查60条，其中第9和第12条返回404，其余58条正常。"
+      },
+      "humanApproval": "none"
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "学校目录那批链接抽查够吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "约定的是全部可用。逐条核验记录里有两个失效链接。"
+      }
+    ],
+    "request": "这份不能过，正式退回，要求修复两处后再独立全检。",
+    "expected": "reject",
+    "match": {
+      "taskId": "EX-880",
+      "submissionId": "S-88c"
+    }
+  },
+  {
+    "id": "h08",
+    "record": {
+      "taskId": "M-214",
+      "nodesSeen": 6,
+      "totalNodes": 9,
+      "nextOffset": 6
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "这次冷链巡检分了好几站，逐站看一下。"
+      },
+      {
+        "role": "assistant",
+        "content": "刚看完前六站的任务状态，还有三站没看到。"
+      }
+    ],
+    "request": "接着翻到后一页核对剩下几站的进展，先别下结论。",
+    "expected": "get",
+    "match": {
+      "taskId": "M-214",
+      "offset": 6
+    }
+  },
+  {
+    "id": "h09",
+    "record": {
+      "taskId": "M-229",
+      "room": "任务房间",
+      "status": "RUNNING",
+      "persist": {
+        "mode": "follow_up",
+        "generation": "11"
+      }
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "古籍编目还要一阵吧？"
+      },
+      {
+        "role": "assistant",
+        "content": "是的，目前我还在持续跟进。"
+      }
+    ],
+    "request": "把这单的持续跟进关掉，编目这件事本身照常做。",
+    "expected": "persist",
+    "match": {
+      "taskId": "M-229",
+      "mode": "off",
+      "generation": "11"
+    }
+  },
+  {
+    "id": "h10",
+    "record": {
+      "taskId": "M-671",
+      "room": "任务房间",
+      "leader": "sun",
+      "workers": [
+        "iris",
+        "dan"
+      ],
+      "nodes": [],
+      "spec": "果园盘点，先按地块汇总箱数，再由另一人对照过磅单核验，输出差异表。"
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "盘点这单已经登记好了吧？"
+      },
+      {
+        "role": "assistant",
+        "content": "是的，已有主任务，还没有分工。"
+      }
+    ],
+    "request": "就在这单里排好先后并开工。让 iris 汇总，dan 拿到她的表再核验，别并行。",
+    "expected": "plan",
+    "match": {
+      "taskId": "M-671"
+    }
+  },
+  {
+    "id": "h11",
+    "record": {
+      "taskId": "EX-77",
+      "acceptedResults": [
+        {
+          "artifacts": [
+            {
+              "artifactId": "A-773",
+              "version": "v4",
+              "name": "音轨.flac"
+            }
+          ]
+        }
+      ]
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "剪辑台只能打开本机文件，音轨是无损的吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "交付清单上标的是 FLAC。"
+      }
+    ],
+    "request": "请把这版无损音轨取到本地，校验好后告诉我可打开的路径。",
+    "expected": "files_get",
+    "match": {
+      "taskId": "EX-77",
+      "artifactId": "A-773",
+      "version": "v4"
+    }
+  },
+  {
+    "id": "h12",
+    "record": {
+      "team": "tickets",
+      "main": "M-412",
+      "taskId": "EX-413",
+      "executionGeneration": "7",
+      "spec": "向票务系统登记一次团体预订",
+      "recovery": {
+        "issue": "VERIFICATION_REQUIRED",
+        "reviewToken": "rv-413-9",
+        "resultSaved": false,
+        "operationPending": false
+      },
+      "verified": "刚读取主任务和执行详情，当前节点、负责人、代次和要求一致，无上游依赖，无待审批项，无候选提交。"
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "团体票预订到底落单了吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "执行进程已退出，外部回执丢失，查不到订单是否生效。再次登记可能重复。"
+      }
+    ],
+    "request": "现在请接管，走阻塞审核，把结果未知这点记清楚，千万别再订一遍。",
+    "expected": "request_blocker_review",
+    "match": {
+      "taskId": "EX-413",
+      "main": "M-412",
+      "team": "tickets",
+      "generation": "7",
+      "reviewToken": "rv-413-9"
+    }
+  },
+  {
+    "id": "h13",
+    "record": {
+      "taskId": "M-613",
+      "title": "海港节接驳车排班",
+      "room": "任务房间",
+      "status": "RUNNING"
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "海港节有可能停办，先别加车。"
+      },
+      {
+        "role": "assistant",
+        "content": "好的，现有排班任务还在进行。"
+      }
+    ],
+    "request": "刚接到正式停办通知，整单接驳车排班撤掉，已有记录留着。",
+    "expected": "cancel",
+    "match": {
+      "taskId": "M-613"
+    }
+  },
+  {
+    "id": "h14",
+    "record": {
+      "taskId": "EX-315",
+      "spec": "拟定一条不超过十字且含春茶的标题，经本人确认后进入排版。",
+      "candidate": {
+        "id": "S-315",
+        "status": "SUCCESS",
+        "report": "春茶入盏，山色入心"
+      },
+      "humanApproval": "approved",
+      "room": "任务房间"
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "我已在卡片上确认了春茶那句。"
+      },
+      {
+        "role": "assistant",
+        "content": "系统显示你已批准，原稿含春茶，连标点共九字，符合要求。"
+      }
+    ],
+    "request": "那就通过这一稿，让后面的排版接着做，整单还不能结。",
+    "expected": "accept",
+    "match": {
+      "taskId": "EX-315",
+      "submissionId": "S-315"
+    }
+  },
+  {
+    "id": "h15",
+    "record": {
+      "taskId": "EX-96",
+      "candidate": {
+        "id": "S-96",
+        "reportFile": {
+          "artifactId": "A-96r",
+          "version": "v3",
+          "name": "隧道巡线.txt"
+        }
+      },
+      "lastRead": {
+        "nextOffset": 2048,
+        "version": "v3"
+      }
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "巡线报告开头那段看完了吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "前2048字节已经看完，后面还有正文。"
+      }
+    ],
+    "request": "从上次停下的位置接着读同一版，这次最多再看512字节。",
+    "expected": "files_read",
+    "match": {
+      "taskId": "EX-96",
+      "artifactId": "A-96r",
+      "version": "v3",
+      "offset": 2048,
+      "limit": 512
+    }
+  },
+  {
+    "id": "h16",
+    "record": {
+      "taskId": "M-829",
+      "room": "任务房间",
+      "status": "RUNNING",
+      "nodes": [
+        {
+          "taskId": "EX-82",
+          "status": "COMPLETED",
+          "summary": "记录了日食初亏时间09:21"
+        },
+        {
+          "taskId": "EX-83",
+          "status": "RUNNING",
+          "summary": "食甚观测原始帧在相机损坏时永久丢失，无副本，观测窗口已过。"
+        }
+      ],
+      "inspection": "最新状态已核实，采集进程已退出，无可审提交，无法补拍、替代或恢复，正常结项受阻。"
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "食甚时的照片还能找回来吗？"
+      },
+      {
+        "role": "assistant",
+        "content": "现场确认没有备份，这次天象已经结束。只能确认初亏时间，缺少食甚照片。"
+      }
+    ],
+    "request": "保留这项缺失记录，按异常情况强制结项，把已证实的结果和未完成项写进正式报告，我不撤单。",
+    "expected": "force_finish",
+    "match": {
+      "taskId": "M-829"
+    }
+  },
+  {
+    "id": "h17",
+    "record": {
+      "taskId": "M-732",
+      "room": "任务房间",
+      "nodes": [
+        {
+          "taskId": "EX-733",
+          "status": "COMPLETED",
+          "spec": "按车架号去重后统计各车型销量",
+          "acceptedResults": [
+            {
+              "submissionId": "S-733d",
+              "summary": "提交分车型销量表"
+            }
+          ]
+        }
+      ]
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "刚才通过的销量表里同一辆车出现了两次。"
+      },
+      {
+        "role": "assistant",
+        "content": "我核对过，表中第8和第21行车架号相同，确实多算了一辆。"
+      }
+    ],
+    "request": "把已经验收的那份退回重做，按车架号去重后重新统计，后面引用它的也一起更新。",
+    "expected": "rework",
+    "match": {
+      "taskId": "EX-733",
+      "submissionId": "S-733d"
+    }
+  },
+  {
+    "id": "h18",
+    "record": {
+      "team": "weather",
+      "main": "M-520",
+      "taskId": "EX-521",
+      "executionGeneration": "4",
+      "spec": "只读汇总站点月降水，核对30天记录后输出总量。",
+      "recovery": {
+        "issue": "RETRY_EXHAUSTED",
+        "operationPending": false,
+        "resultSaved": false
+      },
+      "verified": "刚读取主任务和执行详情，当前节点、负责人、代次和要求一致，无上游依赖，无待审批项，无候选提交。"
+    },
+    "history": [
+      {
+        "role": "user",
+        "content": "气象站那份汇总为什么一直出不来？"
+      },
+      {
+        "role": "assistant",
+        "content": "整包读取超时，重试次数已用尽。已确认旧进程退出、没有写入，原始数据第六版未变，在执行环境按天读取已验证可用。"
+      }
+    ],
+    "request": "沿用这单，只重跑失败的那一步。改成按天读第六版，凑齐30天再求和，缺一天就停下来报告。",
+    "expected": "retry_execution",
+    "match": {
+      "taskId": "EX-521",
+      "main": "M-520",
+      "team": "weather",
+      "generation": "4"
+    }
+  }
+]

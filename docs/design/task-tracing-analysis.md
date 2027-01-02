@@ -4,11 +4,11 @@
 
 Manager 和 Leader 需要从团队任务找到全部执行轮次，读取模型、工具、HTTP 和消息交接的实际记录，再引用 Trace/span 判断故障位置。本次只验收 QwenPaw；Hermes、OpenClaw、DeepSeek Harness、OpenHuman 后续单独适配。
 
-现有 Controller 保存 Project/Task 状态与依赖；Dashboard 持有 Langfuse 查询配置；QwenPaw 通过共享 OTel 适配器上报。缺口包括 Agent 查询入口、完整分页、任务上下游聚合，以及 TeamHarness 长驻 MCP 子进程和委派通知的上下文传播。
+Controller 保存任务状态、依赖与采集配置。Dashboard 和 Agent 都通过 Controller 查询，QwenPaw 通过共享 OTel 适配器上报。
 
 ## 二、架构选择
 
-查询放在 Controller，复用其现有身份认证与项目权限。Manager/Leader 使用自己已有的 Controller token 调用 `agt`，不获取 Langfuse 密钥，不依赖浏览器登录状态。Dashboard 的浏览器会话 API 不作为 Agent 的认证入口。
+查询放在 Controller，复用其现有身份认证与任务权限。Manager/Leader 使用自己已有的 Controller token 调用 `agt`，不获取 Langfuse 密钥，不依赖浏览器登录状态。Dashboard 的浏览器会话 API 不作为 Agent 的认证入口。
 
 配置统一保存在 Controller 所属命名空间的 `agentteams-observability` Secret（`data["config.json"]`）。嵌入式部署随 Controller 现有 Kubernetes/Kine 数据持久化；集群部署使用 Kubernetes Secret。管理 API 和新容器创建直接读取同一数据源，API 使用非缓存 Reader，避免保存后立即读取旧配置。Dashboard 不再通过运行时 API 读写本地 `observability.json`，也不获取 Langfuse 查询密钥。
 
@@ -16,12 +16,12 @@ Manager 和 Leader 需要从团队任务找到全部执行轮次，读取模型�
 
 ## 三、接口与采集改造
 
-- `GET /api/v1/tasks?team=...`：返回有权访问的项目任务及状态、负责人、依赖和项目/团队标识。
+- `GET /api/v1/tasks?team=...`：返回有权访问的任务及状态、负责人、依赖和团队标识。
 - `GET/PUT /api/v1/observability/config`：读取脱敏配置或由管理员保存；空密码字段保留旧值，revision 防止覆盖并发修改。
 - `POST /api/v1/observability/test`、`POST /api/v1/observability/apply`：由 Controller 测试连接或向选定已有 QwenPaw Worker 应用配置。
 - `GET /api/v1/traces`、`GET /api/v1/traces/{traceId}`：Dashboard 的 Langfuse 列表、完整详情和会话导出统一使用 Controller 查询权限。
-- `GET /api/v1/projects/{id}/tasks/{taskId}/traces?team=...&includeRelated=true`：返回任务及可选依赖上下游的全部轮次和 observations。无默认最近 24 小时限制；读取所有后端分页，失败不伪装完整。
-- `agt get tasks --team ... -o json`、`agt tracing task <project> <task> --team ... [--related]`：复用已有 token。Manager 和 Leader 共用任务诊断技能。
+- `GET /api/v1/tasks/{id}/traces?team=...`：按主任务标识读取主任务与执行节点的 Trace、observations 和缺失项。
+- `agt get tasks --team ... -o json`、`agt tracing task <main-task-id> --team ...` 使用已有身份，Manager 和 Leader 共用任务诊断技能。
 - QwenPaw MCP 客户端逐次注入 W3C carrier，TeamHarness 服务端逐次恢复并清理。Matrix 通知携带 carrier；上下游保留独立 Worker session，通过 Trace/span 标识关联。
 - QwenPaw 先使用原生请求标准化结果建立会话身份，任务文件同步后再更新入口 span 的任务归属。MCP 子进程显式继承采集环境变量；HTTP 委派通知记录发送 span 并携带 W3C carrier。
 
@@ -29,9 +29,9 @@ Manager 和 Leader 需要从团队任务找到全部执行轮次，读取模型�
 
 ## 四、权限与分析
 
-先验证项目和任务权限，再访问 Langfuse。Leader 只能读本团队项目，Manager 使用已有管理权限；返回数据逐条核对团队、项目、任务归属，不信任请求方提供的 Trace ID 或后端过滤结果。跨权限边界的内容不返回。
+先验证团队和任务权限，再访问 Langfuse。Leader 只能读本团队任务，Manager 使用已有管理权限；返回数据逐条核对团队和任务归属，不信任请求方提供的 Trace ID 或后端过滤结果。跨权限边界的内容不返回。
 
-分析由 Manager/Leader 完成，服务端只汇总可验证证据（错误 span、HTTP 状态和耗时）。报告包含具体 Trace/span、观察到的事实、推断及缺失证据。使用原有项目/任务工具提出修订、重新委派或请求人工决策；查询本身不自动改变任务状态，不把 Trace 当作成果验收。
+分析由 Manager/Leader 完成，服务端只汇总可验证证据（错误 span、HTTP 状态和耗时）。报告包含具体 Trace/span、观察到的事实、推断及缺失证据。使用Task 工具提出修订、重新委派或请求人工决策；查询本身不自动改变任务状态，不把 Trace 当作成果验收。
 
 ## 五、实施与验收
 
@@ -42,7 +42,7 @@ Manager 和 Leader 需要从团队任务找到全部执行轮次，读取模型�
 
 当前接入与现有 Dashboard 一致，使用 Langfuse v3 的 v1 查询接口。官方已提供 v2 observations API；后端升级迁移另行验证，不能默默用不兼容接口降级并声称结果完整。
 
-升级前已存在 Dashboard 本地文件的部署需要将配置重新保存到 Controller；本阶段不自动读取或删除旧私有文件。当前团队任务列表来自项目当前计划；查询旧任务的重规划历史另行扩展，不能把 Loop 的决策 ledger 当作完整历史任务快照。
+升级前已存在 Dashboard 本地文件的部署需要将配置重新保存到 Controller；本阶段不自动读取或删除旧私有文件。当前执行图仅表示当前计划，追踪历史时还需核对被替换的执行。
 
 ## 六、本地验证记录与复现
 

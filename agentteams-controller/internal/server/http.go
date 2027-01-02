@@ -194,7 +194,8 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// /status is a live metrics view and stays unprotected; /version is a
 	// stable deployment descriptor, so it gets ETag/304 (issue #1475 PR-3).
 	mux.Handle("GET /api/v1/status", mw.RequireAuthz(authpkg.ActionGet, "status", nil)(http.HandlerFunc(sh.ClusterStatus)))
-	mux.Handle("GET /api/v1/files/policy", mw.Authenticate(http.HandlerFunc(getFilePolicy)))
+	mux.Handle("GET /api/v1/files/policy", mw.Authenticate(filePolicyHandler(deps.OSS)))
+	mux.Handle("PUT /api/v1/files/policy", mw.Authenticate(filePolicyHandler(deps.OSS)))
 	mux.Handle("GET /api/v1/version", mw.Authenticate(httputil.ETagMiddleware(http.HandlerFunc(sh.Version))))
 	avatarAPI := avatarHandler{dir: "/data/avatars", matrix: deps.MatrixConfig.ServerURL}
 	avatars := mw.Authenticate(avatarAPI)
@@ -440,6 +441,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	// --- Tasks ---
 	taskHandler := NewTaskHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixClient)
+	roomFiles := taskHandler.roomFiles(deps.MatrixConfig.ServerURL)
+	mux.HandleFunc("POST /api/v1/room-files", roomFiles)
+	mux.HandleFunc("GET /api/v1/room-files/{scope}/{id}", roomFiles)
 	taskHandler.archives = archives
 	taskHandler.coordination = s.coordination
 	s.coordination.taskNotifications = taskHandler
@@ -501,6 +505,10 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// qwenpaw app). The dashboard renders a worker's conversation history
 	// for the caller's scoped workers; embedded mode only. ---
 	chatsh := NewChatsHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.ContainerPrefix)
+	publisher := &workerPublisher{deps: deps}
+	for _, method := range []string{"GET", "POST"} {
+		mux.Handle(method+" /api/v1/workers/{name}/publication", mw.Authenticate(publisher))
+	}
 	// L2 participation anchor (room level): the caller's own Matrix token
 	// → homeserver GET /joined_rooms (ListJoinedRooms takes the caller's
 	// token — membership is a property of the token's user, no admin
@@ -758,6 +766,9 @@ func (s *HTTPServer) Start() error {
 	if s.coordination != nil && s.coordinationCtx != nil {
 		defer s.coordinationCancel()
 		go s.coordination.Run(s.coordinationCtx)
+		if tasks := s.coordination.taskNotifications; tasks != nil && tasks.oss != nil {
+			go tasks.importTaskHistory(s.coordinationCtx)
+		}
 	}
 	logger := log.Log.WithName("http-server")
 	if s.entry != nil {

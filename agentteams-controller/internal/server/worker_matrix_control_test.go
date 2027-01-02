@@ -160,7 +160,21 @@ func TestGroupControlSettlementDoesNotReplayTheNativeAction(t *testing.T) {
 	if call("claim", "")["status"] != "accepted" {
 		t.Fatal("retry must recover the durable result")
 	}
+	// An acknowledgement can commit while a reader still has the older
+	// index. The worker must see the control until that acknowledgement.
+	view, _, err := f.h.store.Load(t.Context(), "runtime-alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.h.filterPending(t.Context(), "runtime-alice", view)
+	if len(view.Pending) != 2 || len(view.GroupControls) != 1 {
+		t.Fatal("hid a control before acknowledgement")
+	}
 	call("ack", "")
+	f.h.filterPending(t.Context(), "runtime-alice", view)
+	if len(view.Pending) != 1 || view.Pending[0] != f.key || len(view.GroupControls) != 0 {
+		t.Fatal("stale index replayed an acknowledged control")
+	}
 	state, _, err := f.h.store.Load(t.Context(), "runtime-alice")
 	if err != nil || len(state.Pending) != 1 || state.Pending[0] != f.key {
 		t.Fatalf("expected only the original ordinary message pending: %+v %v", state, err)

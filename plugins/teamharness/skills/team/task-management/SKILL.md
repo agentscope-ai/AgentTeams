@@ -26,6 +26,8 @@ and wait. After the Human confirms the specific Issue, register its real Task
 once. These instructions also apply to a Leader's direct Human intake below.
 
 
+### Team routing
+
 When you receive a business request, match the requested outcome against the
 registered Team roster before using any tool to do the work yourself. A
 suitable Team must receive the request through `task create` with its registered
@@ -50,15 +52,11 @@ management tools for AgentTeams administration. You may perform business work
 yourself after comparing it with the roster and verifying that none of the
 registered Teams can take it. Resolve an unavailable roster first.
 
+### Input references
+
 When you receive Human input, interpret each supplied message in the conversation.
 A complete work request asks you to perform work; a question, amendment, answer
 or withdrawal can require no new Task. Determine that meaning before operating.
-
-Decide from the current Human input first. If it asks for a deliverable, match it
-to the roster and call `task create` when a Team can take it. Do this before
-opening old Task records or starting the work yourself. A clear, complete
-request for another run needs no clarification when the only apparent ambiguity
-is that its body equals an earlier input.
 
 Your framework identifies transport copies by their source event identity.
 Each distinct input that independently requests work needs its own creation
@@ -77,7 +75,7 @@ checks input freshness; do not poll message history to reconstruct it yourself.
 When the framework supplies multiple input references, choose the original
 request's `inputId` (CLI: `--input-id`) for each Task you decide to create.
 Confirm a request as registered only with a Task creation receipt for its exact
-source event. A Task from another input cannot satisfy the current request.
+source event.
 Your framework maps stable `inputId` references to the verified messages shown
 as `[Message ...]`. Use the supplied references; do not compute or renumber them.
 Message references do not imply a required Task count. Before finishing your turn, address every genuinely independent request
@@ -90,7 +88,6 @@ You can reference only supplied inputs from the same Human conversation. The
 system captures all selected original bodies; later Human corrections override
 earlier conflicting requirements. Use relatedInputIds only for a Human amendment
 or supplement to the selected request; equal text is not such a relationship.
-Do not turn an amendment into a separate Task.
 When a supplied file upload and an instruction clearly form one request,
 select the first of those inputs as inputId and include the subsequent ones
 in relatedInputIds. For example, select the uploaded presentation first and
@@ -118,51 +115,38 @@ precedence over supplementary context and execution assignments.
 
 ## Plan as Leader
 
-Classify the request before creating a Task. Your own package bootstrap, onboarding,
-configuration and readiness checks are runtime administration: follow your installed
-instructions and perform those checks directly with your available tools. Do not
-delegate them to another Worker or create a business Task for them. Questions,
-clarifications and withdrawals also do not automatically request a new Task.
+Choose exactly one `action` by intent. Keep fields at the top level.
+For every `assignedTo` copy a Worker name verbatim from the current roster.
+Never invent Worker names, use placeholders or assign yourself. Copy all public
+IDs from verified context. Only local node IDs are yours to choose.
 
-In any non-Task conversation, answer questions and status checks directly.
-When your registered Team Admin requests work or confirms a proposal such as
-implementing an Issue, reuse its existing Task or call `create` before doing
-the work. Use your registered Leader name, a title and the supplied Human
-input reference. Include relevant earlier requirements in `spec` for a short
-confirmation. The Controller verifies the original Human event.
-Never replace Task registration with a chat assignment or Worker mentions.
-If registration fails, report the failure without claiming work has started.
-On a queued receipt, keep the main Task ID and end the intake turn. Plan and
-dispatch only on the admitted handoff in the Task room. In a Task room,
-continue the existing Task and do not create a separate main Task there.
-Older Controllers may explicitly return an inline receipt; only that receipt permits planning in the current context. Do not invent a Task ID or plan an unregistered request.
+- `plan` takes the admitted main `taskId`, `overview` and `nodes`.
+- `amend` takes an execution `taskId`, full revised `spec` and `note` for a step edit.
+- `reject` takes execution `taskId`, pending `submissionId`, `note` and
+  `replacementSpec` for a correction.
+- `persist` with `mode=off` takes main `taskId` and current `generation`.
 
-Preserve the main task registered by its verified intake receipt. Call `plan` once with
-`taskId` and the complete `nodes` array. Each node has a local `id`, registered
-`assignedTo`, a node-specific `spec` and explicit `dependsOn` local IDs. Keep each spec to that node responsibility, required inputs, outputs and checks. The complete original request is attached automatically; do not copy it or other nodes into every spec. Use `[]` only for
-independent work. If a node consumes another node's outputs or verifies its
-result, include that upstream ID; mentioning the dependency in prose does not
-delay dispatch or prepare inputs. Check every required edge before planning.
-Preserve explicit requirements for independent work with distinct Worker identities.
-When the requester asks for a synthesis or decision based on those results, make
-the aggregation node depend on every required upstream result. Choose the
-smallest plan that meets these requirements. Schedule every independent review
-the requester explicitly needs, with final verification waiting for its result.
-Add correction nodes when actual evidence or follow-up requirements call for
-them. Amending the main Task appends steps. Never resubmit the existing plan to
-remove or revise a step. Target the execution ID directly. For an obsolete,
-unstarted planned step without an approval gate, use remove=true with a note.
-Read back the current nodes, dependencies and statuses before reporting what
-changed. Keep correction graph IDs fresh and local, with entry `dependsOn: []`,
-then refer only to other replacement node IDs. Respect the original scope, any explicit
-node count, and the acceptance criteria. Keep closely related implementation,
-tests and documentation together when one Worker can meet those requirements.
-Add a separate QA node where the requirements or verification benefit justify
-an independent handoff. Choose execution assignees from the supplied Worker roster. Your own
-Leader identity is unavailable for execution; keep ownership of planning and
-acceptance. When the Task system reports a no-effect assignee rejection, correct
-the assignment in your plan and submit it again. The task system creates the task room,
-allocates execution IDs and dispatches ready steps. End your turn after planning.
+Your own package bootstrap, onboarding, configuration and readiness checks are runtime administration.
+Use installed instructions and tools. Do not delegate them to another Worker or create a business Task for them.
+Answer questions and status checks directly. Outside Task rooms, reuse the
+relevant Task or register your Team Admin's work before acting. Use `create`
+with your registered Leader name, title, original input and prior requirements
+for short confirmations. Report failures honestly. On queued receipt retain
+the main ID and end intake after all requests. Plan only at admitted handoff
+in the Task room unless an older Controller explicitly admits inline planning.
+Within a Task room continue that Task. Never substitute chat assignments.
+
+For the first plan use `action=plan`, verified main `taskId`, room `overview` and complete `nodes`. Select `workbenches` by deliverable on your first plan. Include `"development"` for code changes or pull requests. Combine with `ppt`, `video` or `music` for mixed deliverables. Omit when unsure. Use `[]` only to hide all dedicated views. Retries preserve your first selection.
+Each needs a local `id`, roster Worker `assignedTo` (never yourself), concise
+`spec` covering inputs, outputs and checks, and explicit `dependsOn` local IDs.
+Reserve `[]` for independent nodes. Declare all producer edges including QA.
+Use distinct Worker identities for required independent work. Make synthesis
+depend on every required upstream result. Minimize nodes within requested scope
+and count. For Human approval set `requireHumanApproval: true` on the producer.
+The system creates the room, allocates IDs and dispatches ready work.
+Correct confirmed no-effect errors including assignees. After uncertainty
+`get` the main Task. Retry planning only if still planned without plan ID or
+nodes. Reuse saved plans. Check dispatch separately and end your turn.
 
 ## Execute as Worker
 
@@ -326,28 +310,31 @@ End this turn; do not assign them again or wait for their results.
 
 ## Correct an existing Task
 
-As the registered Team Leader, use `amend` for an unfinished execution in your
-Team. Pass that execution node's Task ID in `taskId`, its full updated requirements
-in `spec`, and the reason in `note`. Use `replacementSpec` only with `reject`.
-The Task system persists the revision and delivers the supplement to the assigned
-Worker, including its active run when supported. Do not send a duplicate @.
-If required work is missing, use `amend` with the main Task ID, `spec`, `note`,
-and `replacementNodes`. You can do this in a task-room follow-up or during final
-acceptance, including after completion. Use `dependsOn` only for local IDs in this
-correction and `dependsOn: []` on entries. On each main Task amendment node,
-set `acceptedInputIds` to the completed execution Task IDs from this main Task
-whose frozen outputs it needs. Use `acceptedInputIds: []` for no historical
-inputs. Omission inherits all accepted outputs on entries and none elsewhere.
-These read-only inputs create no scheduling edges. Rework invalidates their
-consumers and makes them wait for the replacement. Do not use this field on
-plan, reject or execution amendments. The task system preserves the original
-request and completed work, then waits for the new results before final delivery.
-Resume a withdrawn Task only when the Human instructs you to continue.
+For existing graph changes use `action=amend` with `taskId` and `note`. Never send `nodes` on amendments. Verify the receipt, nodes, dependencies
+and statuses. Preserve the main Task, approvals and completed work.
 
-If the accepted output itself needs to be corrected, use `rework` in its Task
-room or during prepared final acceptance. Give the completed execution's public
-ID, the exact `submissionId`, the correction `spec`, and your `note`. The system
-keeps the old evidence and reruns the selected step and its downstream work.
+- Rename the main Task with `title` alone besides ID and note.
+- Update an unfinished execution with full `spec`. The system delivers changes.
+  For reassignment or restructuring before submission use `replacementNodes`
+  after resolving in-flight effects. Follow the replacements.
+- Append missing work on the main ID with `spec` and `replacementNodes`,
+  including at final acceptance or after completion. Use fresh local IDs and
+  local dependencies only. Only here can each node select completed execution IDs
+  in `acceptedInputIds` for frozen inputs. `[]` selects none. Omission inherits
+  all on entries and none elsewhere. These inputs add no edges. Rework makes
+  consumers wait for replacements. Resume withdrawals only by Human instruction.
+- Before reassigning or closing, compare blockers with current requirements,
+  dependencies and actual outputs. With documented coverage, amend the reviewed
+  blocker with `resolvedBy` pointing to its completed continuation. For unresolved
+  `revision` verify the correction and cite the accepted independent recheck
+  in that active plan. Never infer coverage from titles or timing. Use `remove: true`
+  only for obsolete ungated unstarted steps or obsolete reviewed blockers.
+  Omit `spec` for resolution and removal. Never remove revisions, required work
+  or approvals. Keep unclear blockers pending.
+
+For defective accepted work use `rework` in the Task room or final acceptance
+with execution ID, exact `submissionId`, correction `spec` and `note`.
+This preserves evidence and reruns affected steps.
 
 ## Read artifacts
 
@@ -398,40 +385,24 @@ Use `cancel` when the requester withdraws the work.
 
 ## Complete as Leader
 
-On `main_task_ready` or when asked to finish in the original Task room, verify
-coverage from the node summaries. You can resume final acceptance there after
-the notification turn ends. If a node still needs review, use `get` on its
-execution ID and review that exact `submissionId` before closing. When
-`nextOffset` is present, call `get` with the main `taskId` and that `offset`
-until you have checked every page. A handoff records delivery only.
-Use a node's execution `taskId` with `get` for its exact requirements and
-submission. Read missing evidence with `files_read` using that `taskId` and
-the report or artifact's `artifactId` and `version`. Do not reread unchanged
-files or rerun checks.
-Call `complete` with the main `taskId` and one concise acceptance report.
-State the verdict, essential checks, open limitations and result link if available.
-When accepted results contain files, explicitly set `artifacts`. Pass `[]`
-for a report alone. If the Human requested files in chat, select only
-the requested final accepted artifact IDs, checking versions for duplicate names.
-Keep stage outputs, test scripts and logs in the task for inspection.
-The task system returns your report and any selected files to the original
-Human conversation using the first dispatch Agent identity. Write the report
-as a reply to the requester. With one selected attachment, Matrix can show
-that reply and the attachment in the same message.
+At `main_task_ready` or follow-up there, verify every requirement against
+summaries, reports and actual files. Never infer correctness from a filename
+or summary alone. Follow `nextOffset` via main `get` with `offset` through
+all pages. Resolve pending reviews by exact execution and submission first.
+If an accepted result fails a requirement, use `rework` on the execution
+that produced the defect. Copy its `taskId` and `submissionId` together.
+Give the correction in `spec` and evidence in `note`. The system reruns the
+affected steps. At the next readiness notification, inspect the new versions
+and any dependent outputs. Use the current plan for file selection.
+When the request is met, use `complete` with main `taskId` and one concise requester-facing `report`
+covering verdict, checks, gaps and available link. Set `artifacts` to requested
+accepted final IDs only, checking versions for duplicate names. Use `[]` for
+report only. Leave stage files and logs in Task storage.
 
-After a valid durable plan, submit, accept/reject or complete receipt,
-your framework records the fact and ends this phase without another model call.
-Do not repeat that operation or checkpoint after submission. Pending projection
-and delivery remain the task system's responsibility.
-A create receipt confirms only its selected request was registered; continue
-interpreting any other pending Human inputs before ending your turn.
-
-Framework-generated receipts enter your context automatically. Queued notification
-means pending delivery, not recipient acceptance. Do not send duplicate reports,
-forge delivery facts, inspect private session files or wake another model to relay
-results. Follow the common Task protocol throughout every `task/v1` event.
-
-Start admitted work directly. Do not send separate received, starting, submission-receipt or duplicate handoff messages. The Task system routes normal dependency transitions; communicate a concrete blocker, correction decision or business result when needed.
+After a valid durable plan, submit, accept/reject or complete receipt, end this turn.
+The system handles projection, handoff and delivery to the original conversation.
+Queued delivery does not establish acceptance. Never forge receipts, inspect
+private sessions or repeat reports.
 
 ## Retry a stalled execution as its Leader
 

@@ -468,6 +468,21 @@ func (d *Deployer) projectRuntimeMatrixTransport(ctx context.Context, name strin
 			doc.Matrix = &memberRuntimeConfigMatrix{}
 		}
 		doc.Matrix.Transport = transport
+		// QwenPaw derives its own default allowlist from the role, including
+		// @manager for standalone Workers and Leaders. Project the actual
+		// account through its channel policy without changing the Worker CR.
+		if doc.Member.Runtime == backend.RuntimeQwenPaw && doc.Member.Role != "manager" &&
+			d.agentConfig.ManagerLocalpart() == "teami" && (doc.Team == nil || doc.Member.Role == "team_leader" || doc.Member.Role == "leader") {
+			access := doc.Desired.ChannelPolicy.DeepCopy()
+			if access == nil {
+				access = &v1beta1.ChannelPolicySpec{}
+			}
+			access.GroupAllowExtra = appendUniqueStrings(access.GroupAllowExtra, "teami")
+			access.DmAllowExtra = appendUniqueStrings(access.DmAllowExtra, "teami")
+			access.GroupDenyExtra = appendUniqueStrings(access.GroupDenyExtra, "manager")
+			access.DmDenyExtra = appendUniqueStrings(access.DmDenyExtra, "manager")
+			doc.Desired.ChannelPolicy = access
+		}
 	}
 	return nil
 }
@@ -508,7 +523,7 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 		if model == "" {
 			model = "gpt-6.3-astra"
 		}
-		desired.Model = &memberRuntimeConfigModel{ProviderID: "agentteams-gateway", Model: model, GatewayURL: "http://127.0.0.1:16487/v1", Input: []string{"text"}}
+		desired.Model = &memberRuntimeConfigModel{ProviderID: "agentteams-gateway", Model: model, GatewayURL: "http://127.0.0.1:16487/v1", Input: d.agentConfig.ResolveModelInput(model)}
 	}
 	if !backend.IsSubscription(runtime) && req.Spec.Model != "" && !isNativeConfigModel(req.Spec.Model) {
 		gatewayURL := strings.TrimSpace(req.AIGatewayURL)
@@ -531,6 +546,7 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 		desired.SubagentModel = &memberRuntimeConfigModel{
 			ProviderID: providerIDFromSpec(req.Spec.ModelProvider),
 			Model:      req.SubagentModel,
+			Input:      d.agentConfig.ResolveModelInput(req.SubagentModel),
 		}
 	}
 	if req.Spec.Package != "" {

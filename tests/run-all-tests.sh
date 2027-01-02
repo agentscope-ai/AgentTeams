@@ -219,7 +219,7 @@ _setup_manager_identity() {
     }
     admin_token=$(echo "${admin_login}" | jq -r '.access_token')
     export TEST_MATRIX_ADMIN_SESSION="$admin_token"
-    manager_user="@manager:${TEST_MATRIX_DOMAIN}"
+    manager_user="@${TEST_MANAGER_LOCALPART:-teami}:${TEST_MATRIX_DOMAIN}"
 
     dm_room=$(matrix_find_dm_room "${admin_token}" "${manager_user}" 2>/dev/null || true)
     if [ -z "${dm_room}" ]; then
@@ -299,7 +299,7 @@ _setup_manager_identity() {
     # Send identity setup message
     matrix_send_message "${admin_token}" "${dm_room}" \
         "Here is my identity configuration for you:
-- Name: Manager
+- Name: Teami
 - Language: English (always respond in English)
 - Style: concise and professional
 - No special constraints
@@ -319,7 +319,7 @@ Please update your SOUL.md with these preferences, then run: touch ~/soul-config
             while [ "${_wait}" -lt 30 ]; do
                 local _reply
                 _reply=$(matrix_read_messages "${admin_token}" "${dm_room}" 5 2>/dev/null | \
-                    jq -r '[.chunk[] | select(.sender | startswith("@manager")) | .content.body] | first // ""' 2>/dev/null)
+                    jq -r --arg user "${manager_user}" '[.chunk[] | select(.sender == $user) | .content.body] | first // ""' 2>/dev/null)
                 if echo "${_reply}" | grep -qi "soul\|identity\|configured\|language\|english\|ready\|activated"; then
                     break
                 fi

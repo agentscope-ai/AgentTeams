@@ -126,7 +126,7 @@ func (h *TaskHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 	// Published artifacts remain readable when the upload limit is lowered.
 	_, published := catalog.published[name]
 	if !published && r.URL.Query().Get("view") != "text" {
-		policy, err := filePolicy()
+		policy, err := filePolicy(r.Context(), h.oss)
 		if err != nil {
 			writeError(w, 503, err.Error())
 			return

@@ -36,6 +36,44 @@ func startMatrixStore(t *testing.T, storage oss.StorageClient) (*WorkerMatrixSto
 	return s, start, etag
 }
 
+func TestWorkerMatrixStartRepairsInterruptedRetirement(t *testing.T) {
+	storage := ossfake.NewMemory()
+	store, start, etag := startMatrixStore(t, storage)
+	ctx := t.Context()
+	acked, waiting := matrixInput("$acked"), matrixInput("$waiting")
+	acked.Intent, acked.Input.Type = "control", GroupControlEvent
+	waiting.Intent, waiting.Input.Type = "control", GroupControlEvent
+	inputs := []WorkerMatrixInput{acked, matrixInput("$cancelled"), waiting, matrixInput("$later")}
+	state, tag, err := store.Ingest(ctx, "worker", start, etag, WorkerMatrixConsumer{}, inputs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a restart after the event write but before the index CAS.
+	for i, result := range []string{`{"status":"accepted","acked":true}`, `{"state":"cancelled"}`, `{"status":"accepted"}`} {
+		key := state.Pending[i]
+		row, err := store.Input(ctx, "worker", key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.Execution = json.RawMessage(result)
+		raw, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := storage.PutObject(ctx, row.MemberPrefix+"/runtime/matrix/events/"+key+".json", raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start.InstanceID = "docker/new/start"
+	if _, _, err := store.Start(ctx, "worker", start, tag); err != nil {
+		t.Fatal(err)
+	}
+	now, _, err := store.Load(ctx, "worker")
+	if err != nil || !slices.Equal(now.Pending, state.Pending[2:]) || !slices.Equal(now.GroupControls, []string{state.Pending[2]}) {
+		t.Fatalf("stale or missing queue entries: %+v %v", now, err)
+	}
+}
+
 func TestWorkerMatrixRetireRemovesPayloadWithoutRequeuingReplay(t *testing.T) {
 	storage := ossfake.NewMemory()
 	store, start, etag := startMatrixStore(t, storage)

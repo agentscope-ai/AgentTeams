@@ -51,10 +51,39 @@ your values and images pinned on existing Manager and Worker resources.
 
 ## Offline Higress plugins
 
+Choose one source for new Wasm plugins before registering providers. If the
+gateway cannot download a configured plugin during a cold start, it may remain
+in `INITIALIZING` with both HTTP and HTTPS unavailable.
+
+### Bundled HTTP plugin server
+
+Mirror the Higress `plugin-server` image along with the gateway images and
+enable its Service in the release namespace.
+
+```yaml
+higress:
+  global:
+    enablePluginServer: true
+  higress-core:
+    pluginServer:
+      hub: harbor.example.internal
+```
+
+The gateway resolves `higress-plugin-server` in its own namespace. If you
+change the Service name or port, or use a separate static mirror, override
+`higress.higress-console.pluginServer.urlPattern` with a reachable URL such as
+`http://mirror.internal:8081/plugins/${name}/${version}/plugin.wasm`.
+Check that the server contains the required plugin versions.
+
+### OCI registry
+
+Leave `higress.global.enablePluginServer` disabled for OCI downloads.
 When using the bundled Higress chart, mirror the Wasm artifacts in addition to
 the container images. Set the following values before registering providers.
-Use a registry host without a URL scheme. Check that the gateway can pull the
-same plugin names and versions using its configured credentials.
+Use a registry host with an optional port and no URL scheme. Console inserts
+the separators, so omit leading and trailing slashes. Nested namespaces such
+as `team/plugins` work. Check that the gateway can pull the same plugin names
+and versions using its configured credentials.
 
 ```yaml
 higress:
@@ -66,6 +95,14 @@ higress:
 
 Higress Console 2.2.8 uses these settings for new plugins. For example, a new
 AI provider can create `oci://harbor.example.internal/mirror-plugins/ai-proxy:2.0.5`.
+
+If you set `HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_REGISTRY` or
+`HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_NAMESPACE` under `higress.higress-console.podEnvs`,
+those values override the corresponding plugin settings. Empty plugin settings
+default to `higress.global.hub` and `higress.global.pluginNamespace` when provided.
+
+### Existing installations
+
 Verify the installed version in your cluster. Existing plugin URLs can persist
 across Console restarts and additional provider registrations.
 
@@ -76,6 +113,45 @@ the installed version. Do not delete and recreate `ai-proxy.internal` to
 change registries. Its configuration contains provider state. Verify that
 the provider list, gateway listeners and a model request still work after
 the change and again after restarting Console.
+
+## Scheduling and file mounts for in-cluster agents
+
+Set `agent.podTemplate` to configure newly created Manager and Worker Pods.
+For example, a cluster with ARM-only agent images can select ARM nodes and
+mount a pre-existing ConfigMap from the Pod namespace. Both roles use the
+container name `worker`.
+
+```yaml
+agent:
+  podTemplate:
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      volumes:
+        - name: settings
+          configMap:
+            name: agent-settings
+      containers:
+        - name: worker
+          volumeMounts:
+            - name: settings
+              mountPath: /etc/agent-settings
+              readOnly: true
+```
+
+In a values file, use the literal label key shown above. On the command line,
+escape the dot so Helm keeps `kubernetes.io/arch` as a single key.
+
+```bash
+--set-string 'agent.podTemplate.spec.nodeSelector.kubernetes\.io/arch=arm64'
+```
+
+Helm renders the controller's existing `pod-template.yaml` ConfigMap entry.
+Leave the value empty if you already manage that ConfigMap, including a
+remote template, to avoid an ownership conflict. Existing Pods keep their
+current spec. Remote agents use the separate `pod-template-remote.yaml` key.
+Use Secret references for credentials because the template is stored in
+a ConfigMap.
 
 ## Native clients without a web deployment
 

@@ -1539,6 +1539,10 @@ func validateMainTaskAuthority(w http.ResponseWriter, before, after []byte, call
 	var old, next map[string]any
 	_ = json.Unmarshal(before, &old)
 	_ = json.Unmarshal(after, &next)
+	if old["task_kind"] == historicalTaskKind || next["task_kind"] == historicalTaskKind {
+		writeError(w, 403, "historical tasks are read-only")
+		return false
+	}
 	if !reflect.DeepEqual(old["persist"], next["persist"]) {
 		writeError(w, 403, "use the dedicated persist action to change monitoring")
 		return false

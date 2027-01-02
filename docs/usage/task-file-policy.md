@@ -1,12 +1,14 @@
 # Task file size policy
 
+Administrators can change the per-file limit under Settings → Task files. Saving applies to subsequent transfers without restarting services. The persisted override takes precedence over the deployment setting. Reset restores that setting. The authenticated GET /api/v1/files/policy response includes a revision for admins. PUT to the same endpoint with that revision and either maxBytes or reset=true. Reload on HTTP 409.
+
 Set `AGENTTEAMS_FILE_MAX_SIZE=1GiB` on the Controller service and recreate
 the service with the updated environment. The embedded Controller accepts
-the same variable. Leave it unset for the existing 64 MiB default. Values
+the same variable. Leave it unset for the 256 MiB default. Values
 are positive integers in bytes, MiB or GiB, up to 5 GiB for a single
 conditional object-store PUT. Invalid settings return an error on policy
 queries and new uploads. Check the effective limit with an authenticated
-`GET /api/v1/files/policy`. For 1 GiB the response is `{"maxBytes":1073741824}`.
+`GET /api/v1/files/policy`. For 1 GiB the Worker response is `{"maxBytes":1073741824}`.
 
 Upgrade the Controller first, then use Harness images built with the matching
 TeamHarness bundle and agt CLI. Older tools may still reject files above

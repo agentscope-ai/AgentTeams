@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -322,6 +323,27 @@ func submitPlannedWithDelivery(t *testing.T, h *TaskHandler, store *ossfake.Memo
 
 func submitPlannedAfterBegin(t *testing.T, h *TaskHandler, store *ossfake.Memory, id, worker, content string, deliver bool, afterBegin func(), resultStatuses ...string) string {
 	t.Helper()
+	return runPlannedWorker(t, h, store, id, worker, deliver, func() string {
+		if afterBegin != nil {
+			afterBegin()
+		}
+		return content
+	}, resultStatuses...)
+}
+
+func runPlannedWorker(t *testing.T, h *TaskHandler, store *ossfake.Memory, id, worker string, deliver bool, produce func() string, resultStatuses ...string) string {
+	t.Helper()
+	status := "SUCCESS"
+	if len(resultStatuses) > 0 {
+		status = resultStatuses[0]
+	}
+	return runWorkerSubmission(t, h, store, id, worker, deliver, func(json.RawMessage) (string, string, taskSubmitRequest) {
+		return "output.txt", produce(), taskSubmitRequest{Summary: "Candidate " + id, Status: status}
+	})
+}
+
+func runWorkerSubmission(t *testing.T, h *TaskHandler, store *ossfake.Memory, id, worker string, deliver bool, produce func(json.RawMessage) (string, string, taskSubmitRequest)) string {
+	t.Helper()
 	key := "teams/alpha/shared/tasks/" + id + "/meta.json"
 	child, err := h.coordination.read(t.Context(), key)
 	if err != nil {
@@ -339,24 +361,24 @@ func submitPlannedAfterBegin(t *testing.T, h *TaskHandler, store *ossfake.Memory
 	if w.Code != 200 {
 		t.Fatalf("begin %s: %d %s", id, w.Code, w.Body.String())
 	}
-	if afterBegin != nil {
-		afterBegin()
+	name, content, submission := produce(w.Body.Bytes())
+	// A Worker can report a defect without attaching a deliverable.
+	if name != "" {
+		r = httptest.NewRequest(http.MethodPost, "/files?name="+url.QueryEscape(name)+"&kind=output", strings.NewReader(content))
+		r.SetPathValue("id", id)
+		r.Header.Set("X-AgentTeams-Process-ID", "process-1")
+		w = httptest.NewRecorder()
+		h.PublishTaskFile(w, withCaller(r, caller))
+		if w.Code != 200 {
+			t.Fatalf("publish: %d %s", w.Code, w.Body.String())
+		}
+		var file publishedTaskFile
+		if err := json.Unmarshal(w.Body.Bytes(), &file); err != nil || file.Name != name || file.ArtifactID == "" {
+			t.Fatalf("published file mismatch: %v %s", err, w.Body.String())
+		}
+		submission.Artifacts = []string{file.ArtifactID}
 	}
-	r = httptest.NewRequest(http.MethodPost, "/files?name=output.txt&kind=output", strings.NewReader(content))
-	r.SetPathValue("id", id)
-	r.Header.Set("X-AgentTeams-Process-ID", "process-1")
-	w = httptest.NewRecorder()
-	h.PublishTaskFile(w, withCaller(r, caller))
-	if w.Code != 200 {
-		t.Fatalf("publish: %d %s", w.Code, w.Body.String())
-	}
-	var file publishedTaskFile
-	_ = json.Unmarshal(w.Body.Bytes(), &file)
-	status := "SUCCESS"
-	if len(resultStatuses) > 0 {
-		status = resultStatuses[0]
-	}
-	body, _ := json.Marshal(taskSubmitRequest{Summary: "Candidate " + id, Artifacts: []string{file.ArtifactID}, Status: status})
+	body, _ := json.Marshal(submission)
 	r = httptest.NewRequest(http.MethodPost, "/submit", strings.NewReader(string(body)))
 	r.SetPathValue("id", id)
 	r.Header.Set("X-AgentTeams-Process-ID", "process-1")

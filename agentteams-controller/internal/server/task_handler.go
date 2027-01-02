@@ -32,6 +32,7 @@ type TaskHandler struct {
 	recovery            *TaskRecoveryHandler
 	coordination        *CoordinationHandler
 	runFailures         *lru.Cache
+	taskRooms           *lru.Cache
 	settledTaskMu       sync.Mutex
 	settledTaskScan     uint64
 	persistKeys         map[string]bool
@@ -39,7 +40,7 @@ type TaskHandler struct {
 }
 
 func NewTaskHandler(c client.Client, namespace string, o oss.StorageClient, m ...matrix.Client) *TaskHandler {
-	h := &TaskHandler{runFailures: lru.New(appserviceDedupMaxEntries), client: c, configReader: c, namespace: namespace, oss: o}
+	h := &TaskHandler{runFailures: lru.New(appserviceDedupMaxEntries), taskRooms: lru.New(4096), client: c, configReader: c, namespace: namespace, oss: o}
 	if len(m) > 0 {
 		h.matrix = m[0]
 	}

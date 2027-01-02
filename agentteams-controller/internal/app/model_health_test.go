@@ -14,6 +14,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/modelhealth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
+	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -23,6 +24,8 @@ type modelHealthTestManager struct {
 	ctrl.Manager
 	client client.Client
 }
+
+func (m modelHealthTestManager) GetAPIReader() client.Reader { return m.client }
 
 func (m modelHealthTestManager) GetClient() client.Client { return m.client }
 
@@ -37,10 +40,14 @@ func TestServiceLayerManagerHealthNeverBypassesHarness(t *testing.T) {
 	}))
 	defer upstream.Close()
 	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	if err := v1beta1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	store := ossfake.NewMemory()
 	a := &App{
 		cfg: &config.Config{KubeMode: "incluster", WorkerEnv: config.WorkerEnvDefaults{AIGatewayURL: upstream.URL}},
-		mgr: modelHealthTestManager{client: fake.NewClientBuilder().Build()},
+		mgr: modelHealthTestManager{client: fake.NewClientBuilder().WithScheme(scheme).Build()},
 		oss: store, agentGen: agentconfig.NewGenerator(agentconfig.Config{}),
 	}
 	if err := a.initServiceLayer(ctx); err != nil {

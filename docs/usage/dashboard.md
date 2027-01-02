@@ -29,7 +29,7 @@ Select an Agent to inspect its runtime, model, status, and available session/lif
 
 Thinking and tool calls from the same turn are grouped together. During execution, the process preview shows a bounded amount of live content; after completion, it folds automatically. Expand it when you need the intermediate details.
 
-The task board and conversation task context expose progress and outstanding human attention. Open the relevant task to inspect the request and submit a decision. Sending an additional chat message does not necessarily resolve an existing structured attention request. Use task pause/resume actions when available; see [Task inspection](project-workflow-api.md) for the current endpoints.
+The task board and conversation task context expose progress and outstanding human attention. Open the relevant task to inspect the request and submit a decision. Sending an additional chat message does not necessarily resolve an existing structured attention request. Use task pause/resume actions when available; see [Task inspection](task-api.md) for the current endpoints.
 
 Voice input writes a transcription into the draft for review before sending. See the [Dashboard voice-input guide](https://github.com/agentteams-group/agentteams-dashboard/blob/main/docs/voice-input.md) for local recognition and optional service configuration.
 
@@ -62,7 +62,7 @@ docker exec agentteams-controller agt tracing --agent alice --since 1h
 docker exec agentteams-controller agt tracing --team my-team --limit 20 --page 1 -o json
 docker exec agentteams-controller agt tracing session '<session-id>' -o json
 docker exec agentteams-controller agt tracing show '<trace-id>'
-docker exec agentteams-controller agt tracing task '<project-id>' '<task-id>' --team my-team --related
+docker exec agentteams-controller agt tracing task '<main-task-id>' --team my-team
 ```
 
 The Agent filter identifies Worker resources, including Team Leaders. Unbounded list queries default to the last 24 hours; session queries cover retained history without that cutoff. Lists are paginated. A query only returns evidence the caller may access and the runtime actually emitted; a missing trace is not proof that no work occurred. See [task tracing design](../design/task-tracing-analysis.md) for Controller contracts and collection limits.
